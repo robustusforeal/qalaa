@@ -19,6 +19,15 @@ impl Role {
         }
     }
 
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "owner" => Some(Role::Owner),
+            "admin" => Some(Role::Admin),
+            "viewer" => Some(Role::Viewer),
+            _ => None,
+        }
+    }
+
     /// Every role needs a second factor. There is deliberately no exception.
     pub fn requires_2fa(self) -> bool {
         match self {

@@ -1,0 +1,526 @@
+//! Persistence for accounts, sessions, second factor, invites and servers.
+//! All queries use placeholders. Bearer secrets arrive here already hashed.
+
+use sqlx::{PgPool, Row, postgres::PgRow};
+use uuid::Uuid;
+
+use crate::role::Role;
+
+fn role_of(r: &PgRow, col: &str) -> Result<Role, sqlx::Error> {
+    let s: String = r.try_get(col)?;
+    Role::parse(&s).ok_or_else(|| sqlx::Error::Decode("unknown role".into()))
+}
+
+#[derive(Debug, Clone)]
+pub struct UserRow {
+    pub id: Uuid,
+    pub username: String,
+    pub password_hash: String,
+    pub role: Role,
+    pub totp_secret_enc: Option<Vec<u8>>,
+    pub totp_enrolled: bool,
+    pub totp_last_step: i64,
+}
+
+fn user_of(r: &PgRow) -> Result<UserRow, sqlx::Error> {
+    Ok(UserRow {
+        id: r.try_get("id")?,
+        username: r.try_get("username")?,
+        password_hash: r.try_get("password_hash")?,
+        role: role_of(r, "role")?,
+        totp_secret_enc: r.try_get("totp_secret_enc")?,
+        totp_enrolled: r.try_get("enrolled")?,
+        totp_last_step: r.try_get("totp_last_step")?,
+    })
+}
+
+macro_rules! user_select {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, username, password_hash, role, totp_secret_enc, ",
+            "totp_enrolled_at IS NOT NULL AS enrolled, totp_last_step FROM users ",
+            $tail
+        )
+    };
+}
+
+pub async fn user_count(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn find_user_by_name(
+    pool: &PgPool,
+    username: &str,
+) -> Result<Option<UserRow>, sqlx::Error> {
+    sqlx::query(user_select!("WHERE username = $1"))
+        .bind(username)
+        .fetch_optional(pool)
+        .await?
+        .as_ref()
+        .map(user_of)
+        .transpose()
+}
+
+pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>, sqlx::Error> {
+    sqlx::query(user_select!("WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .as_ref()
+        .map(user_of)
+        .transpose()
+}
+
+#[derive(Debug, Clone)]
+pub struct UserListItem {
+    pub id: Uuid,
+    pub username: String,
+    pub role: Role,
+    pub totp_enrolled: bool,
+}
+
+pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error> {
+    sqlx::query("SELECT id, username, role, totp_enrolled_at IS NOT NULL AS enrolled FROM users ORDER BY username")
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| {
+            Ok(UserListItem {
+                id: r.try_get("id")?,
+                username: r.try_get("username")?,
+                role: role_of(r, "role")?,
+                totp_enrolled: r.try_get("enrolled")?,
+            })
+        })
+        .collect()
+}
+
+/// Changes a role between admin and viewer and ends that user's sessions.
+/// The owner row is never touched. Returns false if no such non-owner user exists.
+pub async fn set_role(pool: &PgPool, id: Uuid, role: Role) -> Result<bool, sqlx::Error> {
+    if role == Role::Owner {
+        return Ok(false);
+    }
+    let mut tx = pool.begin().await?;
+    let n = sqlx::query("UPDATE users SET role = $2 WHERE id = $1 AND role <> 'owner'")
+        .bind(id)
+        .bind(role.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if n == 1 {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(n == 1)
+}
+
+// ---- first-run setup -------------------------------------------------------
+
+/// Replaces the stored setup token hash (called at startup while no user exists).
+pub async fn put_setup_token(pool: &PgPool, token_hash: &[u8]) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO setup_state (id, token_hash) VALUES (1, $1)
+         ON CONFLICT (id) DO UPDATE SET token_hash = EXCLUDED.token_hash, created_at = now()",
+    )
+    .bind(token_hash)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetupOutcome {
+    Created(Uuid),
+    /// Setup is closed: a user already exists.
+    Closed,
+    BadToken,
+    UsernameTaken,
+}
+
+/// Creates the Owner if, and only if, no user exists and the token matches. The setup
+/// token is deleted in the same transaction.
+pub async fn create_owner(
+    pool: &PgPool,
+    token_hash: &[u8],
+    username: &str,
+    password_hash: &str,
+) -> Result<SetupOutcome, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&mut *tx)
+        .await?;
+    if count > 0 {
+        return Ok(SetupOutcome::Closed);
+    }
+    let matched = sqlx::query("DELETE FROM setup_state WHERE id = 1 AND token_hash = $1")
+        .bind(token_hash)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if matched != 1 {
+        return Ok(SetupOutcome::BadToken);
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, 'owner') RETURNING id",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(SetupOutcome::Created(id))
+}
+
+// ---- sessions --------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    PasswordOk,
+    Full,
+}
+
+impl Stage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Stage::PasswordOk => "password_ok",
+            Stage::Full => "full",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
+    pub user_id: Uuid,
+    pub username: String,
+    pub role: Role,
+    pub stage: Stage,
+    pub csrf_token: String,
+    pub totp_enrolled: bool,
+}
+
+pub async fn create_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    user_id: Uuid,
+    stage: Stage,
+    csrf_token: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id_hash)
+    .bind(user_id)
+    .bind(stage.as_str())
+    .bind(csrf_token)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Returns the session if it is within both the idle and the absolute timeout, and
+/// slides the idle timer forward. Expired rows are removed.
+pub async fn touch_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    idle_secs: f64,
+    absolute_secs: f64,
+) -> Result<Option<SessionInfo>, sqlx::Error> {
+    let row = sqlx::query(
+        "UPDATE sessions s SET last_seen_at = now() FROM users u
+         WHERE s.user_id = u.id AND s.id_hash = $1
+           AND s.last_seen_at > now() - make_interval(secs => $2)
+           AND s.created_at   > now() - make_interval(secs => $3)
+         RETURNING s.user_id, u.username, u.role, s.stage, s.csrf_token,
+                   u.totp_enrolled_at IS NOT NULL AS enrolled",
+    )
+    .bind(id_hash)
+    .bind(idle_secs)
+    .bind(absolute_secs)
+    .fetch_optional(pool)
+    .await?;
+    let Some(r) = row else {
+        sqlx::query(
+            "DELETE FROM sessions WHERE id_hash = $1 AND
+             (last_seen_at <= now() - make_interval(secs => $2)
+              OR created_at <= now() - make_interval(secs => $3))",
+        )
+        .bind(id_hash)
+        .bind(idle_secs)
+        .bind(absolute_secs)
+        .execute(pool)
+        .await?;
+        return Ok(None);
+    };
+    let stage: String = r.try_get("stage")?;
+    Ok(Some(SessionInfo {
+        user_id: r.try_get("user_id")?,
+        username: r.try_get("username")?,
+        role: role_of(&r, "role")?,
+        stage: if stage == "full" {
+            Stage::Full
+        } else {
+            Stage::PasswordOk
+        },
+        csrf_token: r.try_get("csrf_token")?,
+        totp_enrolled: r.try_get("enrolled")?,
+    }))
+}
+
+pub async fn revoke_session(pool: &PgPool, id_hash: &[u8]) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE id_hash = $1")
+        .bind(id_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+// ---- second factor ---------------------------------------------------------
+
+/// Stores a pending (not yet confirmed) encrypted secret. No effect once enrolled.
+pub async fn put_pending_totp(
+    pool: &PgPool,
+    user: Uuid,
+    sealed: &[u8],
+) -> Result<bool, sqlx::Error> {
+    let n = sqlx::query(
+        "UPDATE users SET totp_secret_enc = $2 WHERE id = $1 AND totp_enrolled_at IS NULL",
+    )
+    .bind(user)
+    .bind(sealed)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+/// Confirms enrolment and stores the hashed recovery codes atomically.
+pub async fn confirm_totp(
+    pool: &PgPool,
+    user: Uuid,
+    step: i64,
+    recovery_hashes: &[[u8; 32]],
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let n = sqlx::query(
+        "UPDATE users SET totp_enrolled_at = now(), totp_last_step = $2
+         WHERE id = $1 AND totp_enrolled_at IS NULL AND totp_secret_enc IS NOT NULL",
+    )
+    .bind(user)
+    .bind(step)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n != 1 {
+        return Ok(false);
+    }
+    for h in recovery_hashes {
+        sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES ($1, $2)")
+            .bind(user)
+            .bind(h.as_slice())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Atomic replay guard: true only if `step` is newer than the last accepted one.
+pub async fn advance_totp_step(pool: &PgPool, user: Uuid, step: i64) -> Result<bool, sqlx::Error> {
+    let n =
+        sqlx::query("UPDATE users SET totp_last_step = $2 WHERE id = $1 AND totp_last_step < $2")
+            .bind(user)
+            .bind(step)
+            .execute(pool)
+            .await?
+            .rows_affected();
+    Ok(n == 1)
+}
+
+/// Consumes a recovery code. True only the first time.
+pub async fn use_recovery_code(
+    pool: &PgPool,
+    user: Uuid,
+    code_hash: &[u8],
+) -> Result<bool, sqlx::Error> {
+    let n = sqlx::query(
+        "UPDATE recovery_codes SET used_at = now()
+         WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL",
+    )
+    .bind(user)
+    .bind(code_hash)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+// ---- invites ---------------------------------------------------------------
+
+pub async fn create_invite(
+    pool: &PgPool,
+    created_by: Uuid,
+    role: Role,
+    token_hash: &[u8],
+    ttl_secs: f64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO invites (token_hash, role, created_by, expires_at)
+         VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
+    )
+    .bind(token_hash)
+    .bind(role.as_str())
+    .bind(created_by)
+    .bind(ttl_secs)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn invite_is_valid(pool: &PgPool, token_hash: &[u8]) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM invites WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now())",
+    )
+    .bind(token_hash)
+    .fetch_one(pool)
+    .await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InviteOutcome {
+    Created(Uuid, Role),
+    /// Unknown, expired or already used. One answer on purpose.
+    Invalid,
+    UsernameTaken,
+}
+
+/// Single-use: the invite is marked used in the same transaction that creates the user.
+pub async fn accept_invite(
+    pool: &PgPool,
+    token_hash: &[u8],
+    username: &str,
+    password_hash: &str,
+) -> Result<InviteOutcome, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "UPDATE invites SET used_at = now()
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING role",
+    )
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(InviteOutcome::Invalid);
+    };
+    let role = role_of(&row, "role")?;
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)")
+        .bind(username)
+        .fetch_one(&mut *tx)
+        .await?;
+    if taken {
+        return Ok(InviteOutcome::UsernameTaken); // tx dropped: invite stays unused
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .bind(role.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(InviteOutcome::Created(id, role))
+}
+
+// ---- servers ---------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ServerRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub ssh_user: String,
+    pub ssh_key_path: String,
+    pub host_key_fingerprint: String,
+}
+
+fn server_of(r: &PgRow) -> Result<ServerRecord, sqlx::Error> {
+    let port: i32 = r.try_get("port")?;
+    Ok(ServerRecord {
+        id: r.try_get("id")?,
+        name: r.try_get("name")?,
+        host: r.try_get("host")?,
+        port: u16::try_from(port).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+        ssh_user: r.try_get("ssh_user")?,
+        ssh_key_path: r.try_get("ssh_key_path")?,
+        host_key_fingerprint: r.try_get("host_key_fingerprint")?,
+    })
+}
+
+macro_rules! server_select {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, name, host, port, ssh_user, ssh_key_path, host_key_fingerprint ",
+            "FROM servers ",
+            $tail
+        )
+    };
+}
+
+pub async fn list_server_records(pool: &PgPool) -> Result<Vec<ServerRecord>, sqlx::Error> {
+    sqlx::query(server_select!("ORDER BY name"))
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(server_of)
+        .collect()
+}
+
+pub async fn get_server(pool: &PgPool, id: Uuid) -> Result<Option<ServerRecord>, sqlx::Error> {
+    sqlx::query(server_select!("WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .as_ref()
+        .map(server_of)
+        .transpose()
+}
+
+/// False if the name is already used.
+pub async fn add_server(pool: &PgPool, s: &ServerRecord) -> Result<bool, sqlx::Error> {
+    let n = sqlx::query(
+        "INSERT INTO servers (name, host, port, ssh_user, ssh_key_path, host_key_fingerprint)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (name) DO NOTHING",
+    )
+    .bind(&s.name)
+    .bind(&s.host)
+    .bind(i32::from(s.port))
+    .bind(&s.ssh_user)
+    .bind(&s.ssh_key_path)
+    .bind(&s.host_key_fingerprint)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
+pub async fn remove_server(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+    let n = sqlx::query("DELETE FROM servers WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n == 1)
+}
