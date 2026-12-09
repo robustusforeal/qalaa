@@ -333,6 +333,26 @@ impl Runtime for SshDocker {
             .await
             .map(drop)
     }
+
+    async fn write_file(&self, rel_path: &str, content: &[u8]) -> Result<(), RuntimeError> {
+        let w = cmd::write_file(rel_path, content)?;
+        self.run_with(&w.script, Some(&w.stdin), SHORT)
+            .await
+            .map(drop)
+    }
+
+    async fn read_file(&self, rel_path: &str) -> Result<Option<String>, RuntimeError> {
+        let out = self.run_code(&cmd::read_file(rel_path)?, SHORT).await?;
+        match out.code {
+            // Not trimmed: the drift check compares exact bytes.
+            Some(0) => Ok(Some(out.stdout)),
+            Some(cmd::EXIT_MISSING) => Ok(None),
+            c => Err(RuntimeError::Command(format!(
+                "exit status {c:?}: {}",
+                tail(&out.stderr, 300)
+            ))),
+        }
+    }
 }
 
 #[cfg(test)]

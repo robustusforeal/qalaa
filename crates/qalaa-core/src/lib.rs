@@ -3,6 +3,7 @@
 
 pub mod deploy;
 pub mod i18n;
+pub mod proxy_config;
 pub mod role;
 pub mod runtime;
 pub mod secret;
@@ -18,5 +19,7 @@ pub mod auth;
 pub mod db;
 #[cfg(feature = "db")]
 pub mod deploy_flow;
+#[cfg(feature = "db")]
+pub mod proxy_store;
 #[cfg(feature = "db")]
 pub mod store;

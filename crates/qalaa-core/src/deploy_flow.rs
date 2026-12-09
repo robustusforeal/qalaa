@@ -1,8 +1,10 @@
 //! The deploy state machine, independent of how the runtime talks to the server.
-//! Order: pull, start the new container, poll health, then stop the old one. If the new
-//! container never becomes healthy, the old one is left running and the new one is
-//! removed after its logs are captured.
+//! Order: pull, start the new container, poll health, switch the proxy to it, then stop
+//! the old one. If the new container never becomes healthy, or the proxy cannot be
+//! switched, the old one is left running and the new one is removed after its logs are
+//! captured.
 
+use std::future::Future;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -45,6 +47,8 @@ pub enum Failure {
     /// The new container stopped before it became healthy.
     Exited,
     HealthTimeout,
+    /// The container is healthy but the proxy could not be pointed at it.
+    ProxySwitch,
 }
 
 impl Failure {
@@ -54,7 +58,23 @@ impl Failure {
             Failure::Start => "start_failed",
             Failure::Exited => "container_exited",
             Failure::HealthTimeout => "health_timeout",
+            Failure::ProxySwitch => "proxy_switch_failed",
         }
+    }
+}
+
+/// Points the proxy at a container that already passed its health check. An `Err` carries
+/// an operator-facing reason without secrets and means the proxy still serves the old one.
+pub trait Switch: Send + Sync {
+    fn switch_to(&self, container: &str) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// For apps that no proxy fronts.
+pub struct NoSwitch;
+
+impl Switch for NoSwitch {
+    async fn switch_to(&self, _container: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -119,6 +139,15 @@ async fn abandon<R: Runtime>(
 }
 
 pub async fn run<R: Runtime>(rt: &R, plan: &Plan, timing: &Timing) -> Outcome {
+    run_with_switch(rt, plan, timing, &NoSwitch).await
+}
+
+pub async fn run_with_switch<R: Runtime, S: Switch>(
+    rt: &R,
+    plan: &Plan,
+    timing: &Timing,
+    switch: &S,
+) -> Outcome {
     if let Err(e) = rt.pull(&plan.spec.image).await {
         return failed(Failure::Pull, e.to_string(), None);
     }
@@ -144,6 +173,19 @@ pub async fn run<R: Runtime>(rt: &R, plan: &Plan, timing: &Timing) -> Outcome {
             return abandon(rt, plan, timing, Failure::HealthTimeout, msg).await;
         }
         tokio::time::sleep(timing.poll_interval).await;
+    }
+
+    // Traffic moves only now, after the health check, and the old container is stopped
+    // only after the proxy confirmed the move.
+    if let Err(why) = switch.switch_to(&plan.spec.name).await {
+        return abandon(
+            rt,
+            plan,
+            timing,
+            Failure::ProxySwitch,
+            format!("proxy not switched: {why}"),
+        )
+        .await;
     }
 
     let mut note = None;
@@ -177,6 +219,7 @@ mod tests {
         fail_pull: bool,
         fail_start: bool,
         fail_stop: bool,
+        fail_switch: bool,
     }
 
     impl Fake {
@@ -187,6 +230,7 @@ mod tests {
                 fail_pull: false,
                 fail_start: false,
                 fail_stop: false,
+                fail_switch: false,
             }
         }
         fn log(&self, s: String) {
@@ -240,6 +284,23 @@ mod tests {
         }
         async fn remove(&self, c: &str) -> Result<(), RuntimeError> {
             self.log(format!("remove {c}"));
+            Ok(())
+        }
+        async fn write_file(&self, _: &str, _: &[u8]) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        async fn read_file(&self, _: &str) -> Result<Option<String>, RuntimeError> {
+            Ok(None)
+        }
+    }
+
+    /// Logs into the same list as the runtime, so the order of both can be checked.
+    impl Switch for Fake {
+        async fn switch_to(&self, c: &str) -> Result<(), String> {
+            self.log(format!("switch {c}"));
+            if self.fail_switch {
+                return Err("write refused".into());
+            }
             Ok(())
         }
     }
@@ -348,6 +409,53 @@ mod tests {
         assert!(out.detail.unwrap().contains("old container not stopped"));
     }
 
+    fn pos(calls: &[String], what: &str) -> usize {
+        calls.iter().position(|c| c == what).unwrap()
+    }
+
+    #[tokio::test]
+    async fn proxy_switches_only_after_health_and_before_the_old_stops() {
+        let rt = Fake::new(vec![Health::NotReady("starting".into()), Health::Healthy]);
+        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        let calls = rt.calls();
+        let last_health = calls.iter().rposition(|c| c == "health new").unwrap();
+        assert!(pos(&calls, "start new") < pos(&calls, "health new"));
+        assert!(
+            last_health < pos(&calls, "switch new"),
+            "switch after health"
+        );
+        assert!(
+            pos(&calls, "switch new") < pos(&calls, "stop old"),
+            "stop after switch"
+        );
+        assert_eq!(calls.iter().filter(|c| c.starts_with("switch")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn unhealthy_container_never_reaches_the_proxy() {
+        for health in [Health::Gone, Health::NotReady("refused".into())] {
+            let rt = Fake::new(vec![health]);
+            let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
+            assert!(out.result.is_err());
+            assert!(!rt.calls().iter().any(|c| c.starts_with("switch")));
+            assert!(!rt.did("stop old"));
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_switch_keeps_the_old_container_and_removes_the_new_one() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.fail_switch = true;
+        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
+        assert_eq!(out.result, Err(Failure::ProxySwitch));
+        assert!(out.detail.unwrap().contains("write refused"));
+        assert!(!rt.did("stop old") && !rt.did("remove old"));
+        assert!(rt.did("remove new"));
+        let calls = rt.calls();
+        assert!(pos(&calls, "logs new") < pos(&calls, "remove new"));
+    }
+
     #[tokio::test]
     async fn first_deploy_has_no_old_container() {
         let rt = Fake::new(vec![Health::Healthy]);
@@ -365,6 +473,7 @@ mod tests {
             Failure::Start,
             Failure::Exited,
             Failure::HealthTimeout,
+            Failure::ProxySwitch,
         ];
         let codes = failures.iter().map(|f| f.code()).chain([
             "interrupted",
