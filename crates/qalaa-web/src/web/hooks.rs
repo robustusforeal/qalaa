@@ -1,0 +1,170 @@
+//! `POST /hooks/git/<app>`: the push webhook. It has no session and no CSRF token, so the
+//! HMAC signature is the only thing that lets a request in, and it is checked before any
+//! other work. Order: rate limit, find the app, verify the signature in constant time,
+//! pick the event, decide whether the push is for the app's branch, reject a replayed
+//! delivery id, queue a build. The handler only queues; the worker does the build.
+
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Extension, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::build::{Branch, PushDecision, decide_push};
+use qalaa_core::builds::{self, Enqueued};
+use qalaa_core::deploy::AppName;
+use qalaa_core::hook::signature_ok;
+
+use super::actions;
+use super::common::audit;
+use super::ctx::pick_ip;
+use super::state::AppState;
+
+type Reply = (StatusCode, &'static str);
+
+/// A delivery id as the git host sends it: a UUID. Anything odd is refused, because the
+/// value is stored and used as the replay key.
+fn delivery_ok(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    h.get(name).and_then(|v| v.to_str().ok())
+}
+
+pub async fn git_post(
+    State(st): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Path(app_name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply {
+    let ip = pick_ip(
+        header(&headers, "x-forwarded-for"),
+        peer.map(|Extension(ConnectInfo(a))| a.ip()),
+        st.cfg.trust_proxy,
+    );
+    // The slot is taken before anything is checked and given back after a verified
+    // delivery, so a burst of bad guesses cannot slip through a check-then-count gap.
+    if let Acquire::Blocked { first } = st.hook_limiter.try_acquire(&ip, Instant::now()) {
+        if first {
+            audit(
+                &st,
+                None,
+                actions::HOOK_REJECTED,
+                "hooks",
+                Outcome::Denied,
+                serde_json::json!({ "reason": "rate_limited", "ip": ip }),
+            )
+            .await;
+        }
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests");
+    }
+
+    let Ok(name) = AppName::parse(&app_name) else {
+        return (StatusCode::NOT_FOUND, "not found");
+    };
+    let cfg = match builds::get_config_by_app_name(&st.pool, name.as_str()).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return (StatusCode::NOT_FOUND, "not found"),
+        Err(e) => {
+            tracing::error!("hook: load build settings failed: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let resource = format!("app:{}", cfg.app_id);
+    let secret = match builds::open_hook_secret(&st.vault, cfg.app_id, &cfg.hook_secret_enc) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("hook: cannot open the secret of app {}: {e}", cfg.app_id);
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let signature = header(&headers, "x-hub-signature-256");
+    if !signature_ok(secret.expose().as_bytes(), &body, signature) {
+        audit(
+            &st,
+            None,
+            actions::HOOK_REJECTED,
+            &resource,
+            Outcome::Denied,
+            serde_json::json!({ "reason": "bad_signature", "ip": ip }),
+        )
+        .await;
+        return (StatusCode::UNAUTHORIZED, "bad signature");
+    }
+    st.hook_limiter.refund(&ip);
+
+    match header(&headers, "x-github-event") {
+        Some("ping") => return (StatusCode::OK, "pong"),
+        Some("push") => {}
+        _ => return (StatusCode::ACCEPTED, "event ignored"),
+    }
+    if !header(&headers, "content-type").is_some_and(|c| c.starts_with("application/json")) {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "send application/json");
+    }
+    let Ok(branch) = Branch::parse(&cfg.branch) else {
+        tracing::error!("hook: stored branch of app {} is invalid", cfg.app_id);
+        return (StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+    };
+    let sha = match decide_push(&body, &branch) {
+        PushDecision::Build(sha) => sha,
+        PushDecision::OtherBranch | PushDecision::Deleted => {
+            return (StatusCode::ACCEPTED, "branch ignored");
+        }
+        PushDecision::Invalid => return (StatusCode::BAD_REQUEST, "bad payload"),
+    };
+    let Some(delivery) = header(&headers, "x-github-delivery").filter(|d| delivery_ok(d)) else {
+        return (StatusCode::BAD_REQUEST, "missing delivery id");
+    };
+
+    match builds::enqueue(
+        &st.pool,
+        cfg.app_id,
+        sha.as_str(),
+        "webhook",
+        delivery,
+        None,
+    )
+    .await
+    {
+        Ok(Enqueued::Queued(id)) => {
+            audit(
+                &st,
+                None,
+                actions::BUILD_ENQUEUE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "build": id, "commit": sha.as_str(), "source": "webhook" }),
+            )
+            .await;
+            st.build_wake.notify_one();
+            (StatusCode::ACCEPTED, "queued")
+        }
+        Ok(Enqueued::Replay(_)) => (StatusCode::OK, "replay"),
+        Ok(Enqueued::Full) => (StatusCode::TOO_MANY_REQUESTS, "build queue is full"),
+        Err(e) => {
+            tracing::error!("hook: enqueue failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_ids_are_plain() {
+        assert!(delivery_ok("72d3162e-cc78-11e3-81ab-4c9367dc0958"));
+        assert!(delivery_ok("manual:abc_1.2"));
+        for bad in ["", "a b", "a/b", "a;b", "a\nb", &"x".repeat(129)] {
+            assert!(!delivery_ok(bad), "{bad:?}");
+        }
+    }
+}

@@ -144,6 +144,17 @@ async fn viewer_gets_403_on_every_write() {
         (format!("/apps/{id}/domains/{id}/verify"), String::new()),
         (format!("/apps/{id}/domains/{id}/remove"), String::new()),
         (format!("/apps/{id}/proxy/apply"), String::new()),
+        (
+            format!("/apps/{id}/builds/settings"),
+            format!("repo=r&branch=main&builder={id}&timeout=600"),
+        ),
+        (
+            format!("/apps/{id}/builds/run"),
+            "commit=abc&key=abcdefgh".to_owned(),
+        ),
+        (format!("/servers/{id}/builder"), "on=1".to_owned()),
+        ("/registries".to_owned(), "host=ghcr.io".to_owned()),
+        (format!("/registries/{id}/delete"), String::new()),
     ];
     for (path, body) in writes {
         assert_eq!(
@@ -162,6 +173,42 @@ async fn viewer_gets_403_on_every_write() {
             StatusCode::FORBIDDEN,
             "{path}"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_webhook_needs_no_session_or_csrf_but_is_rate_limited_per_address() {
+    let st = state();
+    // An invalid app name is answered before any database work, and still uses one slot.
+    let call = || {
+        let router = app(st.clone());
+        async move {
+            let req = Request::post("/hooks/git/BAD_NAME")
+                .body(Body::empty())
+                .unwrap();
+            router.oneshot(req).await.unwrap().status()
+        }
+    };
+    for _ in 0..10 {
+        assert_eq!(call().await, StatusCode::NOT_FOUND, "no CSRF 403, no login");
+    }
+    assert_eq!(call().await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn every_role_may_read_the_build_pages_and_the_registry_list() {
+    let id = Uuid::new_v4();
+    // Reading is allowed for every role: the request passes the role gate and reaches the
+    // lazy pool, so it fails with 500, never with 403.
+    for role in [Role::Viewer, Role::Admin, Role::Owner] {
+        for path in [format!("/apps/{id}/builds"), "/registries".to_owned()] {
+            let req = Request::get(&path).body(Body::empty()).unwrap();
+            assert_ne!(
+                status(as_role(role), req).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
     }
 }
 

@@ -101,6 +101,12 @@ Optional email alert (one mail when a deploy or rollback fails, at most one per 
 
 The Owner can send a test alert from the Alerts page.
 
+The built-in build, the image registry, the gated promote and the migration dry-run are described in [docs/builds.md](docs/builds.md). One environment variable belongs to them:
+
+| Variable | Meaning |
+|----------|---------|
+| `QALAA_BUILD_CONCURRENCY` | Builds that may run at once across apps, 1 to 8. Default 2. |
+
 Checks used by CI:
 
 ```bash
