@@ -1,0 +1,576 @@
+//! Domains of an app and the state of the proxy on its server: add and remove a domain,
+//! check its DNS, show the certificate status and the config version with drift. A
+//! domain is routed only once its DNS points at the app's server.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::time::Duration;
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::proxy_apply::{self, Applied};
+use qalaa_core::proxy_config::{
+    CONFIG_PATH, CertState, Drift, Hostname, ProxyStatus, STATUS_PATH, drift,
+};
+use qalaa_core::proxy_store::{self, AddDomain, ConfigRow, DomainRow};
+use qalaa_core::runtime::{Runtime, RuntimeError};
+use qalaa_core::store::{self, ServerRecord};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::ctx::Ctx;
+use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::servers::docker_of;
+use super::state::AppState;
+
+const APPLY_TIMEOUT: Duration = Duration::from_secs(60);
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
+    page(
+        cx.locale,
+        status,
+        "error.title",
+        &nav(cx),
+        &alert(cx.locale, key),
+    )
+}
+
+// ---- DNS -------------------------------------------------------------------
+
+async fn resolve(name: &str) -> HashSet<IpAddr> {
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return HashSet::from([ip]);
+    }
+    match tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((name, 0))).await {
+        Ok(Ok(addrs)) => addrs.map(|a| a.ip()).collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// True when the domain resolves to at least one address of the server. Only DNS names
+/// are looked up: no connection is made to either side.
+async fn dns_points_to(domain: &str, server_host: &str) -> bool {
+    let want = resolve(server_host).await;
+    !want.is_empty() && !resolve(domain).await.is_disjoint(&want)
+}
+
+// ---- applying --------------------------------------------------------------
+
+/// Regenerates and applies the server's config under the server lock, and audits it.
+/// On failure the answer to send is returned and the old config is still in place.
+async fn reapply(
+    st: &AppState,
+    cx: &Ctx,
+    actor: Option<(Uuid, qalaa_core::role::Role)>,
+    resource: &str,
+    server: &ServerRecord,
+) -> Result<(), Response> {
+    let _one_at_a_time = st.proxy_locks.lock(server.id).await;
+    let done = tokio::time::timeout(
+        APPLY_TIMEOUT,
+        proxy_apply::apply(&st.pool, &docker_of(server), server.id, &HashMap::new()),
+    )
+    .await;
+    let (outcome, detail) = match &done {
+        Ok(Ok(Applied::Unchanged(v))) => (Outcome::Success, format!("unchanged v{v}")),
+        Ok(Ok(Applied::Written(v))) => (Outcome::Success, format!("written v{v}")),
+        Ok(Err(e)) => (Outcome::Failure, e.to_string()),
+        Err(_) => (Outcome::Failure, "timed out".to_owned()),
+    };
+    audit(
+        st,
+        actor,
+        actions::PROXY_APPLY,
+        resource,
+        outcome,
+        serde_json::json!({ "server": server.id, "result": detail }),
+    )
+    .await;
+    match done {
+        Ok(Ok(_)) => Ok(()),
+        _ => {
+            tracing::error!("proxy apply failed for server {}: {detail}", server.name);
+            Err(refused(cx, StatusCode::BAD_GATEWAY, "proxy.apply_failed"))
+        }
+    }
+}
+
+async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Response> {
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("get app failed: {e}");
+            return Err(internal(cx.locale));
+        }
+    };
+    match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(server)) => Ok(server),
+        Ok(None) => Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("get server failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+// ---- handlers --------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct AddForm {
+    host: String,
+}
+
+/// Runs the DNS check for a stored domain and, when it passes, marks it verified.
+async fn verify(st: &AppState, app: Uuid, d: &DomainRow, server: &ServerRecord) -> Option<bool> {
+    if !dns_points_to(&d.hostname, &server.host).await {
+        return Some(false);
+    }
+    match proxy_store::set_verified(&st.pool, app, d.id).await {
+        Ok(_) => Some(true),
+        Err(e) => {
+            tracing::error!("set verified failed: {e}");
+            None
+        }
+    }
+}
+
+pub async fn add_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<AddForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let host = match Hostname::parse(f.host.trim()) {
+        Ok(h) => h,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let did = Uuid::new_v4();
+    match proxy_store::add_domain(&st.pool, did, id, host.as_str()).await {
+        Ok(AddDomain::Added) => {}
+        Ok(AddDomain::Duplicate) => {
+            return refused(&cx, StatusCode::CONFLICT, "domains.invalid.duplicate");
+        }
+        Err(e) => {
+            tracing::error!("add domain failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::DOMAIN_ADD,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({ "domain": did, "hostname": host.as_str() }),
+    )
+    .await;
+    let row = DomainRow {
+        id: did,
+        hostname: host.as_str().to_owned(),
+        verified: false,
+    };
+    if verify(&st, id, &row, &server).await == Some(true) {
+        audit(
+            &st,
+            who(a),
+            actions::DOMAIN_VERIFY,
+            &resource,
+            Outcome::Success,
+            serde_json::json!({ "domain": did }),
+        )
+        .await;
+        if let Err(r) = reapply(&st, &cx, who(a), &resource, &server).await {
+            return r;
+        }
+    }
+    redirect(&format!("/apps/{id}"))
+}
+
+pub async fn verify_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, did)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let d = match proxy_store::get_domain(&st.pool, id, did).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("get domain failed: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let ok = verify(&st, id, &d, &server).await;
+    audit(
+        &st,
+        who(a),
+        actions::DOMAIN_VERIFY,
+        &resource,
+        if ok == Some(true) {
+            Outcome::Success
+        } else {
+            Outcome::Failure
+        },
+        serde_json::json!({ "domain": did }),
+    )
+    .await;
+    match ok {
+        Some(true) => match reapply(&st, &cx, who(a), &resource, &server).await {
+            Ok(()) => redirect(&format!("/apps/{id}")),
+            Err(r) => r,
+        },
+        Some(false) => refused(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "domains.dns_mismatch",
+        ),
+        None => internal(cx.locale),
+    }
+}
+
+pub async fn remove_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, did)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match proxy_store::remove_domain(&st.pool, id, did).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::DOMAIN_REMOVE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "domain": did }),
+            )
+            .await;
+        }
+        // Already gone: removing twice is harmless, but the config is still reconciled.
+        Ok(false) => {}
+        Err(e) => {
+            tracing::error!("remove domain failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    match reapply(&st, &cx, who(a), &resource, &server).await {
+        Ok(()) => redirect(&format!("/apps/{id}")),
+        Err(r) => r,
+    }
+}
+
+pub async fn apply_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match reapply(&st, &cx, who(a), &resource, &server).await {
+        Ok(()) => redirect(&format!("/apps/{id}")),
+        Err(r) => r,
+    }
+}
+
+// ---- the section on the app page --------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyState {
+    /// Nothing was ever applied for this server.
+    NotApplied,
+    InSync,
+    Drifted,
+    Missing,
+    Unreachable,
+}
+
+/// `file` is `Err` when the server could not be read.
+fn proxy_state(applied_sha: Option<&str>, file: Result<Option<&str>, ()>) -> ProxyState {
+    let Some(sha) = applied_sha else {
+        return ProxyState::NotApplied;
+    };
+    match file {
+        Err(()) => ProxyState::Unreachable,
+        Ok(f) => match drift(sha, f) {
+            Drift::InSync => ProxyState::InSync,
+            Drift::Drifted => ProxyState::Drifted,
+            Drift::Missing => ProxyState::Missing,
+        },
+    }
+}
+
+fn state_key(s: ProxyState) -> &'static str {
+    match s {
+        ProxyState::NotApplied => "proxy.state.none",
+        ProxyState::InSync => "proxy.state.in_sync",
+        ProxyState::Drifted => "proxy.state.drifted",
+        ProxyState::Missing => "proxy.state.missing",
+        ProxyState::Unreachable => "proxy.state.unreachable",
+    }
+}
+
+fn cert_key(s: Option<CertState>) -> &'static str {
+    match s {
+        Some(CertState::Valid) => "domains.cert.valid",
+        Some(CertState::Pending) => "domains.cert.pending",
+        Some(CertState::Failed) => "domains.cert.failed",
+        None => "domains.cert.none",
+    }
+}
+
+struct ProxyView {
+    applied: Option<ConfigRow>,
+    state: ProxyState,
+    status: Option<ProxyStatus>,
+}
+
+async fn read_both<R: Runtime>(
+    rt: &R,
+) -> (Result<Option<String>, RuntimeError>, Option<ProxyStatus>) {
+    let (cfg, status) = tokio::join!(rt.read_file(CONFIG_PATH), rt.read_file(STATUS_PATH));
+    let status = status.ok().flatten().and_then(|s| ProxyStatus::parse(&s));
+    (cfg, status)
+}
+
+async fn collect(st: &AppState, server: &ServerRecord) -> Result<ProxyView, sqlx::Error> {
+    let applied = proxy_store::latest_applied(&st.pool, server.id).await?;
+    let read = tokio::time::timeout(READ_TIMEOUT, read_both(&docker_of(server))).await;
+    let (file, status) = match read {
+        Ok((Ok(f), s)) => (Ok(f), s),
+        Ok((Err(e), _)) => {
+            tracing::warn!("proxy read failed for {}: {e}", server.name);
+            (Err(()), None)
+        }
+        Err(_) => (Err(()), None),
+    };
+    let on_server = match &file {
+        Ok(f) => Ok(f.as_deref()),
+        Err(()) => Err(()),
+    };
+    let state = proxy_state(applied.as_ref().map(|a| a.sha256.as_str()), on_server);
+    Ok(ProxyView {
+        applied,
+        state,
+        status,
+    })
+}
+
+fn domain_rows(
+    l: Locale,
+    cx: &Ctx,
+    app: Uuid,
+    can_manage: bool,
+    domains: &[DomainRow],
+    status: Option<&ProxyStatus>,
+) -> String {
+    let rows: String = domains
+        .iter()
+        .map(|d| {
+            let cert = status
+                .filter(|_| d.verified)
+                .and_then(|s| s.certs.iter().find(|c| c.host == d.hostname));
+            let mut cert_cell = esc(&t(l, cert_key(cert.map(|c| c.state))));
+            if let Some(err) = cert.filter(|_| can_manage).and_then(|c| c.error.as_deref()) {
+                cert_cell.push_str(&format!(" <small class=\"mono\" dir=\"ltr\">{}</small>", esc(err)));
+            }
+            let verified = if d.verified { "domains.verified.yes" } else { "domains.verified.no" };
+            let actions = if can_manage {
+                let check = if d.verified {
+                    String::new()
+                } else {
+                    form(
+                        &format!("/apps/{app}/domains/{}/verify", d.id),
+                        &cx.csrf,
+                        &submit(l, "domains.verify"),
+                    )
+                };
+                let remove = form(
+                    &format!("/apps/{app}/domains/{}/remove", d.id),
+                    &cx.csrf,
+                    &submit(l, "domains.remove"),
+                );
+                format!("{check}{remove}")
+            } else {
+                String::new()
+            };
+            format!(
+                "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td>{}</td><td>{cert_cell}</td><td>{actions}</td></tr>",
+                esc(&d.hostname),
+                esc(&t(l, verified)),
+            )
+        })
+        .collect();
+    format!(
+        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>",
+        esc(&t(l, "domains.col.host")),
+        esc(&t(l, "domains.col.verified")),
+        esc(&t(l, "domains.col.cert")),
+    )
+}
+
+/// The Domains and Proxy blocks of the app detail page. A failure to load either is
+/// shown as a message, so the rest of the page still works.
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+    let l = cx.locale;
+    let domains = match proxy_store::list_domains(&st.pool, app.id).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::error!("list domains failed: {e}");
+            return alert(l, "error.internal");
+        }
+    };
+    let server = match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(s)) => s,
+        _ => return alert(l, "error.internal"),
+    };
+    let view = match collect(st, &server).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("proxy view failed: {e}");
+            return alert(l, "error.internal");
+        }
+    };
+    let table = if domains.is_empty() {
+        format!("<p>{}</p>", esc(&t(l, "domains.empty")))
+    } else {
+        domain_rows(l, cx, app.id, can_manage, &domains, view.status.as_ref())
+    };
+    let add = if can_manage {
+        let inner = format!(
+            "{}{}",
+            field(
+                l,
+                "domains.field.host",
+                "host",
+                "text",
+                "",
+                "required maxlength=\"253\" dir=\"ltr\""
+            ),
+            submit(l, "domains.add"),
+        );
+        form(&format!("/apps/{}/domains", app.id), &cx.csrf, &inner)
+    } else {
+        String::new()
+    };
+    let row = |k: &str, v: String| format!("<tr><th>{}</th><td>{v}</td></tr>", esc(&t(l, k)));
+    let applied = view
+        .applied
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |a| a.version.to_string());
+    let running = view
+        .status
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |s| s.config_version.to_string());
+    let apply = if can_manage {
+        form(
+            &format!("/apps/{}/proxy/apply", app.id),
+            &cx.csrf,
+            &submit(l, "proxy.apply"),
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<h3>{}</h3>{table}{add}<h3>{}</h3><table>{}{}{}</table>{apply}",
+        esc(&t(l, "domains.title")),
+        esc(&t(l, "proxy.title")),
+        row("proxy.version", esc(&applied)),
+        row("proxy.running", esc(&running)),
+        row("proxy.state", esc(&t(l, state_key(view.state)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qalaa_core::i18n::{AR_JSON, EN_JSON, parse};
+
+    #[test]
+    fn state_follows_the_applied_hash_and_the_file() {
+        use ProxyState::*;
+        assert_eq!(proxy_state(None, Ok(None)), NotApplied);
+        assert_eq!(proxy_state(None, Err(())), NotApplied);
+        assert_eq!(proxy_state(Some("x"), Err(())), Unreachable);
+        assert_eq!(proxy_state(Some("x"), Ok(None)), Missing);
+        assert_eq!(proxy_state(Some("x"), Ok(Some("changed"))), Drifted);
+        let text = "{}";
+        let sha = qalaa_core::proxy_config::sha256_hex(text);
+        assert_eq!(proxy_state(Some(&sha), Ok(Some(text))), InSync);
+    }
+
+    #[test]
+    fn every_dynamic_key_is_translated() {
+        let ar = parse(AR_JSON).unwrap();
+        let en = parse(EN_JSON).unwrap();
+        let states = [
+            ProxyState::NotApplied,
+            ProxyState::InSync,
+            ProxyState::Drifted,
+            ProxyState::Missing,
+            ProxyState::Unreachable,
+        ];
+        let certs = [
+            None,
+            Some(CertState::Valid),
+            Some(CertState::Pending),
+            Some(CertState::Failed),
+        ];
+        let keys = states
+            .into_iter()
+            .map(state_key)
+            .chain(certs.into_iter().map(cert_key))
+            .chain(["domains.verified.yes", "domains.verified.no"]);
+        for k in keys {
+            assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_check_needs_a_shared_address() {
+        assert!(dns_points_to("127.0.0.1", "127.0.0.1").await);
+        assert!(!dns_points_to("127.0.0.2", "127.0.0.1").await);
+    }
+}

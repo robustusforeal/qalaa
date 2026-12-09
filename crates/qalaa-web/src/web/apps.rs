@@ -433,8 +433,9 @@ pub async fn detail_get(
             esc(&t(l, "apps.col.result")),
         )
     };
+    let domains = super::domains::section(&st, &cx, &app, can_manage).await;
     let body = format!(
-        "<h3>{}</h3>{info}{deploy}<h3>{}</h3>{hist}",
+        "<h3>{}</h3>{info}{deploy}{domains}<h3>{}</h3>{hist}",
         esc(&app.name),
         esc(&t(l, "apps.detail.history")),
     );

@@ -20,6 +20,8 @@ pub mod db;
 #[cfg(feature = "db")]
 pub mod deploy_flow;
 #[cfg(feature = "db")]
+pub mod proxy_apply;
+#[cfg(feature = "db")]
 pub mod proxy_store;
 #[cfg(feature = "db")]
 pub mod store;
