@@ -1,0 +1,510 @@
+//! Builds the shell scripts a build runs on the builder server. Every dynamic part is a
+//! validated type or is re-checked here, and is single-quoted. Secrets (the deploy key,
+//! the registry login) travel on stdin and are never in a script, so they are in neither
+//! argv nor the process list. Temporary files live on the server's tmpfs, are created
+//! with mode 600 and are removed by a trap even when the script fails.
+
+use qalaa_core::build::{
+    parse_db_image, parse_registry_host, validate_registry_password, validate_registry_user,
+};
+use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
+use qalaa_core::deploy::Digest;
+
+use crate::cmd::{Start, quote};
+
+/// Exit status a script uses for "the time limit ran out".
+pub const EXIT_TIMEOUT: u32 = 97;
+
+fn unsafe_value(what: &str) -> String {
+    format!("refused unsafe {what}")
+}
+
+/// Temporary directory, removed on exit. `extra` is added to the exit trap.
+fn tmp_prelude(plan: &BuildPlan, extra: &str) -> String {
+    format!(
+        "set -e; umask 077; t=/dev/shm/qalaa-build-{id}; rm -rf \"$t\"; mkdir -p \"$t\"; \
+         trap '{extra}rm -rf \"$t\"' EXIT\n",
+        id = plan.short_id()
+    )
+}
+
+/// A private Docker config directory (so a login never touches the real one), plus the
+/// login itself when the app's registry needs one. The login is read from stdin: one line
+/// for the user, one for the password.
+fn docker_prelude(plan: &BuildPlan, extra: &str) -> Result<(String, Vec<u8>), String> {
+    let mut s = tmp_prelude(plan, extra);
+    s.push_str(
+        "export DOCKER_CONFIG=\"$t/docker\"; mkdir -p \"$DOCKER_CONFIG\"; \
+         if [ -d \"$HOME/.docker/cli-plugins\" ]; then \
+         ln -s \"$HOME/.docker/cli-plugins\" \"$DOCKER_CONFIG/cli-plugins\"; fi\n",
+    );
+    let mut stdin = Vec::new();
+    if let Some(RegistryLogin {
+        host,
+        username,
+        password,
+    }) = &plan.registry
+    {
+        let host = parse_registry_host(host).map_err(|_| unsafe_value("registry host"))?;
+        validate_registry_user(username).map_err(|_| unsafe_value("registry user"))?;
+        validate_registry_password(password.expose())
+            .map_err(|_| unsafe_value("registry password"))?;
+        s.push_str(&format!(
+            "IFS= read -r qu; IFS= read -r qp; \
+             printf '%s' \"$qp\" | docker login -u \"$qu\" --password-stdin {} >/dev/null\n",
+            quote(&host)
+        ));
+        stdin.extend_from_slice(format!("{username}\n{}\n", password.expose()).as_bytes());
+    }
+    Ok((s, stdin))
+}
+
+fn src_dir(plan: &BuildPlan) -> String {
+    format!("\"$HOME/.qalaa/src/\"{}", quote(plan.app.as_str()))
+}
+
+/// Clones or fetches the repository and checks out exactly the commit. A private
+/// repository needs `ssh` and a deploy key; the git host's key must already be in the
+/// builder's `known_hosts` (host keys are checked, never trusted on first use).
+pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
+    let branch = quote(plan.branch.as_str());
+    let refspec = quote(&format!(
+        "+refs/heads/{b}:refs/remotes/origin/{b}",
+        b = plan.branch.as_str()
+    ));
+    let sha = quote(plan.sha.as_str());
+    let mut s = tmp_prelude(plan, "");
+    s.push_str("export GIT_TERMINAL_PROMPT=0\n");
+    let mut stdin = Vec::new();
+    if let Some(key) = &plan.deploy_key {
+        s.push_str(
+            "cat > \"$t/key\"; chmod 600 \"$t/key\"; \
+             export GIT_SSH_COMMAND=\"ssh -i $t/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes\"\n",
+        );
+        stdin.extend_from_slice(key.expose().as_bytes());
+    } else {
+        s.push_str(
+            "export GIT_SSH_COMMAND=\"ssh -o StrictHostKeyChecking=yes -o BatchMode=yes\"\n",
+        );
+    }
+    s.push_str(&format!(
+        "d={dir}; mkdir -p \"$d\"; cd \"$d\"; [ -d .git ] || git init -q\n\
+         git remote remove origin >/dev/null 2>&1 || true\n\
+         git remote add origin {url}\n\
+         git fetch -q --no-tags --force origin {refspec}\n\
+         git -c advice.detachedHead=false checkout -q -f --detach {sha}\n\
+         git clean -ffdxq\n\
+         [ \"$(git rev-parse HEAD)\" = {sha} ]\n\
+         echo \"checked out \"{sha}\" of \"{branch}\n",
+        dir = src_dir(plan),
+        url = quote(plan.repo_url.as_str()),
+    ));
+    Ok(Start { script: s, stdin })
+}
+
+/// Builds the image from the repository root, tags it `repo:sha`, pushes it. The last
+/// lines of the push output hold the digest.
+pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
+    let (mut s, stdin) = docker_prelude(plan, "")?;
+    let tag = quote(&plan.sha_tag());
+    s.push_str(&format!(
+        "cd {dir}\n\
+         docker build --pull -t {tag} . >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n\
+         docker push {tag} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 8000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n",
+        dir = src_dir(plan),
+    ));
+    Ok(Start { script: s, stdin })
+}
+
+/// The exit and log part shared by the scripts that run a command in a container with a
+/// time limit. `name` is a shell variable holding the container name.
+fn wait_and_report(name: &str, secs: u64) -> String {
+    format!(
+        "code=$(timeout {secs} docker wait \"${name}\") && w=0 || w=$?\n\
+         docker logs --tail 300 \"${name}\" 2>&1 | tail -c 24000\n\
+         docker rm -f \"${name}\" >/dev/null 2>&1 || true\n\
+         [ \"$w\" -eq 0 ] || exit {EXIT_TIMEOUT}\n\
+         exit \"$code\"\n"
+    )
+}
+
+/// Runs `plan.checks[index]` inside the pushed image. No network, no capabilities, no
+/// secrets: the app's env is not given to a check.
+pub fn check(plan: &BuildPlan, digest: &Digest, index: usize) -> Result<Start, String> {
+    let cmd = plan
+        .checks
+        .get(index)
+        .ok_or_else(|| unsafe_value("check index"))?;
+    if cmd.chars().any(char::is_control) {
+        return Err(unsafe_value("check command"));
+    }
+    let id = plan.short_id();
+    let (mut s, stdin) = docker_prelude(plan, "docker rm -f \"$n\" >/dev/null 2>&1 || true; ")?;
+    s.push_str(&format!(
+        "n=qalaa-chk-{id}-{index}; docker rm -f \"$n\" >/dev/null 2>&1 || true\n\
+         docker run -d --name \"$n\" --network none --cap-drop ALL --security-opt no-new-privileges \
+         --pids-limit 512 {img} sh -c {cmd} >/dev/null\n",
+        img = quote(&plan.image_repo.with_digest(digest)),
+        cmd = quote(cmd),
+    ));
+    s.push_str(&wait_and_report("n", plan.check_timeout.as_secs()));
+    Ok(Start { script: s, stdin })
+}
+
+/// Exit status when the latest dump could not be restored.
+pub const EXIT_RESTORE: u32 = 11;
+/// Exit status when the throwaway database did not start.
+pub const EXIT_DB_START: u32 = 12;
+pub const MARK_RESTORED: &str = "QALAA-MIG:restored";
+pub const MARK_EMPTY: &str = "QALAA-MIG:empty";
+
+/// Runs the migration command against a throwaway Postgres on an internal Docker network
+/// that has no route out. The database starts empty, or is restored first from
+/// `~/.qalaa/dumps/<app>/latest.dump` (pg_restore) or `latest.sql` (psql) if one exists.
+/// There is no password: the database is trust-authenticated, unreachable from outside
+/// and removed at the end. The live database is never contacted.
+pub fn migration(plan: &BuildPlan, digest: &Digest) -> Result<Start, String> {
+    let m = plan
+        .migration
+        .as_ref()
+        .ok_or_else(|| unsafe_value("migration"))?;
+    if m.command.chars().any(char::is_control) {
+        return Err(unsafe_value("migration command"));
+    }
+    let db_image = parse_db_image(&m.db_image).map_err(|_| unsafe_value("database image"))?;
+    let id = plan.short_id();
+    let dumps = format!("\"$HOME/.qalaa/dumps/\"{}", quote(plan.app.as_str()));
+    let db_host = format!("qalaa-migdb-{id}");
+    let cleanup = "docker rm -f \"$db\" \"$ap\" >/dev/null 2>&1 || true; \
+                   docker network rm \"$net\" >/dev/null 2>&1 || true; ";
+    let (mut s, stdin) = docker_prelude(plan, cleanup)?;
+    s.push_str(&format!(
+        "net=qalaa-mig-{id}; db=qalaa-migdb-{id}; ap=qalaa-migapp-{id}\n\
+         docker network create --internal \"$net\" >/dev/null\n\
+         docker run -d --name \"$db\" --network \"$net\" -e POSTGRES_HOST_AUTH_METHOD=trust \
+         -e POSTGRES_USER=app -e POSTGRES_DB=app {dbimg} >/dev/null\n\
+         i=0\n\
+         until docker exec \"$db\" pg_isready -q -h 127.0.0.1 -U app -d app; do \
+         i=$((i+1)); if [ \"$i\" -gt 90 ]; then echo 'the throwaway database did not start' >&2; exit {EXIT_DB_START}; fi; sleep 1; done\n\
+         d={dumps}\n\
+         if [ -f \"$d/latest.dump\" ]; then\n\
+         docker exec -i \"$db\" pg_restore -U app -d app --no-owner --exit-on-error < \"$d/latest.dump\" \
+         || {{ echo 'restoring the latest dump failed' >&2; exit {EXIT_RESTORE}; }}\n\
+         echo {restored}\n\
+         elif [ -f \"$d/latest.sql\" ]; then\n\
+         docker exec -i \"$db\" psql -q -U app -d app -v ON_ERROR_STOP=1 < \"$d/latest.sql\" >/dev/null \
+         || {{ echo 'restoring the latest dump failed' >&2; exit {EXIT_RESTORE}; }}\n\
+         echo {restored}\n\
+         else echo {empty}; fi\n\
+         docker run -d --name \"$ap\" --network \"$net\" -e DATABASE_URL=postgres://app@{db_host}:5432/app \
+         {img} sh -c {cmd} >/dev/null\n",
+        dbimg = quote(&db_image),
+        restored = quote(MARK_RESTORED),
+        empty = quote(MARK_EMPTY),
+        img = quote(&plan.image_repo.with_digest(digest)),
+        cmd = quote(&m.command),
+    ));
+    s.push_str(&wait_and_report("ap", m.timeout.as_secs()));
+    Ok(Start { script: s, stdin })
+}
+
+/// Points `latest` and `production` at the digest in the registry, without a rebuild, and
+/// checks that both tags now show that digest.
+pub fn promote(plan: &BuildPlan, digest: &Digest) -> Result<Start, String> {
+    let (mut s, stdin) = docker_prelude(plan, "")?;
+    let repo = plan.image_repo.as_str();
+    let src = quote(&plan.image_repo.with_digest(digest));
+    let d = quote(digest.as_str());
+    s.push_str(&format!(
+        "docker buildx imagetools create -t {latest} -t {prod} {src}\n\
+         for ref in {latest} {prod}; do\n\
+         docker buildx imagetools inspect \"$ref\" | grep -q {d} \
+         || {{ echo \"the tag $ref does not show the pushed digest\" >&2; exit 14; }}\n\
+         done\n\
+         echo promoted\n",
+        latest = quote(&format!("{repo}:latest")),
+        prod = quote(&format!("{repo}:production")),
+    ));
+    Ok(Start { script: s, stdin })
+}
+
+/// Removes everything a build may have left, whatever stage it stopped at. Never fails.
+pub fn cleanup(plan: &BuildPlan) -> String {
+    let id = plan.short_id();
+    format!(
+        "rm -rf /dev/shm/qalaa-build-{id}; \
+         for n in $(docker ps -aq --filter name=qalaa-chk-{id} --filter name=qalaa-migdb-{id} --filter name=qalaa-migapp-{id} 2>/dev/null); do \
+         docker rm -f \"$n\" >/dev/null 2>&1; done; \
+         docker network rm qalaa-mig-{id} >/dev/null 2>&1; exit 0"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use qalaa_core::build::{Branch, CommitSha, RepoUrl};
+    use qalaa_core::build_flow::MigrationPlan;
+    use qalaa_core::deploy::{AppName, ImageRepo};
+    use qalaa_core::secret::Secret;
+    use uuid::Uuid;
+
+    use super::*;
+
+    const PASS: &str = "p4ss-w0rd-value";
+    const KEY: &str = concat!(
+        "-----BEGIN OPENSSH ",
+        "PRIVATE KEY-----\nQUJD\n-----END OPENSSH ",
+        "PRIVATE KEY-----\n"
+    );
+
+    fn digest() -> Digest {
+        Digest::parse(&format!("sha256:{}", "7".repeat(64))).unwrap()
+    }
+
+    fn plan() -> BuildPlan {
+        BuildPlan {
+            build_id: Uuid::parse_str("a1b2c3d4-0000-4000-8000-000000000000").unwrap(),
+            app: AppName::parse("web").unwrap(),
+            repo_url: RepoUrl::parse("git@github.com:acme/web.git").unwrap(),
+            branch: Branch::parse("main").unwrap(),
+            sha: CommitSha::parse(&"a".repeat(40)).unwrap(),
+            deploy_key: Some(Secret::new(KEY)),
+            image_repo: ImageRepo::parse("registry.example/web").unwrap(),
+            registry: Some(RegistryLogin {
+                host: "registry.example".into(),
+                username: "robot".into(),
+                password: Secret::new(PASS),
+            }),
+            checks: vec!["npm test".into()],
+            check_timeout: Duration::from_secs(120),
+            migration: Some(MigrationPlan {
+                command: "migrate up".into(),
+                db_image: "postgres:16-alpine".into(),
+                timeout: Duration::from_secs(90),
+            }),
+            auto_deploy: false,
+        }
+    }
+
+    /// Reads one single-quoted shell word back into its bytes, or None if the text has a
+    /// bare metacharacter in it.
+    fn unquote(w: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut rest = w;
+        while !rest.is_empty() {
+            if let Some(r) = rest.strip_prefix("\\'") {
+                out.push('\'');
+                rest = r;
+            } else {
+                let r = rest.strip_prefix('\'')?;
+                let end = r.find('\'')?;
+                out.push_str(&r[..end]);
+                rest = &r[end + 1..];
+            }
+        }
+        Some(out)
+    }
+
+    fn all_scripts() -> Vec<Start> {
+        let p = plan();
+        vec![
+            fetch(&p).unwrap(),
+            build_push(&p).unwrap(),
+            check(&p, &digest(), 0).unwrap(),
+            migration(&p, &digest()).unwrap(),
+            promote(&p, &digest()).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn no_secret_is_ever_in_a_script() {
+        for s in all_scripts() {
+            assert!(!s.script.contains(PASS), "registry password in a script");
+            assert!(!s.script.contains("robot"), "registry user in a script");
+            assert!(!s.script.contains("BEGIN OPENSSH"), "key in a script");
+            assert!(!s.script.contains("QUJD"));
+        }
+    }
+
+    #[test]
+    fn the_login_and_the_key_travel_on_stdin() {
+        let p = plan();
+        let b = build_push(&p).unwrap();
+        assert_eq!(
+            String::from_utf8(b.stdin).unwrap(),
+            format!("robot\n{PASS}\n")
+        );
+        assert!(b.script.contains("--password-stdin"));
+        assert!(!b.script.contains("--password "));
+        let f = fetch(&p).unwrap();
+        assert_eq!(String::from_utf8(f.stdin).unwrap(), KEY);
+        assert!(!f.script.contains("-----"));
+    }
+
+    #[test]
+    fn the_key_file_is_private_before_it_is_written_and_removed_by_a_trap() {
+        let f = fetch(&plan()).unwrap();
+        let umask = f.script.find("umask 077").unwrap();
+        let write = f.script.find("cat > \"$t/key\"").unwrap();
+        assert!(umask < write, "mode 600 must be set before the file exists");
+        assert!(f.script.contains("chmod 600"));
+        assert!(f.script.contains("/dev/shm/") && f.script.contains("trap 'rm -rf \"$t\"' EXIT"));
+        assert!(f.script.contains("StrictHostKeyChecking=yes"));
+        assert!(f.script.contains("GIT_TERMINAL_PROMPT=0"));
+    }
+
+    #[test]
+    fn no_key_means_no_key_file() {
+        let mut p = plan();
+        p.deploy_key = None;
+        let f = fetch(&p).unwrap();
+        assert!(f.stdin.is_empty() && !f.script.contains("$t/key"));
+    }
+
+    #[test]
+    fn fetch_checks_out_the_exact_commit_and_verifies_it() {
+        let f = fetch(&plan()).unwrap();
+        let sha = "a".repeat(40);
+        assert!(
+            f.script
+                .contains(&format!("checkout -q -f --detach '{sha}'"))
+        );
+        assert!(f.script.contains(&format!("= '{sha}' ]")));
+        assert!(
+            f.script
+                .contains("git remote add origin 'git@github.com:acme/web.git'")
+        );
+        assert!(
+            f.script
+                .contains("'+refs/heads/main:refs/remotes/origin/main'")
+        );
+    }
+
+    #[test]
+    fn a_hostile_check_command_stays_one_inert_word() {
+        for hostile in [
+            "a; rm -rf /",
+            "$(id)",
+            "`id`",
+            "a' ; id ; '",
+            "a && b | c > /etc/passwd",
+            "\"; id; \"",
+            "-v /:/host",
+        ] {
+            let mut p = plan();
+            p.checks = vec![hostile.into()];
+            let s = check(&p, &digest(), 0).unwrap().script;
+            let marker = "sh -c ";
+            let at = s.find(marker).unwrap() + marker.len();
+            let word = s[at..].split(" >/dev/null").next().unwrap();
+            assert_eq!(unquote(word).as_deref(), Some(hostile), "{hostile:?}");
+        }
+    }
+
+    #[test]
+    fn control_characters_in_a_command_are_refused() {
+        let mut p = plan();
+        p.checks = vec!["a\nb".into()];
+        assert!(check(&p, &digest(), 0).is_err());
+        assert!(check(&p, &digest(), 5).is_err(), "no such check");
+        let mut p = plan();
+        p.migration.as_mut().unwrap().command = "a\u{0}b".into();
+        assert!(migration(&p, &digest()).is_err());
+    }
+
+    #[test]
+    fn a_hostile_db_image_or_registry_is_refused() {
+        for bad in ["-v /:/h", "a b", "a;id", "$(id)", ""] {
+            let mut p = plan();
+            p.migration.as_mut().unwrap().db_image = bad.into();
+            assert!(migration(&p, &digest()).is_err(), "{bad:?}");
+        }
+        let mut p = plan();
+        p.registry = Some(RegistryLogin {
+            host: "a;id".into(),
+            username: "u".into(),
+            password: Secret::new("p"),
+        });
+        assert!(build_push(&p).is_err());
+        p.registry = Some(RegistryLogin {
+            host: "ok.example".into(),
+            username: "u".into(),
+            password: Secret::new("line1\nline2"),
+        });
+        assert!(
+            build_push(&p).is_err(),
+            "a newline would break the stdin protocol"
+        );
+    }
+
+    #[test]
+    fn checks_run_isolated_with_a_time_limit_in_the_pushed_image() {
+        let c = check(&plan(), &digest(), 0).unwrap().script;
+        assert!(c.contains("--network none") && c.contains("--cap-drop ALL"));
+        assert!(c.contains("no-new-privileges"));
+        assert!(c.contains(&format!("'registry.example/web@{}'", digest().as_str())));
+        assert!(c.contains("timeout 120 docker wait"));
+        assert!(c.contains(&format!("exit {EXIT_TIMEOUT}")));
+        assert!(!c.contains(" -e "), "no env, so no secret, reaches a check");
+        assert!(
+            c.contains("docker rm -f \"$n\""),
+            "removed after, and by the trap"
+        );
+    }
+
+    #[test]
+    fn the_migration_uses_a_throwaway_database_on_an_internal_network() {
+        let m = migration(&plan(), &digest()).unwrap().script;
+        assert!(m.contains("docker network create --internal"));
+        assert!(m.contains("POSTGRES_HOST_AUTH_METHOD=trust"));
+        assert!(!m.contains("POSTGRES_PASSWORD"));
+        assert!(m.contains("--network \"$net\""));
+        assert!(
+            !m.contains("--publish") && !m.contains(" -p 5"),
+            "no published port"
+        );
+        assert!(m.contains("'postgres:16-alpine'"));
+        assert!(m.contains("DATABASE_URL=postgres://app@qalaa-migdb-a1b2c3d4:5432/app"));
+        assert!(m.contains("timeout 90 docker wait"));
+        let create = m.find("network create").unwrap();
+        let run_db = m.find("docker run -d --name \"$db\"").unwrap();
+        let restore = m.find("pg_restore").unwrap();
+        let run_app = m.find("docker run -d --name \"$ap\"").unwrap();
+        assert!(create < run_db && run_db < restore && restore < run_app);
+        assert!(m.contains("latest.dump") && m.contains("latest.sql"));
+        assert!(
+            m.contains("docker network rm \"$net\""),
+            "network removed by the trap"
+        );
+    }
+
+    #[test]
+    fn promote_tags_by_digest_without_a_build_and_verifies_both_tags() {
+        let p = promote(&plan(), &digest()).unwrap().script;
+        assert!(p.contains("docker buildx imagetools create -t 'registry.example/web:latest' -t 'registry.example/web:production'"));
+        assert!(p.contains(&format!("'registry.example/web@{}'", digest().as_str())));
+        assert!(!p.contains("docker build "), "no rebuild");
+        assert!(p.contains("imagetools inspect") && p.contains("grep -q"));
+    }
+
+    #[test]
+    fn build_pushes_the_sha_tag_and_the_cleanup_never_fails() {
+        let b = build_push(&plan()).unwrap().script;
+        assert!(b.contains(&format!(
+            "docker push 'registry.example/web:{}'",
+            "a".repeat(40)
+        )));
+        assert!(
+            b.contains("docker login")
+                && b.find("docker login").unwrap() < b.find("docker build").unwrap()
+        );
+        assert!(
+            b.contains("DOCKER_CONFIG=\"$t/docker\""),
+            "a private config, in tmpfs"
+        );
+        let c = cleanup(&plan());
+        assert!(c.ends_with("exit 0"));
+        assert!(c.contains("qalaa-chk-a1b2c3d4") && c.contains("qalaa-mig-a1b2c3d4"));
+    }
+}

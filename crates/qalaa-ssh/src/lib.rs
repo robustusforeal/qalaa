@@ -1,6 +1,8 @@
 //! Docker over plain SSH, with host key pinning. No agent runs on the server.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
+mod build;
+mod buildcmd;
 mod cmd;
 mod pin;
 mod target;

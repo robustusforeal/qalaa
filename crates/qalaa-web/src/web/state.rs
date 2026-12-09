@@ -21,6 +21,8 @@ pub struct Config {
     pub idle_timeout: Duration,
     pub absolute_timeout: Duration,
     pub invite_ttl: Duration,
+    /// Builds that may run at once, across apps. One build per app at a time regardless.
+    pub build_concurrency: usize,
 }
 
 impl Default for Config {
@@ -31,6 +33,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(30 * 60),
             absolute_timeout: Duration::from_secs(12 * 3600),
             invite_ttl: Duration::from_secs(72 * 3600),
+            build_concurrency: 2,
         }
     }
 }
@@ -48,6 +51,10 @@ impl Config {
         Self {
             cookie_secure: env_bool("QALAA_COOKIE_SECURE", true),
             trust_proxy: env_bool("QALAA_TRUST_PROXY", false),
+            build_concurrency: std::env::var("QALAA_BUILD_CONCURRENCY")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map_or(2, |n| n.clamp(1, 8)),
             ..Self::default()
         }
     }
@@ -92,6 +99,10 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub proxy_locks: Arc<ProxyLocks>,
     pub alerts: Arc<Alerts>,
+    /// Failed webhook attempts per client address. A verified delivery gives its slot back.
+    pub hook_limiter: Arc<FailureLimiter>,
+    /// Wakes the build worker when a build is queued.
+    pub build_wake: Arc<tokio::sync::Notify>,
 }
 
 impl AppState {
@@ -106,6 +117,8 @@ impl AppState {
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
             alerts: Arc::new(Alerts::disabled()),
+            hook_limiter: Arc::new(FailureLimiter::new(10, window)),
+            build_wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
