@@ -10,6 +10,8 @@ use qalaa_core::auth::ratelimit::FailureLimiter;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::alerts::Alerts;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// `Secure` flag on cookies. May only be off when listening on loopback.
@@ -89,9 +91,11 @@ pub struct AppState {
     pub ip_limiter: Arc<FailureLimiter>,
     pub cfg: Arc<Config>,
     pub proxy_locks: Arc<ProxyLocks>,
+    pub alerts: Arc<Alerts>,
 }
 
 impl AppState {
+    /// Alerts start off. `with_alerts` turns them on from the environment settings.
     pub fn new(pool: PgPool, vault: SecretBox, cfg: Config) -> Self {
         let window = Duration::from_secs(15 * 60);
         Self {
@@ -101,6 +105,15 @@ impl AppState {
             ip_limiter: Arc::new(FailureLimiter::new(20, window)),
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
+            alerts: Arc::new(Alerts::disabled()),
+        }
+    }
+
+    #[must_use]
+    pub fn with_alerts(self, alerts: Alerts) -> Self {
+        Self {
+            alerts: Arc::new(alerts),
+            ..self
         }
     }
 }

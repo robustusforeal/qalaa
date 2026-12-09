@@ -10,6 +10,8 @@ pub enum Action {
     ViewApps,
     /// Create apps and deploy them.
     ManageApps,
+    /// Send the test alert mail. Owner only.
+    ManageAlerts,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -24,6 +26,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ManageUsers => matches!(role, Role::Owner),
         Action::ViewApps => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageApps => matches!(role, Role::Owner | Role::Admin),
+        Action::ManageAlerts => matches!(role, Role::Owner),
     }
 }
 
@@ -52,6 +55,13 @@ mod tests {
     fn admin_deploys_but_a_viewer_never_does() {
         assert!(require(Role::Admin, Action::ManageApps).is_ok());
         assert!(require(Role::Owner, Action::ManageApps).is_ok());
+    }
+
+    #[test]
+    fn only_owner_sends_the_test_alert() {
+        assert!(require(Role::Owner, Action::ManageAlerts).is_ok());
+        assert_eq!(require(Role::Admin, Action::ManageAlerts), Err(Forbidden));
+        assert_eq!(require(Role::Viewer, Action::ManageAlerts), Err(Forbidden));
     }
 
     #[test]

@@ -179,6 +179,8 @@ pub struct DeploymentRow {
     pub error: Option<String>,
     pub logs: Option<String>,
     pub created_at: String,
+    /// The earlier deployment whose digest this one re-ran, if it is a rollback.
+    pub rollback_of: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -203,10 +205,35 @@ pub async fn begin_deployment(
     key: &str,
     requested_by: Uuid,
 ) -> Result<Begin, sqlx::Error> {
+    begin(pool, app, digest, key, requested_by, None).await
+}
+
+/// Same row, same per-app exclusion and same idempotency key as a deploy, marked as a
+/// rollback to the digest that deployment `target` saved. The caller gets the digest from
+/// `pick_rollback`, never from the request.
+pub async fn begin_rollback(
+    pool: &PgPool,
+    app: Uuid,
+    digest: &str,
+    key: &str,
+    requested_by: Uuid,
+    target: Uuid,
+) -> Result<Begin, sqlx::Error> {
+    begin(pool, app, digest, key, requested_by, Some(target)).await
+}
+
+async fn begin(
+    pool: &PgPool,
+    app: Uuid,
+    digest: &str,
+    key: &str,
+    requested_by: Uuid,
+    rollback_of: Option<Uuid>,
+) -> Result<Begin, sqlx::Error> {
     let id = Uuid::new_v4();
     let inserted = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO deployments (id, app_id, digest, status, idempotency_key, requested_by)
-         VALUES ($1, $2, $3, 'pending', $4, $5)
+        "INSERT INTO deployments (id, app_id, digest, status, idempotency_key, requested_by, rollback_of)
+         VALUES ($1, $2, $3, 'pending', $4, $5, $6)
          ON CONFLICT (app_id, idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(id)
@@ -214,6 +241,7 @@ pub async fn begin_deployment(
     .bind(digest)
     .bind(key)
     .bind(requested_by)
+    .bind(rollback_of)
     .fetch_optional(pool)
     .await;
     match inserted {
@@ -316,13 +344,28 @@ pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
     .rows_affected())
 }
 
+fn deployment_of(r: &PgRow) -> Result<DeploymentRow, sqlx::Error> {
+    let status: String = r.try_get("status")?;
+    Ok(DeploymentRow {
+        id: r.try_get("id")?,
+        digest: r.try_get("digest")?,
+        status: DeployStatus::parse(&status)
+            .ok_or_else(|| sqlx::Error::Decode("unknown deploy status".into()))?,
+        error_code: r.try_get("error_code")?,
+        error: r.try_get("error")?,
+        logs: r.try_get("logs")?,
+        created_at: r.try_get("created")?,
+        rollback_of: r.try_get("rollback_of")?,
+    })
+}
+
 pub async fn list_deployments(
     pool: &PgPool,
     app: Uuid,
     limit: i64,
 ) -> Result<Vec<DeploymentRow>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, digest, status, error_code, error, logs,
+        "SELECT id, digest, status, error_code, error, logs, rollback_of,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created
          FROM deployments WHERE app_id = $1 ORDER BY created_at DESC LIMIT $2",
     )
@@ -331,20 +374,47 @@ pub async fn list_deployments(
     .fetch_all(pool)
     .await?
     .iter()
-    .map(|r| {
-        let status: String = r.try_get("status")?;
-        Ok(DeploymentRow {
-            id: r.try_get("id")?,
-            digest: r.try_get("digest")?,
-            status: DeployStatus::parse(&status)
-                .ok_or_else(|| sqlx::Error::Decode("unknown deploy status".into()))?,
-            error_code: r.try_get("error_code")?,
-            error: r.try_get("error")?,
-            logs: r.try_get("logs")?,
-            created_at: r.try_get("created")?,
-        })
-    })
+    .map(deployment_of)
     .collect()
+}
+
+/// Earlier successful deployments to roll back to: the latest success of each digest
+/// the app is not running now, newest first.
+pub async fn list_rollback_targets(
+    pool: &PgPool,
+    app: Uuid,
+    limit: i64,
+) -> Result<Vec<DeploymentRow>, sqlx::Error> {
+    sqlx::query(
+        "SELECT * FROM (
+             SELECT DISTINCT ON (d.digest) d.id, d.digest, d.status, d.error_code, d.error,
+                    d.logs, d.rollback_of, d.finished_at,
+                    to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created
+             FROM deployments d JOIN apps a ON a.id = d.app_id
+             WHERE d.app_id = $1 AND d.status = 'succeeded' AND d.digest <> a.pinned_digest
+             ORDER BY d.digest, d.finished_at DESC
+         ) t ORDER BY t.finished_at DESC LIMIT $2",
+    )
+    .bind(app)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(deployment_of)
+    .collect()
+}
+
+/// The row a rollback request names, only if it is a successful deployment of a digest
+/// other than the one running now. Anything else is refused, so a rollback can never
+/// deploy a digest that did not pass a deploy before.
+pub fn pick_rollback<'a>(
+    candidates: &'a [DeploymentRow],
+    target: Uuid,
+    current_digest: &str,
+) -> Option<&'a DeploymentRow> {
+    candidates.iter().find(|d| {
+        d.id == target && d.status == DeployStatus::Succeeded && d.digest != current_digest
+    })
 }
 
 #[cfg(test)]
@@ -353,6 +423,32 @@ mod tests {
 
     fn vault() -> SecretBox {
         SecretBox::from_key_bytes(&[9u8; 32]).unwrap()
+    }
+
+    fn row(status: DeployStatus, digest: &str) -> DeploymentRow {
+        DeploymentRow {
+            id: Uuid::new_v4(),
+            digest: digest.to_owned(),
+            status,
+            error_code: None,
+            error: None,
+            logs: None,
+            created_at: String::new(),
+            rollback_of: None,
+        }
+    }
+
+    #[test]
+    fn rollback_picks_only_a_saved_successful_digest_that_is_not_running() {
+        let old = row(DeployStatus::Succeeded, "sha256:old");
+        let failed = row(DeployStatus::Failed, "sha256:bad");
+        let running_now = row(DeployStatus::Succeeded, "sha256:now");
+        let all = [old.clone(), failed.clone(), running_now.clone()];
+        let picked = pick_rollback(&all, old.id, "sha256:now").unwrap();
+        assert_eq!(picked.digest, "sha256:old");
+        assert!(pick_rollback(&all, failed.id, "sha256:now").is_none());
+        assert!(pick_rollback(&all, running_now.id, "sha256:now").is_none());
+        assert!(pick_rollback(&all, Uuid::new_v4(), "sha256:now").is_none());
     }
 
     #[test]

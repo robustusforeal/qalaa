@@ -90,6 +90,17 @@ export QALAA_DATABASE_URL_FILE=$PWD/.qalaa-db-url
 cargo leptos watch -p qalaa-web     # http://127.0.0.1:3000 (English at /en)
 ```
 
+Optional email alert (one mail when a deploy or rollback fails, at most one per app per 10 minutes). These are environment variables only, never set in the UI:
+
+| Variable | Meaning |
+|----------|---------|
+| `QALAA_SMTP_URL` | SMTP server, for example `smtps://user:pass@host:465`. It holds a password, so prefer `QALAA_SMTP_URL_FILE`. |
+| `QALAA_ALERT_TO` | Recipients, separated by commas. Alerts stay off unless both this and the URL are set. |
+| `QALAA_ALERT_FROM` | Optional sender address. Defaults to the first recipient. |
+| `QALAA_PUBLIC_URL` | Optional address of the panel, such as `https://qalaa.example.com`, used for the link in the mail. |
+
+The Owner can send a test alert from the Alerts page.
+
 Checks used by CI:
 
 ```bash

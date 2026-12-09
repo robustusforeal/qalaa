@@ -21,6 +21,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::alerts::{self, FailureAlert, Kind};
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, page, redirect};
@@ -36,7 +37,7 @@ pub struct DeployForm {
     key: String,
 }
 
-fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
+pub(super) fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
     page(
         cx.locale,
         status,
@@ -99,6 +100,7 @@ pub async fn deploy_post(
                 dep,
                 digest,
                 actor: who(a),
+                rollback_of: None,
             };
             tokio::spawn(run_job(st.clone(), job));
             redirect(&format!("/apps/{id}"))
@@ -114,16 +116,18 @@ pub async fn deploy_post(
     }
 }
 
-struct Job {
-    app: AppRecord,
-    server: ServerRecord,
-    dep: Uuid,
-    digest: Digest,
-    actor: Option<(Uuid, Role)>,
+/// One deployment to run. A rollback is the same job with `rollback_of` set.
+pub(super) struct Job {
+    pub app: AppRecord,
+    pub server: ServerRecord,
+    pub dep: Uuid,
+    pub digest: Digest,
+    pub actor: Option<(Uuid, Role)>,
+    pub rollback_of: Option<Uuid>,
 }
 
 /// What to record when the run ends.
-struct Recorded {
+pub(super) struct Recorded {
     code: Option<&'static str>,
     error: Option<String>,
     logs: Option<String>,
@@ -139,7 +143,7 @@ impl Recorded {
     }
 }
 
-async fn run_job(st: AppState, job: Job) {
+pub(super) async fn run_job(st: AppState, job: Job) {
     let resource = format!("app:{}", job.app.id);
     match apps::mark_running(&st.pool, job.dep).await {
         Ok(true) => {}
@@ -166,15 +170,46 @@ async fn run_job(st: AppState, job: Job) {
         // The row stays pending or running until the next start marks it interrupted.
         other => tracing::error!("deployment {} could not be recorded: {other:?}", job.dep),
     }
+    let rollback = job.rollback_of.is_some();
     audit(
         &st,
         job.actor,
-        actions::DEPLOY_FINISH,
+        if rollback {
+            actions::ROLLBACK_FINISH
+        } else {
+            actions::DEPLOY_FINISH
+        },
         &resource,
         if ok { Outcome::Success } else { Outcome::Failure },
         serde_json::json!({ "deployment": job.dep, "digest": job.digest.as_str(), "code": res.code }),
     )
     .await;
+    if !ok {
+        alert_failure(&st, &job, &res, rollback);
+    }
+}
+
+/// Queues the one failure mail. Runs after the outcome is recorded, in its own task, so
+/// no mail problem can touch the deploy.
+fn alert_failure(st: &AppState, job: &Job, res: &Recorded, rollback: bool) {
+    let env = apps::open_env(&st.vault, job.app.id, &job.app.env_enc).unwrap_or_default();
+    alerts::spawn_failure(
+        st,
+        FailureAlert {
+            kind: if rollback {
+                Kind::Rollback
+            } else {
+                Kind::Deploy
+            },
+            app_id: job.app.id,
+            app: job.app.name.clone(),
+            server: job.server.name.clone(),
+            digest: job.digest.as_str().to_owned(),
+            code: res.code.unwrap_or("unknown").to_owned(),
+            error: res.error.clone().unwrap_or_default(),
+        },
+        env,
+    );
 }
 
 /// Moves the app's routes to the new container once it is healthy. Apps without a

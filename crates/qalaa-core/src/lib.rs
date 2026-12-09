@@ -10,6 +10,8 @@ pub mod secret;
 pub mod server;
 
 #[cfg(feature = "db")]
+pub mod app_env;
+#[cfg(feature = "db")]
 pub mod apps;
 #[cfg(feature = "db")]
 pub mod audit;

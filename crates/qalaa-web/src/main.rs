@@ -43,7 +43,8 @@ mod server {
                 shell,
             ))
             .with_state(leptos);
-        let app = web::app(AppState::new(pool, vault, cfg)).fallback_service(not_found);
+        let state = AppState::new(pool, vault, cfg).with_alerts(web::Alerts::from_env());
+        let app = web::app(state).fallback_service(not_found);
 
         tracing::info!("listening on {addr}");
         let listener = tokio::net::TcpListener::bind(addr).await?;
