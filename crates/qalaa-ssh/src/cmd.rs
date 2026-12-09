@@ -27,7 +27,7 @@ pub fn quote(s: &str) -> String {
     o
 }
 
-fn valid_container(name: &str) -> bool {
+pub fn valid_container(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -65,6 +65,19 @@ pub fn remove(name: &str) -> Result<String, RuntimeError> {
 pub fn logs(name: &str, tail: u32) -> Result<String, RuntimeError> {
     Ok(format!("docker logs --tail {tail} {}", container(name)?))
 }
+
+/// An interactive shell in a running container, for a channel that has a PTY. The only
+/// dynamic part is the container name, validated and quoted. The inner command is fixed.
+pub fn exec_shell(name: &str) -> Result<String, RuntimeError> {
+    Ok(format!(
+        "docker exec -it {} sh -c {}",
+        container(name)?,
+        quote("command -v bash >/dev/null 2>&1 && exec bash || exec sh")
+    ))
+}
+
+/// Names of the running containers, one per line.
+pub const LIST_RUNNING: &str = "docker ps --format '{{.Names}}'";
 
 /// A command and the bytes to send on its stdin.
 pub struct Start {
@@ -221,6 +234,7 @@ mod tests {
             assert!(stop(h).is_err(), "{h:?}");
             assert!(remove(h).is_err());
             assert!(logs(h, 10).is_err());
+            assert!(exec_shell(h).is_err());
             assert!(pull(h).is_err());
             assert!(pull(&format!("{h}@{DIGEST}")).is_err());
             assert!(pull(&format!("ghcr.io/a/b@{h}")).is_err());
@@ -259,6 +273,10 @@ mod tests {
             "docker stop -t 30 'qalaa-web-1a2b'"
         );
         assert_eq!(logs("c1", 50).unwrap(), "docker logs --tail 50 'c1'");
+        assert_eq!(
+            exec_shell("web-1").unwrap(),
+            "docker exec -it 'web-1' sh -c 'command -v bash >/dev/null 2>&1 && exec bash || exec sh'"
+        );
         let h = health(
             "c1",
             &HealthTarget {

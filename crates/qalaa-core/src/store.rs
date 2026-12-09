@@ -291,6 +291,29 @@ pub async fn revoke_session(pool: &PgPool, id_hash: &[u8]) -> Result<(), sqlx::E
     Ok(())
 }
 
+/// Records that this session just proved its user again (password or second factor).
+pub async fn mark_reauth(pool: &PgPool, id_hash: &[u8]) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("UPDATE sessions SET reauth_at = now() WHERE id_hash = $1")
+            .bind(id_hash)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            == 1,
+    )
+}
+
+/// Seconds since this session last proved its user again, or `None` if it never did.
+pub async fn reauth_age_secs(pool: &PgPool, id_hash: &[u8]) -> Result<Option<f64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT extract(epoch FROM (now() - reauth_at))::float8 FROM sessions WHERE id_hash = $1",
+    )
+    .bind(id_hash)
+    .fetch_optional(pool)
+    .await
+    .map(Option::flatten)
+}
+
 // ---- second factor ---------------------------------------------------------
 
 /// Stores a pending (not yet confirmed) encrypted secret. No effect once enrolled.

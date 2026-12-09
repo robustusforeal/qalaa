@@ -6,6 +6,7 @@ pub mod build;
 pub mod build_flow;
 pub mod deploy;
 pub mod i18n;
+pub mod monitor;
 pub mod proxy_config;
 pub mod role;
 pub mod runtime;
@@ -36,3 +37,5 @@ pub mod proxy_apply;
 pub mod proxy_store;
 #[cfg(feature = "db")]
 pub mod store;
+#[cfg(feature = "db")]
+pub mod terminal;

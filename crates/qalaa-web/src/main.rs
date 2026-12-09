@@ -46,6 +46,7 @@ mod server {
         let state = AppState::new(pool, vault, cfg).with_alerts(web::Alerts::from_env());
         web::start_build_worker(state.clone()).await?;
         web::start_backup_worker(state.clone()).await?;
+        web::start_monitor_worker(state.clone()).await?;
         let app = web::app(state).fallback_service(not_found);
 
         tracing::info!("listening on {addr}");

@@ -105,7 +105,12 @@ pub struct AppState {
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
     pub backup_wake: Arc<tokio::sync::Notify>,
+    /// Terminal sessions that may be open at once.
+    pub terminal_slots: Arc<tokio::sync::Semaphore>,
 }
+
+/// More than this many open terminals at once is a script, not a person.
+const TERMINAL_SESSIONS: usize = 4;
 
 impl AppState {
     /// Alerts start off. `with_alerts` turns them on from the environment settings.
@@ -122,6 +127,7 @@ impl AppState {
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
+            terminal_slots: Arc::new(tokio::sync::Semaphore::new(TERMINAL_SESSIONS)),
         }
     }
 

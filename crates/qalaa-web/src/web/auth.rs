@@ -25,7 +25,7 @@ use super::ctx::Ctx;
 use super::html::{alert, esc, field, form, page, redirect, submit};
 use super::state::AppState;
 
-fn ip_key(cx: &Ctx) -> String {
+pub(super) fn ip_key(cx: &Ctx) -> String {
     format!("ip:{}", cx.ip)
 }
 
@@ -48,7 +48,7 @@ fn limited(st: &AppState, ip: &str, user: &str) -> bool {
 /// Reserves one attempt on both keys BEFORE the secret is checked, atomically per key,
 /// so parallel guesses cannot slip past a check-then-record gap. False when blocked.
 /// `label` goes to the audit log and must already be safe to store.
-async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) -> bool {
+pub(super) async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) -> bool {
     let now = Instant::now();
     let verdict = match st.ip_limiter.try_acquire(ip, now) {
         Acquire::Allowed => st.account_limiter.try_acquire(user, now),
@@ -74,7 +74,7 @@ async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) -> bool {
 }
 
 /// Gives back the reserved slots after a verified success, so only failures stay counted.
-fn refund(st: &AppState, ip: &str, user: &str) {
+pub(super) fn refund(st: &AppState, ip: &str, user: &str) {
     st.ip_limiter.refund(ip);
     st.account_limiter.refund(user);
 }
@@ -444,7 +444,7 @@ pub async fn verify_post(
 }
 
 /// A valid TOTP code (each time step usable once) or an unused recovery code.
-async fn check_second_factor(st: &AppState, user: Uuid, code: &str) -> Result<bool, ()> {
+pub(super) async fn check_second_factor(st: &AppState, user: Uuid, code: &str) -> Result<bool, ()> {
     let u = store::find_user(&st.pool, user)
         .await
         .map_err(|e| tracing::error!("2fa lookup failed: {e}"))?

@@ -23,7 +23,13 @@ input,select,button{font:inherit;padding:.4rem .6rem}\
 table{inline-size:100%;border-collapse:collapse;margin-block-start:1rem}\
 th,td{text-align:start;padding:.5rem;border-block-end:1px solid #2a3340}\
 td.mono,code{direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,monospace}\
-footer{margin-block-start:3rem;color:#8a94a3;font-size:.9rem}";
+footer{margin-block-start:3rem;color:#8a94a3;font-size:.9rem}\
+.banner{border-inline-start:4px solid #e0a030;padding:.5rem .8rem;background:#1b222c}\
+pre#term{direction:ltr;text-align:left;background:#05080b;color:#d8dee9;border:1px solid #2a3340;\
+padding:.6rem;block-size:30em;max-inline-size:100%;overflow:auto;white-space:pre;\
+font-family:ui-monospace,monospace;font-size:.9rem;outline:none}\
+pre#term:focus{border-color:#6fb1ff}\
+section{margin-block-start:1.5rem}svg{color:#6fb1ff;vertical-align:middle}";
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {

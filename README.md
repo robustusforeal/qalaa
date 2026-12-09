@@ -109,6 +109,8 @@ The built-in build, the image registry, the gated promote and the migration dry-
 
 Scheduled backups, restore drills and the audit export are described in [docs/backups.md](docs/backups.md). They add no environment variables: the S3 store, the targets and the schedules are set in the panel, and the store keys are sealed with `QALAA_SECRET_KEY`. Keep a copy of that key apart from the panel, because without it no backup can be read.
 
+Monitoring, alert rules, the alert webhook and the recorded container terminal are described in [docs/monitoring.md](docs/monitoring.md). They add no environment variables either: email alerts use the settings above, and the webhook address and its signing secret are set in the panel and sealed with `QALAA_SECRET_KEY`.
+
 Checks used by CI:
 
 ```bash
