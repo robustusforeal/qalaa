@@ -1,0 +1,106 @@
+# Scheduled backups, restore drills and audit export
+
+Phase 2b. The panel copies databases and volumes on a schedule, encrypts the copy before it
+leaves the panel, stores it in an S3-compatible bucket, and proves with a restore drill that
+the copy can be used. It also archives the audit log.
+
+```
+tick (every minute)
+  -> due targets get a row in `backups` (status due), their next run moves forward
+  -> a worker claims a due row (UPDATE ... WHERE status = 'due' ... SKIP LOCKED)
+  -> SSH: docker exec <db container> pg_dump -Fc | mysqldump | tar of a named volume
+  -> the stream is encrypted in 1 MiB frames and uploaded in 8 MiB parts (multipart)
+  -> row records size, SHA-256 of the stored object and timings, or the failure
+  -> only after a success: backups beyond the retention count are deleted
+restore drill (weekly by default, or the button)
+  -> download, check the SHA-256, decrypt, stream into a throwaway container
+     (no network, no password, no published port), count rows, remove the container
+audit export (daily)
+  -> rows since the last export -> JSONL -> gzip -> header with the previous file's hash
+  -> encrypt, upload to audit/, read back and verify, then prune old rows
+```
+
+## Set-up
+
+1. **Storage** (*Backups*, then *Settings*). Endpoint (`https://host[:port]`), region,
+   bucket, the access key and the secret key. The keys are sealed with the panel key and
+   never shown again; leave them empty on a later save to keep them. The endpoint must be
+   HTTPS, must not resolve to a loopback, link-local or metadata address, is resolved once
+   and pinned for the connection, and redirects are not followed. Turn on *path-style*
+   for most self-hosted stores (MinIO and similar).
+2. **A target** per database or volume: the app, the server, and one of
+   * PostgreSQL: container, database, user. Runs `pg_dump -Fc` inside the container, which
+     must accept local connections for that user without a password (the default of the
+     official image).
+   * MySQL: container, database, user, and the *name* of the variable inside the container
+     that holds the password (for the official image, `MYSQL_ROOT_PASSWORD`). Only the name
+     is sent; the shell inside the container reads the value. No password is in any
+     command line. Restore drills are not available for MySQL yet.
+   * Docker volume: the volume name. Archived read-only with `tar` in a helper container
+     (`alpine:3`, which is pulled the first time).
+
+   Each target has a schedule (daily at an hour and minute, or hourly at a minute, all UTC)
+   and a retention count (1 to 365). A new target first runs at its next slot.
+3. **Restore drills** per target: every N days (default 7), on the target's server or on
+   another one, with a database image (default `postgres:16-alpine`; use the same major
+   version as the source) and an optional table whose rows are counted. Without a table the
+   drill passes when at least one user table was restored. A volume drill passes when the
+   archive lists at least one entry.
+
+## What is guaranteed
+
+* **The bucket never sees plaintext.** The stream is encrypted with the panel key
+  (`QALAA_SECRET_KEY`, AES-256-GCM, a random nonce per 1 MiB frame). The associated data of
+  every frame holds the backup id, the frame number and a last-frame flag, so frames cannot
+  be reordered, cut short or moved to another backup. **Losing `QALAA_SECRET_KEY` makes every
+  backup unreadable: keep a copy of it apart from the panel.**
+* **A backup is one complete object or nothing.** A failed dump or upload aborts the
+  multipart upload; no object is stored. An empty dump is a failure.
+* **The checksum** is the SHA-256 of the stored (encrypted) object, kept in the database
+  and checked on every download and drill, before the data is trusted.
+* **One job per target.** A unique index allows at most one waiting or running backup and
+  one drill per target, whether the schedule or a button asked.
+* **Retention deletes only after a success**, so a run of failures never shrinks the history.
+  An object that cannot be deleted yet (Object Lock) is retried after the next success.
+* **A drill never touches the live database**: it runs in its own container with no
+  network and removes it afterwards, on every path.
+* **Failures** (backup, drill, audit export) send the existing alert mail (one per target
+  per 10 minutes), are audited, and show on the page with a code.
+
+Download of a decrypted backup is **Owner only** and is audited before the first byte. Owner
+and Admin can change settings and start jobs; Viewer can read.
+
+## Audit export and retention
+
+Once a day, audit rows that are at least five minutes old and newer than the last export go
+into `audit/<day>-<first id>-<last id>.jsonl.gz.qbk`. The file is a gzip of JSON lines; the
+first line is a header with the id range, the row count and `prev_sha256`, the SHA-256 of the
+previous file (all zeros for the first). Removing or changing a file breaks every later link.
+Each file is encrypted like a backup, uploaded, read back and checked against its hash and
+header, and only then marked verified.
+
+Rows older than 365 days leave the database in a separate step, through the function
+`audit_prune_exported(365)`. It refuses to delete anything that is younger than 365 days or
+not inside a verified export (with every earlier export verified too), and it writes its own
+`audit.prune` audit row. This is the only delete path: the `audit_log` trigger still rejects
+every other `UPDATE`, `DELETE` and `TRUNCATE`. The application database role should have no
+`DELETE` privilege on `audit_log` and only `EXECUTE` on that function.
+
+**For the archive to be immutable, turn on Object Lock or versioning on the bucket.** If
+Object Lock is enabled on the bucket, enter the retention days in the storage settings and
+Qalaa asks for it (governance mode) on every backup and audit file. Without it, whoever holds
+the store keys can delete files. Also add a lifecycle rule that expires incomplete multipart
+uploads, because an upload cut off by a crash leaves its parts behind.
+
+## Limits that are real
+
+* The in-process tick means one panel instance. Two instances would not run a job twice
+  (the claims are in Postgres) but this is not tested as a deployment.
+* A row that is slow to commit (more than five minutes after it started) could be missed by
+  the export and then pruned. The audit writes are single statements, so this should not happen.
+* Dumps are streamed, not resumable: an interrupted dump starts again from the beginning.
+* The MySQL dump is not compressed. MySQL has no restore drill.
+* `pg_dump` and `pg_restore` versions must be compatible: use a drill image of the same
+  major version as the database.
+* The restore drill proves the dump restores and has rows. It does not prove the data is
+  right.

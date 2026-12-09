@@ -4,7 +4,10 @@ mod actions;
 mod alerts;
 mod alerts_page;
 mod apps;
+mod audit_export;
 mod auth;
+mod backup_worker;
+mod backups;
 mod build_worker;
 mod builds;
 mod common;
@@ -15,6 +18,7 @@ mod hooks;
 mod html;
 mod registries;
 mod rollback;
+mod s3;
 mod secrets;
 mod servers;
 mod state;
@@ -52,6 +56,18 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
+        .route("/backups", get(backups::get))
+        .route(
+            "/backups/storage",
+            get(backups::storage_get).post(backups::storage_post),
+        )
+        .route("/backups/targets", post(backups::add_post))
+        .route("/backups/targets/{id}/run", post(backups::run_post))
+        .route("/backups/targets/{id}/drill", post(backups::drill_post))
+        .route("/backups/targets/{id}/remove", post(backups::remove_post))
+        .route("/backups/files/{id}/download", get(backups::download_get))
+        .route("/backups/audit", get(backups::audit_get))
+        .route("/backups/audit/run", post(backups::audit_run_post))
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/{id}", get(apps::detail_get))
@@ -98,6 +114,11 @@ pub fn app(state: AppState) -> Router {
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
     build_worker::start(state).await
+}
+
+/// Starts the backup scheduler and workers. Call once, after migrations.
+pub async fn start_backup_worker(state: AppState) -> Result<(), sqlx::Error> {
+    backup_worker::start(state).await
 }
 
 /// Prints the one-time setup token while no user exists. The token is stored only as

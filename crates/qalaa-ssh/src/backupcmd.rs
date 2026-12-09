@@ -1,0 +1,291 @@
+//! Shell commands for backups and restore drills. Every dynamic part is checked with the
+//! same predicates the panel uses when it saves a target, and then single-quoted. No
+//! password is ever put in a command: a MySQL password is read by the database container
+//! from its own environment (only the variable's name is sent), and the restore drill
+//! database accepts local connections without one inside a container that has no network.
+
+use qalaa_core::backup::spec::{
+    DrillSpec, DumpSpec, Kind, valid_db_name, valid_docker_name, valid_ident, valid_image,
+    valid_table,
+};
+use qalaa_core::runtime::RuntimeError;
+
+use crate::cmd::quote;
+
+/// Image of the helper container that archives and lists a volume.
+pub const VOLUME_IMAGE: &str = "alpine:3";
+
+fn bad(what: &str) -> RuntimeError {
+    RuntimeError::Command(format!("refused unsafe {what}"))
+}
+
+fn docker_name(s: &str, what: &str) -> Result<String, RuntimeError> {
+    if valid_docker_name(s) {
+        Ok(quote(s))
+    } else {
+        Err(bad(what))
+    }
+}
+
+fn db_name(s: &str, what: &str) -> Result<String, RuntimeError> {
+    if valid_db_name(s) {
+        Ok(quote(s))
+    } else {
+        Err(bad(what))
+    }
+}
+
+/// The command whose stdout is the dump. Its exit status is the dump's.
+pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
+    match spec.kind {
+        Kind::Postgres => Ok(format!(
+            "docker exec {} pg_dump -Fc -w -U {} -d {}",
+            docker_name(&spec.container, "container name")?,
+            db_name(&spec.db_user, "database user")?,
+            db_name(&spec.db_name, "database name")?,
+        )),
+        Kind::Mysql => {
+            if !valid_ident(&spec.password_env) {
+                return Err(bad("variable name"));
+            }
+            // The inner script runs inside the container, where the variable lives. The
+            // user and database arrive as positional parameters, never inside the script.
+            let inner = format!(
+                "MYSQL_PWD=\"${}\" exec mysqldump --single-transaction --no-tablespaces -u \"$1\" \"$2\"",
+                spec.password_env
+            );
+            Ok(format!(
+                "docker exec {} sh -c {} sh {} {}",
+                docker_name(&spec.container, "container name")?,
+                quote(&inner),
+                db_name(&spec.db_user, "database user")?,
+                db_name(&spec.db_name, "database name")?,
+            ))
+        }
+        Kind::Volume => Ok(format!(
+            "docker run --rm --network none -v {}:/data:ro {VOLUME_IMAGE} tar -C /data -czf - .",
+            docker_name(&spec.volume, "volume name")?,
+        )),
+    }
+}
+
+fn drill_container(run_id: &str) -> Result<String, RuntimeError> {
+    let name = format!("qalaa-drill-{run_id}");
+    if valid_docker_name(&name) {
+        Ok(name)
+    } else {
+        Err(bad("drill name"))
+    }
+}
+
+fn image(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    if valid_image(&spec.image) {
+        Ok(quote(&spec.image))
+    } else {
+        Err(bad("image"))
+    }
+}
+
+/// Starts the throwaway database. No network, no published port, no password: nothing
+/// outside the container can reach it, and it holds a copy that is deleted afterwards.
+pub fn drill_start(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    Ok(format!(
+        "docker run -d --name {} --network none --label qalaa.drill=true \
+         -e POSTGRES_HOST_AUTH_METHOD=trust {}",
+        quote(&drill_container(&spec.run_id)?),
+        image(spec)?,
+    ))
+}
+
+/// Exit 0 once the real server (not the one that runs during first-time setup, which
+/// has no TCP listener) accepts connections, or 1 after about a minute.
+pub fn drill_wait(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    let n = quote(&drill_container(&spec.run_id)?);
+    Ok(format!(
+        "i=0; while [ $i -lt 90 ]; do \
+         docker exec {n} pg_isready -q -h 127.0.0.1 -U postgres && exit 0; \
+         i=$((i+1)); sleep 1; done; exit 1"
+    ))
+}
+
+/// Reads the dump from stdin. `--exit-on-error` makes the first problem the exit status.
+pub fn drill_restore(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    Ok(format!(
+        "docker exec -i {} pg_restore -U postgres -d postgres --no-owner --no-privileges --exit-on-error",
+        quote(&drill_container(&spec.run_id)?),
+    ))
+}
+
+/// Prints one number: the rows of the configured table, or the number of user tables.
+pub fn drill_count(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    let sql = match &spec.table {
+        Some(t) => {
+            if !valid_table(t) {
+                return Err(bad("table name"));
+            }
+            let quoted: Vec<String> = t.split('.').map(|p| format!("\"{p}\"")).collect();
+            format!("SELECT count(*) FROM {}", quoted.join("."))
+        }
+        None => "SELECT count(*) FROM information_schema.tables \
+                 WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"
+            .to_owned(),
+    };
+    Ok(format!(
+        "docker exec {} psql -U postgres -d postgres -tAX -c {}",
+        quote(&drill_container(&spec.run_id)?),
+        quote(&sql),
+    ))
+}
+
+/// Always run, even after a failure. Also removes the container's anonymous volumes.
+pub fn drill_cleanup(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    Ok(format!(
+        "docker rm -f -v {}",
+        quote(&drill_container(&spec.run_id)?)
+    ))
+}
+
+/// Lists a volume archive from stdin, one entry per line.
+pub fn volume_list() -> String {
+    format!("docker run --rm -i --network none {VOLUME_IMAGE} tar -tz")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(kind: Kind) -> DumpSpec {
+        DumpSpec {
+            kind,
+            container: "app-db".into(),
+            db_name: "app".into(),
+            db_user: "postgres".into(),
+            password_env: "MYSQL_ROOT_PASSWORD".into(),
+            volume: "app_data".into(),
+        }
+    }
+
+    fn drill() -> DrillSpec {
+        DrillSpec {
+            kind: Kind::Postgres,
+            run_id: "0a1b2c3d".into(),
+            image: "postgres:16-alpine".into(),
+            table: Some("public.users".into()),
+        }
+    }
+
+    const HOSTILE: &[&str] = &[
+        "a; rm -rf /",
+        "$(id)",
+        "`id`",
+        "a' ; id ; '",
+        "a\nb",
+        "a && b",
+        "a b",
+        "-v /:/host",
+        "../x",
+    ];
+
+    #[test]
+    fn every_dump_field_refuses_hostile_values() {
+        for h in HOSTILE {
+            for kind in [Kind::Postgres, Kind::Mysql, Kind::Volume] {
+                let mut s = spec(kind);
+                s.container = (*h).into();
+                assert_eq!(
+                    dump(&s).is_err(),
+                    kind != Kind::Volume,
+                    "{h:?} container {kind:?}"
+                );
+                let mut s = spec(kind);
+                s.db_name = (*h).into();
+                assert_eq!(dump(&s).is_err(), kind != Kind::Volume, "{h:?} db {kind:?}");
+                let mut s = spec(kind);
+                s.db_user = (*h).into();
+                assert_eq!(
+                    dump(&s).is_err(),
+                    kind != Kind::Volume,
+                    "{h:?} user {kind:?}"
+                );
+                let mut s = spec(kind);
+                s.volume = (*h).into();
+                assert_eq!(
+                    dump(&s).is_err(),
+                    kind == Kind::Volume,
+                    "{h:?} volume {kind:?}"
+                );
+            }
+            let mut s = spec(Kind::Mysql);
+            s.password_env = (*h).into();
+            assert!(dump(&s).is_err(), "{h:?} variable");
+        }
+    }
+
+    #[test]
+    fn dump_commands_have_the_expected_shape() {
+        assert_eq!(
+            dump(&spec(Kind::Postgres)).unwrap(),
+            "docker exec 'app-db' pg_dump -Fc -w -U 'postgres' -d 'app'"
+        );
+        assert_eq!(
+            dump(&spec(Kind::Volume)).unwrap(),
+            "docker run --rm --network none -v 'app_data':/data:ro alpine:3 tar -C /data -czf - ."
+        );
+    }
+
+    #[test]
+    fn mysql_sends_the_name_of_the_password_variable_and_never_a_value() {
+        let c = dump(&spec(Kind::Mysql)).unwrap();
+        assert!(c.contains("MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\""));
+        assert!(!c.contains("MYSQL_PWD=x"));
+        // user and database are positional parameters, outside the inner script
+        assert!(c.ends_with(" sh 'postgres' 'app'"));
+    }
+
+    #[test]
+    fn no_command_carries_a_secret_or_a_published_port() {
+        let d = drill();
+        for c in [
+            drill_start(&d).unwrap(),
+            drill_wait(&d).unwrap(),
+            drill_restore(&d).unwrap(),
+            drill_count(&d).unwrap(),
+            drill_cleanup(&d).unwrap(),
+        ] {
+            assert!(!c.contains("PASSWORD=") && !c.contains(" -p "), "{c}");
+        }
+        assert!(drill_start(&d).unwrap().contains("--network none"));
+    }
+
+    #[test]
+    fn drill_commands_are_checked_and_quoted() {
+        let mut d = drill();
+        d.run_id = "x; id".into();
+        assert!(drill_start(&d).is_err() && drill_cleanup(&d).is_err());
+        let mut d = drill();
+        d.image = "a b".into();
+        assert!(drill_start(&d).is_err());
+        let mut d = drill();
+        d.table = Some("t; drop table x".into());
+        assert!(drill_count(&d).is_err());
+        let d = drill();
+        let c = drill_count(&d).unwrap();
+        assert!(c.contains("count(*) FROM \"public\".\"users\""));
+        assert!(
+            drill_cleanup(&d)
+                .unwrap()
+                .starts_with("docker rm -f -v 'qalaa-drill-")
+        );
+    }
+
+    #[test]
+    fn without_a_table_the_check_counts_user_tables() {
+        let mut d = drill();
+        d.table = None;
+        assert!(
+            drill_count(&d)
+                .unwrap()
+                .contains("information_schema.tables")
+        );
+    }
+}
