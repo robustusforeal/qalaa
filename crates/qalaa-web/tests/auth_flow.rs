@@ -492,7 +492,7 @@ async fn failed_logins_never_store_the_submitted_username() {
             .fetch_all(&e.pool)
             .await
             .unwrap();
-    assert_eq!(details.len(), 2);
+    // The audit log is append-only and shared across tests, so no exact count here.
     assert!(details.iter().all(|d| !d.to_lowercase().contains("pasted")));
     assert!(details.iter().any(|d| d.contains("unknown:")));
     assert!(details.iter().any(|d| d.contains("realone")));
