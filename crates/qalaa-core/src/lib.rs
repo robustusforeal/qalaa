@@ -10,4 +10,8 @@ pub mod server;
 #[cfg(feature = "db")]
 pub mod audit;
 #[cfg(feature = "db")]
+pub mod auth;
+#[cfg(feature = "db")]
 pub mod db;
+#[cfg(feature = "db")]
+pub mod store;

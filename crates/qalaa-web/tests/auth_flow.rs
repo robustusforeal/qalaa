@@ -1,0 +1,567 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! End to end through the real router against a real Postgres. Set
+//! QALAA_TEST_DATABASE_URL and run `cargo test -p qalaa-web -- --ignored`. CI does this
+//! with a service container. The tests share one database, so they run one at a time.
+
+use std::collections::HashMap;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::auth::password;
+use qalaa_core::auth::token::hash_token;
+use qalaa_core::auth::totp;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::role::Role;
+use qalaa_core::{db, secret::Secret, store};
+use qalaa_web::web::{AppState, Config, app};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const PW: &str = "a-long-test-password";
+
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Env {
+    pool: sqlx::PgPool,
+    state: AppState,
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn env() -> Env {
+    let guard = LOCK.lock().await;
+    let url =
+        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
+    let pool = db::connect(&Secret::new(url)).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    sqlx::query("TRUNCATE users, setup_state CASCADE")
+        .execute(&pool)
+        .await
+        .expect("wipe");
+    let vault = SecretBox::from_key_bytes(&[9u8; 32]).expect("key");
+    let state = AppState::new(pool.clone(), vault, Config::default());
+    Env {
+        pool,
+        state,
+        _guard: guard,
+    }
+}
+
+struct Resp {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+}
+
+impl Resp {
+    fn location(&self) -> &str {
+        self.headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+
+    fn set_cookies(&self) -> Vec<String> {
+        self.headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// A tiny browser: keeps cookies and the CSRF token from the last page.
+struct Client {
+    router: Router,
+    jar: HashMap<String, String>,
+    csrf: String,
+}
+
+impl Client {
+    fn new(state: &AppState) -> Self {
+        Self {
+            router: app(state.clone()),
+            jar: HashMap::new(),
+            csrf: String::new(),
+        }
+    }
+
+    async fn send(&mut self, method: Method, path: &str, form: &[(&str, &str)]) -> Resp {
+        let cookie = self
+            .jar
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut b = Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .header(header::HOST, "panel.test");
+        if !cookie.is_empty() {
+            b = b.header(header::COOKIE, cookie);
+        }
+        let req = if method == Method::POST {
+            let mut pairs: Vec<(&str, &str)> = form.to_vec();
+            if !form.iter().any(|(k, _)| *k == "csrf") {
+                pairs.push(("csrf", self.csrf.as_str()));
+            }
+            let body = serde_urlencoded::to_string(&pairs).unwrap();
+            b.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap()
+        } else {
+            b.body(Body::empty()).unwrap()
+        };
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let (parts, body) = resp.into_parts();
+        let body = String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned();
+        let r = Resp {
+            status: parts.status,
+            headers: parts.headers,
+            body,
+        };
+        for c in r.set_cookies() {
+            let (kv, rest) = c.split_once(';').unwrap_or((c.as_str(), ""));
+            let (k, v) = kv.split_once('=').unwrap();
+            if v.is_empty() || rest.contains("Max-Age=0") {
+                self.jar.remove(k);
+            } else {
+                self.jar.insert(k.to_owned(), v.to_owned());
+            }
+        }
+        if let Some(i) = r.body.find("name=\"csrf\" value=\"") {
+            let rest = &r.body[i + 19..];
+            self.csrf = rest[..rest.find('"').unwrap()].to_owned();
+        }
+        r
+    }
+
+    async fn get(&mut self, path: &str) -> Resp {
+        self.send(Method::GET, path, &[]).await
+    }
+
+    async fn post(&mut self, path: &str, form: &[(&str, &str)]) -> Resp {
+        self.send(Method::POST, path, form).await
+    }
+
+    async fn login(&mut self, user: &str, pw: &str) -> Resp {
+        self.get("/login").await;
+        self.post("/login", &[("username", user), ("password", pw)])
+            .await
+    }
+}
+
+/// Inserts a user with TOTP already enrolled. Returns the id and the plain TOTP secret.
+async fn make_user(e: &Env, name: &str, role: Role) -> (Uuid, Vec<u8>) {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(name)
+    .bind(password::hash(PW).unwrap())
+    .bind(role.as_str())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    let secret = totp::new_secret().unwrap();
+    let sealed = e.state.vault.seal(&secret, id.as_bytes()).unwrap();
+    assert!(store::put_pending_totp(&e.pool, id, &sealed).await.unwrap());
+    assert!(store::confirm_totp(&e.pool, id, 1, &[]).await.unwrap());
+    (id, secret)
+}
+
+async fn full_login(e: &Env, name: &str, secret: &[u8]) -> Client {
+    let mut c = Client::new(&e.state);
+    assert_eq!(c.login(name, PW).await.location(), "/2fa/verify");
+    c.get("/2fa/verify").await;
+    let code = totp::code_now(secret).unwrap();
+    assert_eq!(
+        c.post("/2fa/verify", &[("code", &code)]).await.location(),
+        "/"
+    );
+    c
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn setup_creates_the_owner_once_then_is_404() {
+    let e = env().await;
+    store::put_setup_token(&e.pool, &hash_token("the-setup-token"))
+        .await
+        .unwrap();
+    let mut c = Client::new(&e.state);
+    assert_eq!(c.get("/setup").await.status, StatusCode::OK);
+
+    let bad = c
+        .post(
+            "/setup",
+            &[
+                ("token", "nope"),
+                ("username", "boss"),
+                ("password", PW),
+                ("confirm", PW),
+            ],
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(store::user_count(&e.pool).await.unwrap(), 0);
+
+    let ok = c
+        .post(
+            "/setup",
+            &[
+                ("token", "the-setup-token"),
+                ("username", "boss"),
+                ("password", PW),
+                ("confirm", PW),
+            ],
+        )
+        .await;
+    assert_eq!(ok.location(), "/2fa/enrol");
+
+    // The session cookie flags.
+    let session = ok
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.starts_with("qalaa_session="))
+        .unwrap();
+    for flag in ["HttpOnly", "Secure", "SameSite=Strict"] {
+        assert!(session.contains(flag), "{flag} missing in {session}");
+    }
+
+    // Setup is now closed, for both methods, and the token is gone.
+    let mut other = Client::new(&e.state);
+    assert_eq!(other.get("/setup").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        other.post("/setup", &[("csrf", "x")]).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let mut again = Client::new(&e.state);
+    again.get("/login").await;
+    let r = again
+        .post(
+            "/setup",
+            &[
+                ("token", "the-setup-token"),
+                ("username", "x1x"),
+                ("password", PW),
+                ("confirm", PW),
+            ],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn wrong_password_and_wrong_totp_get_the_same_message() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "alice", Role::Admin).await;
+    let msg = t(Locale::Ar, "login.error");
+
+    let mut c = Client::new(&e.state);
+    let wrong_pw = c.login("alice", "totally-wrong-password").await;
+    assert_eq!(wrong_pw.status, StatusCode::UNAUTHORIZED);
+    assert!(wrong_pw.body.contains(&msg));
+    let unknown = Client::new(&e.state)
+        .login("ghost", "totally-wrong-password")
+        .await;
+    assert!(
+        unknown.body.contains(&msg),
+        "unknown user looks the same as a wrong password"
+    );
+
+    let mut c = Client::new(&e.state);
+    assert_eq!(c.login("alice", PW).await.location(), "/2fa/verify");
+    c.get("/2fa/verify").await;
+    let good = totp::code_now(&secret).unwrap();
+    let bad = if good == "000000" { "000001" } else { "000000" };
+    let wrong_totp = c.post("/2fa/verify", &[("code", bad)]).await;
+    assert_eq!(wrong_totp.status, StatusCode::UNAUTHORIZED);
+    assert!(wrong_totp.body.contains(&msg));
+    assert!(!wrong_totp.body.contains("verify.error"));
+    // Half-authenticated: the servers page is still out of reach.
+    assert_eq!(c.get("/").await.location(), "/2fa/verify");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn failed_logins_trigger_the_rate_limit() {
+    let e = env().await;
+    make_user(&e, "bob", Role::Viewer).await;
+    let mut c = Client::new(&e.state);
+    c.get("/login").await;
+    for _ in 0..5 {
+        let r = c
+            .post(
+                "/login",
+                &[("username", "bob"), ("password", "wrong-password-here")],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    let blocked = c
+        .post("/login", &[("username", "bob"), ("password", PW)])
+        .await;
+    assert_eq!(
+        blocked.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "even the right password is refused while blocked"
+    );
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'login.rate_limited'")
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert!(n >= 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn viewer_can_read_but_gets_403_on_a_write() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "vera", Role::Viewer).await;
+    let mut c = full_login(&e, "vera", &secret).await;
+    assert_eq!(c.get("/").await.status, StatusCode::OK);
+    let w = c
+        .post(
+            "/servers/confirm",
+            &[
+                ("name", "a"),
+                ("host", "h"),
+                ("port", "22"),
+                ("user", "u"),
+                ("key_path", "/k"),
+                ("fingerprint", "SHA256:x"),
+            ],
+        )
+        .await;
+    assert_eq!(w.status, StatusCode::FORBIDDEN);
+    assert_eq!(c.get("/users").await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn invites_are_single_use_and_expire() {
+    let e = env().await;
+    let (owner, _) = make_user(&e, "owner1", Role::Owner).await;
+    store::create_invite(
+        &e.pool,
+        owner,
+        Role::Viewer,
+        &hash_token("good-invite"),
+        3600.0,
+    )
+    .await
+    .unwrap();
+    store::create_invite(
+        &e.pool,
+        owner,
+        Role::Admin,
+        &hash_token("old-invite"),
+        -60.0,
+    )
+    .await
+    .unwrap();
+
+    let mut c = Client::new(&e.state);
+    assert_eq!(c.get("/invite/good-invite").await.status, StatusCode::OK);
+    let ok = c
+        .post(
+            "/invite/good-invite",
+            &[("username", "newbie"), ("password", PW), ("confirm", PW)],
+        )
+        .await;
+    assert_eq!(ok.location(), "/2fa/enrol");
+    let u = store::find_user_by_name(&e.pool, "newbie")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(u.role, Role::Viewer);
+
+    let mut again = Client::new(&e.state);
+    assert_eq!(
+        again.get("/invite/good-invite").await.status,
+        StatusCode::NOT_FOUND,
+        "reused"
+    );
+    let r = Client::new(&e.state).get("/invite/old-invite").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "expired");
+    again.get("/login").await;
+    let r = again
+        .post(
+            "/invite/old-invite",
+            &[("username", "late"), ("password", PW), ("confirm", PW)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(
+        store::find_user_by_name(&e.pool, "late")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A user whose second factor was never enrolled (password known, no TOTP).
+async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(name)
+    .bind(password::hash(PW).unwrap())
+    .bind(role.as_str())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment() {
+    let e = env().await;
+    make_unenrolled(&e, "pending1", Role::Admin).await;
+    let mut c = Client::new(&e.state);
+    let r = c.login("pending1", PW).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.body.contains(&t(Locale::Ar, "login.error")));
+    assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
+    assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled'",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_new_invite_resets_an_unenrolled_account_and_the_invite_session_can_enrol() {
+    let e = env().await;
+    let (owner, _) = make_user(&e, "owner2", Role::Owner).await;
+    let old = make_unenrolled(&e, "half", Role::Viewer).await;
+    store::create_invite(&e.pool, owner, Role::Admin, &hash_token("redo"), 3600.0)
+        .await
+        .unwrap();
+    let mut c = Client::new(&e.state);
+    c.get("/invite/redo").await;
+    let ok = c
+        .post(
+            "/invite/redo",
+            &[("username", "half"), ("password", PW), ("confirm", PW)],
+        )
+        .await;
+    assert_eq!(ok.location(), "/2fa/enrol");
+    let u = store::find_user_by_name(&e.pool, "half")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(u.id, old);
+    assert_eq!(u.role, Role::Admin);
+    assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
+
+    // An enrolled account can never be taken over through an invite.
+    store::create_invite(&e.pool, owner, Role::Admin, &hash_token("evil"), 3600.0)
+        .await
+        .unwrap();
+    let mut x = Client::new(&e.state);
+    x.get("/invite/evil").await;
+    let r = x
+        .post(
+            "/invite/evil",
+            &[("username", "owner2"), ("password", PW), ("confirm", PW)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn failed_logins_never_store_the_submitted_username() {
+    let e = env().await;
+    make_user(&e, "realone", Role::Viewer).await;
+    let mut c = Client::new(&e.state);
+    c.login("Pasted-Secret-Value", "wrong-password-here").await;
+    c.login("realone", "wrong-password-here").await;
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT detail::text FROM audit_log WHERE action = 'login.failure'")
+            .fetch_all(&e.pool)
+            .await
+            .unwrap();
+    // The audit log is append-only and shared across tests, so no exact count here.
+    assert!(details.iter().all(|d| !d.to_lowercase().contains("pasted")));
+    assert!(details.iter().any(|d| d.contains("unknown:")));
+    assert!(details.iter().any(|d| d.contains("realone")));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn logout_revokes_the_session_and_actions_are_audited() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "carol", Role::Owner).await;
+    let mut c = full_login(&e, "carol", &secret).await;
+    let old = c.jar.get("qalaa_session").cloned().unwrap();
+    assert_eq!(c.get("/").await.status, StatusCode::OK);
+    c.get("/users").await;
+    assert_eq!(c.post("/logout", &[]).await.location(), "/login");
+
+    // Replaying the old cookie no longer works: the row is gone, not just the cookie.
+    let mut replay = Client::new(&e.state);
+    replay.jar.insert("qalaa_session".into(), old);
+    assert_eq!(replay.get("/").await.location(), "/login");
+
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action IN ('login.success', 'logout')",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert!(n >= 2);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_totp_code_cannot_be_replayed_and_recovery_codes_work_once() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "dave", Role::Admin).await;
+    let code = totp::new_recovery_codes().unwrap().remove(0);
+    sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES ($1, $2)")
+        .bind(id)
+        .bind(totp::recovery_hash(&code).as_slice())
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    // First login with the recovery code.
+    let mut c = Client::new(&e.state);
+    c.login("dave", PW).await;
+    c.get("/2fa/verify").await;
+    assert_eq!(
+        c.post("/2fa/verify", &[("code", &code)]).await.location(),
+        "/"
+    );
+    // Second use of the same code is refused.
+    let mut c2 = Client::new(&e.state);
+    c2.login("dave", PW).await;
+    c2.get("/2fa/verify").await;
+    assert_eq!(
+        c2.post("/2fa/verify", &[("code", &code)]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // A TOTP code works once; the same step is refused the second time.
+    let good = totp::code_now(&secret).unwrap();
+    assert_eq!(
+        c2.post("/2fa/verify", &[("code", &good)]).await.location(),
+        "/"
+    );
+    let mut c3 = Client::new(&e.state);
+    c3.login("dave", PW).await;
+    c3.get("/2fa/verify").await;
+    assert_eq!(
+        c3.post("/2fa/verify", &[("code", &good)]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}

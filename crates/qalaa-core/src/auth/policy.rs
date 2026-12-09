@@ -1,0 +1,50 @@
+//! One place that decides what each role may do. Every handler calls `require`.
+
+use crate::role::Role;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    ViewServers,
+    ManageServers,
+    ManageUsers,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("forbidden")]
+pub struct Forbidden;
+
+/// Deny by default: a new `Action` is allowed for nobody until listed here.
+pub fn allowed(role: Role, action: Action) -> bool {
+    match action {
+        Action::ViewServers => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
+        Action::ManageServers => matches!(role, Role::Owner | Role::Admin),
+        Action::ManageUsers => matches!(role, Role::Owner),
+    }
+}
+
+pub fn require(role: Role, action: Action) -> Result<(), Forbidden> {
+    if allowed(role, action) {
+        Ok(())
+    } else {
+        Err(Forbidden)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_is_read_only() {
+        assert!(require(Role::Viewer, Action::ViewServers).is_ok());
+        assert_eq!(require(Role::Viewer, Action::ManageServers), Err(Forbidden));
+        assert_eq!(require(Role::Viewer, Action::ManageUsers), Err(Forbidden));
+    }
+
+    #[test]
+    fn only_owner_manages_users() {
+        assert!(require(Role::Owner, Action::ManageUsers).is_ok());
+        assert_eq!(require(Role::Admin, Action::ManageUsers), Err(Forbidden));
+        assert!(require(Role::Admin, Action::ManageServers).is_ok());
+    }
+}

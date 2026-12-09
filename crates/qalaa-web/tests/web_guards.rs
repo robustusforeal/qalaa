@@ -1,0 +1,198 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! Guards that need no database: CSRF, same-origin, redirects for anonymous visitors
+//! and server-side authorization by role. The pool is lazy and points nowhere, so any
+//! accidental query would fail the test instead of passing silently.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode, header};
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::i18n::Locale;
+use qalaa_core::role::Role;
+use qalaa_core::store::{SessionInfo, Stage};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, app, routes};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn state() -> AppState {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(300))
+        .connect_lazy("postgres://nobody:none@127.0.0.1:1/none")
+        .expect("lazy pool");
+    AppState::new(
+        pool,
+        SecretBox::from_key_bytes(&[3u8; 32]).unwrap(),
+        Config::default(),
+    )
+}
+
+fn ctx_as(role: Role) -> Ctx {
+    Ctx {
+        locale: Locale::En,
+        csrf: "t".into(),
+        ip: "203.0.113.9".into(),
+        session: Some(Authed {
+            id_hash: [0; 32],
+            info: SessionInfo {
+                user_id: Uuid::new_v4(),
+                username: "someone".into(),
+                role,
+                stage: Stage::Full,
+                csrf_token: "t".into(),
+                totp_enrolled: true,
+            },
+        }),
+    }
+}
+
+fn post(path: &str, body: &str) -> Request<Body> {
+    Request::post(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+async fn status(router: axum::Router, req: Request<Body>) -> StatusCode {
+    router.oneshot(req).await.unwrap().status()
+}
+
+fn as_role(role: Role) -> axum::Router {
+    routes().layer(Extension(ctx_as(role))).with_state(state())
+}
+
+#[tokio::test]
+async fn csrf_rejects_a_post_without_a_token() {
+    let s = status(app(state()), post("/login", "username=a&password=b")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn csrf_rejects_a_wrong_token_even_with_the_cookie() {
+    let req = Request::post("/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::COOKIE, "qalaa_csrf=right-token")
+        .body(Body::from("username=a&password=b&csrf=wrong-token"))
+        .unwrap();
+    assert_eq!(status(app(state()), req).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn cross_origin_post_is_rejected_before_anything_else() {
+    let req = Request::post("/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::HOST, "panel.example")
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::COOKIE, "qalaa_csrf=tok")
+        .body(Body::from("csrf=tok"))
+        .unwrap();
+    assert_eq!(status(app(state()), req).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn anonymous_visitor_is_sent_to_login() {
+    let resp = app(state())
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(resp.headers()[header::LOCATION], "/login");
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn viewer_gets_403_on_every_write() {
+    let id = Uuid::new_v4();
+    let writes = [
+        (
+            "/servers/confirm".to_owned(),
+            "name=a&host=h&port=22&user=u&key_path=/k&fingerprint=SHA256:x".to_owned(),
+        ),
+        (
+            "/servers/new".to_owned(),
+            "name=a&host=h&port=22&user=u&key_path=/k".to_owned(),
+        ),
+        (format!("/servers/{id}/remove"), String::new()),
+        ("/users/invite".to_owned(), "role=viewer".to_owned()),
+        (format!("/users/{id}/role"), "role=admin".to_owned()),
+    ];
+    for (path, body) in writes {
+        assert_eq!(
+            status(as_role(Role::Viewer), post(&path, &body)).await,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        status(
+            as_role(Role::Viewer),
+            Request::get("/servers/new").body(Body::empty()).unwrap()
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn only_the_owner_reaches_user_management() {
+    let get = || Request::get("/users").body(Body::empty()).unwrap();
+    assert_eq!(
+        status(as_role(Role::Admin), get()).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(as_role(Role::Viewer), get()).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(as_role(Role::Admin), post("/users/invite", "role=viewer")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn admin_may_open_the_add_server_form() {
+    let req = Request::get("/servers/new").body(Body::empty()).unwrap();
+    assert_eq!(status(as_role(Role::Admin), req).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn half_authenticated_session_cannot_reach_pages() {
+    for (stage, enrolled, target) in [
+        (Stage::Enrol, false, "/2fa/enrol"),
+        (Stage::PasswordOk, true, "/2fa/verify"),
+    ] {
+        let mut cx = ctx_as(Role::Owner);
+        if let Some(a) = cx.session.as_mut() {
+            a.info.stage = stage;
+            a.info.totp_enrolled = enrolled;
+        }
+        let router = routes().layer(Extension(cx)).with_state(state());
+        let resp = router
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            target,
+            "only the pending page is reachable"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_password_session_cannot_open_the_enrol_page() {
+    let mut cx = ctx_as(Role::Owner);
+    if let Some(a) = cx.session.as_mut() {
+        a.info.stage = Stage::PasswordOk;
+    }
+    let router = routes().layer(Extension(cx)).with_state(state());
+    let resp = router
+        .oneshot(Request::get("/2fa/enrol").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(resp.headers()[header::LOCATION], "/2fa/verify");
+}

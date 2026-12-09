@@ -1,0 +1,299 @@
+//! Per-request context: locale, session, client IP and CSRF. One middleware does all
+//! of it so no route can forget the CSRF check.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use qalaa_core::auth::token::{ct_eq, hash_token, new_token};
+use qalaa_core::i18n::Locale;
+use qalaa_core::store::{self, SessionInfo};
+
+use super::state::AppState;
+
+pub const SESSION_COOKIE: &str = "qalaa_session";
+pub const CSRF_COOKIE: &str = "qalaa_csrf";
+const LANG_COOKIE: &str = "qalaa_lang";
+const MAX_FORM_BYTES: usize = 64 * 1024;
+
+#[derive(Clone)]
+pub struct Authed {
+    pub info: SessionInfo,
+    pub id_hash: [u8; 32],
+}
+
+#[derive(Clone)]
+pub struct Ctx {
+    pub locale: Locale,
+    pub session: Option<Authed>,
+    /// Token to embed in forms: session-bound when logged in, double-submit otherwise.
+    pub csrf: String,
+    pub ip: String,
+}
+
+/// `Set-Cookie` value. Always HttpOnly and SameSite=Strict.
+pub fn cookie(name: &str, value: &str, secure: bool, max_age_secs: u64) -> String {
+    let mut c =
+        format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age_secs}");
+    if secure {
+        c.push_str("; Secure");
+    }
+    c
+}
+
+pub fn expired_cookie(name: &str, secure: bool) -> String {
+    cookie(name, "", secure, 0)
+}
+
+pub fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+        .filter(|v| !v.is_empty())
+}
+
+pub fn pick_ip(xff: Option<&str>, peer: Option<IpAddr>, trust_proxy: bool) -> String {
+    if trust_proxy
+        && let Some(last) = xff.and_then(|v| v.rsplit(',').next()).map(str::trim)
+        && let Ok(ip) = last.parse::<IpAddr>()
+    {
+        return ip.to_string();
+    }
+    peer.map_or_else(|| "unknown".to_owned(), |p| p.to_string())
+}
+
+/// Same-origin check for state-changing requests (defense in depth next to the token).
+pub fn origin_ok(headers: &HeaderMap) -> bool {
+    if headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("cross-site") {
+        return false;
+    }
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    origin
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or(""))
+        .is_some_and(|h| !h.is_empty() && h.eq_ignore_ascii_case(host))
+}
+
+fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bool) {
+    let from_query = query.and_then(|q| {
+        q.split('&').find_map(|kv| match kv {
+            "lang=en" => Some(Locale::En),
+            "lang=ar" => Some(Locale::Ar),
+            _ => None,
+        })
+    });
+    if let Some(l) = from_query {
+        return (l, true);
+    }
+    let l = match read_cookie(headers, LANG_COOKIE) {
+        Some("en") => Locale::En,
+        _ => Locale::Ar,
+    };
+    (l, false)
+}
+
+fn submitted_token(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    if let Some(h) = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()) {
+        return Some(h.to_owned());
+    }
+    let is_form = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| c.starts_with("application/x-www-form-urlencoded"));
+    if !is_form {
+        return None;
+    }
+    serde_urlencoded::from_bytes::<Vec<(String, String)>>(body)
+        .ok()?
+        .into_iter()
+        .find(|(k, _)| k == "csrf")
+        .map(|(_, v)| v)
+}
+
+fn plain(status: StatusCode, msg: &'static str) -> Response {
+    (status, msg).into_response()
+}
+
+fn add_cookie(resp: &mut Response, c: &str) {
+    if let Ok(v) = HeaderValue::from_str(c) {
+        resp.headers_mut().append(header::SET_COOKIE, v);
+    }
+}
+
+fn harden(resp: &mut Response) {
+    let h = resp.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    );
+}
+
+pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
+    let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query());
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    let xff = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok());
+    let ip = pick_ip(xff, peer, st.cfg.trust_proxy);
+
+    let session = match read_cookie(req.headers(), SESSION_COOKIE) {
+        Some(raw) => {
+            let id_hash = hash_token(raw);
+            match store::touch_session(
+                &st.pool,
+                &id_hash,
+                st.cfg.idle_timeout.as_secs_f64(),
+                st.cfg.absolute_timeout.as_secs_f64(),
+            )
+            .await
+            {
+                Ok(info) => info.map(|info| Authed { info, id_hash }),
+                Err(e) => {
+                    tracing::error!("session lookup failed: {e}");
+                    return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+                }
+            }
+        }
+        None => None,
+    };
+
+    let (csrf, new_csrf_cookie) = match (&session, read_cookie(req.headers(), CSRF_COOKIE)) {
+        (Some(s), _) => (s.info.csrf_token.clone(), false),
+        (None, Some(c)) => (c.to_owned(), false),
+        (None, None) => match new_token() {
+            Ok(t) => (t, true),
+            Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        },
+    };
+
+    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        if !origin_ok(req.headers()) {
+            return plain(StatusCode::FORBIDDEN, "forbidden");
+        }
+        let (parts, body) = req.into_parts();
+        let Ok(bytes) = axum::body::to_bytes(body, MAX_FORM_BYTES).await else {
+            return plain(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+        };
+        let ok = submitted_token(&parts.headers, &bytes).is_some_and(|s| ct_eq(&s, &csrf));
+        if !ok || new_csrf_cookie {
+            return plain(StatusCode::FORBIDDEN, "forbidden");
+        }
+        req = Request::from_parts(parts, Body::from(bytes));
+    }
+
+    req.extensions_mut().insert(Ctx {
+        locale,
+        session,
+        csrf: csrf.clone(),
+        ip,
+    });
+    let mut resp = next.run(req).await;
+    if new_csrf_cookie {
+        add_cookie(
+            &mut resp,
+            &cookie(CSRF_COOKIE, &csrf, st.cfg.cookie_secure, 24 * 3600),
+        );
+    }
+    if lang_from_query {
+        let v = if locale == Locale::En { "en" } else { "ar" };
+        add_cookie(
+            &mut resp,
+            &cookie(LANG_COOKIE, v, st.cfg.cookie_secure, 365 * 24 * 3600),
+        );
+    }
+    harden(&mut resp);
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_has_httponly_samesite_strict_and_secure() {
+        let c = cookie("qalaa_session", "abc", true, 60);
+        assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict") && c.contains("Secure"));
+        assert!(c.contains("Path=/"));
+        assert!(!cookie("x", "y", false, 60).contains("Secure"));
+    }
+
+    #[test]
+    fn reads_named_cookie_among_several() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::COOKIE,
+            HeaderValue::from_static("a=1; qalaa_session=tok; b=2"),
+        );
+        assert_eq!(read_cookie(&h, "qalaa_session"), Some("tok"));
+        assert_eq!(read_cookie(&h, "missing"), None);
+    }
+
+    #[test]
+    fn client_ip_uses_rightmost_forwarded_entry_only_when_trusted() {
+        let peer: Option<IpAddr> = "10.0.0.1".parse().ok();
+        assert_eq!(pick_ip(Some("6.6.6.6, 1.2.3.4"), peer, true), "1.2.3.4");
+        assert_eq!(pick_ip(Some("6.6.6.6, 1.2.3.4"), peer, false), "10.0.0.1");
+        assert_eq!(pick_ip(Some("garbage"), peer, true), "10.0.0.1");
+        assert_eq!(pick_ip(None, None, false), "unknown");
+    }
+
+    #[test]
+    fn cross_origin_is_rejected() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("panel.example:443"));
+        assert!(origin_ok(&h));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://panel.example:443"),
+        );
+        assert!(origin_ok(&h));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        assert!(!origin_ok(&h));
+        h.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!origin_ok(&h));
+    }
+
+    #[test]
+    fn token_is_read_from_form_or_header() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        assert_eq!(submitted_token(&h, b"a=1&csrf=tok%2B"), Some("tok+".into()));
+        assert_eq!(submitted_token(&h, b"a=1"), None);
+    }
+}
