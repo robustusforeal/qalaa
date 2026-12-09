@@ -2,6 +2,7 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
 mod pin;
+mod target;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use russh::client::{self, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 
 pub use pin::{HostKeyError, verify_pin};
+pub use target::is_forbidden_target;
 
 /// Where to connect and which host key to expect (`SHA256:...`).
 #[derive(Debug, Clone)]
@@ -90,6 +92,7 @@ impl Handler for ProbeHandler {
 /// Connects once without trusting anything and returns the host key fingerprint
 /// (`SHA256:...`) for the operator to confirm and pin.
 pub async fn fetch_host_key_fingerprint(host: &str, port: u16) -> Result<String, RuntimeError> {
+    let addr = target::resolve_checked(host, port).await?;
     let seen = Arc::new(std::sync::Mutex::new(None));
     let config = Arc::new(client::Config {
         inactivity_timeout: Some(Duration::from_secs(10)),
@@ -98,7 +101,7 @@ pub async fn fetch_host_key_fingerprint(host: &str, port: u16) -> Result<String,
     let handler = ProbeHandler { seen: seen.clone() };
     let attempt = tokio::time::timeout(
         Duration::from_secs(10),
-        client::connect(config, (host, port), handler),
+        client::connect(config, addr, handler),
     )
     .await;
     // The handler refuses the key on purpose, so an error is the normal outcome.

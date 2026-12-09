@@ -185,6 +185,8 @@ pub async fn create_owner(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     PasswordOk,
+    /// Created by the setup token or an invite: the only stage allowed to enrol a factor.
+    Enrol,
     Full,
 }
 
@@ -192,6 +194,7 @@ impl Stage {
     fn as_str(self) -> &'static str {
         match self {
             Stage::PasswordOk => "password_ok",
+            Stage::Enrol => "enrol",
             Stage::Full => "full",
         }
     }
@@ -264,17 +267,19 @@ pub async fn touch_session(
         return Ok(None);
     };
     let stage: String = r.try_get("stage")?;
+    let enrolled: bool = r.try_get("enrolled")?;
     Ok(Some(SessionInfo {
         user_id: r.try_get("user_id")?,
         username: r.try_get("username")?,
         role: role_of(&r, "role")?,
-        stage: if stage == "full" {
-            Stage::Full
-        } else {
-            Stage::PasswordOk
+        stage: match stage.as_str() {
+            "full" => Stage::Full,
+            // Enrolled in another tab meanwhile: this session now owes a code, not a setup.
+            "enrol" if !enrolled => Stage::Enrol,
+            _ => Stage::PasswordOk,
         },
         csrf_token: r.try_get("csrf_token")?,
-        totp_enrolled: r.try_get("enrolled")?,
+        totp_enrolled: enrolled,
     }))
 }
 
@@ -424,6 +429,25 @@ pub async fn accept_invite(
         return Ok(InviteOutcome::Invalid);
     };
     let role = role_of(&row, "role")?;
+    // A fresh invite resets an account that never finished enrolling (the Owner's way to
+    // recover a half-created user). Enrolled accounts and the owner are never touched.
+    let reset: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE users SET password_hash = $2, role = $3, totp_secret_enc = NULL, totp_last_step = 0
+         WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner' RETURNING id",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .bind(role.as_str())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(id) = reset {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Ok(InviteOutcome::Created(id, role));
+    }
     let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username = $1)")
         .bind(username)
         .fetch_one(&mut *tx)

@@ -84,10 +84,10 @@ pub fn with_cookies(mut r: Response, cookies: &[String]) -> Response {
 
 /// Where a half-authenticated session must go next.
 pub fn pending_target(a: &Authed) -> &'static str {
-    if a.info.totp_enrolled {
-        "/2fa/verify"
-    } else {
+    if a.info.stage == Stage::Enrol {
         "/2fa/enrol"
+    } else {
+        "/2fa/verify"
     }
 }
 
@@ -105,6 +105,17 @@ pub fn need_pending(cx: &Ctx) -> Result<&Authed, Response> {
     match &cx.session {
         None => Err(redirect("/login")),
         Some(a) if a.info.stage == Stage::PasswordOk => Ok(a),
+        Some(a) if a.info.stage == Stage::Enrol => Err(redirect("/2fa/enrol")),
+        Some(_) => Err(redirect("/")),
+    }
+}
+
+/// A session born from the setup token or an invite, which may enrol a second factor.
+pub fn need_enrol(cx: &Ctx) -> Result<&Authed, Response> {
+    match &cx.session {
+        None => Err(redirect("/login")),
+        Some(a) if a.info.stage == Stage::Enrol => Ok(a),
+        Some(a) if a.info.stage == Stage::PasswordOk => Err(redirect("/2fa/verify")),
         Some(_) => Err(redirect("/")),
     }
 }

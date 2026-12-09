@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
+use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::auth::token::hash_token;
 use qalaa_core::auth::{normalize_username, totp};
 use qalaa_core::i18n::{Locale, t};
@@ -17,8 +18,8 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{
-    audit, clear_session_cookie, internal, nav, need_pending, not_found, pending_target,
-    start_session, who, with_cookies,
+    audit, clear_session_cookie, internal, nav, need_enrol, need_pending, not_found,
+    pending_target, start_session, who, with_cookies,
 };
 use super::ctx::Ctx;
 use super::html::{alert, esc, field, form, page, redirect, submit};
@@ -38,28 +39,51 @@ fn user_key(username: &str) -> String {
     format!("user:{u}")
 }
 
+/// Read-only peek, only to refuse early before expensive work. The real gate is `reserve`.
 fn limited(st: &AppState, ip: &str, user: &str) -> bool {
     let now = Instant::now();
     st.ip_limiter.is_blocked(ip, now) || st.account_limiter.is_blocked(user, now)
 }
 
-/// Counts a failure on both keys and audits the moment a limit is first reached.
-async fn record_failure(st: &AppState, ip: &str, user: &str, tried: &str) {
+/// Reserves one attempt on both keys BEFORE the secret is checked, atomically per key,
+/// so parallel guesses cannot slip past a check-then-record gap. False when blocked.
+/// `label` goes to the audit log and must already be safe to store.
+async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) -> bool {
     let now = Instant::now();
-    let was = limited(st, ip, user);
-    st.ip_limiter.record_failure(ip, now);
-    st.account_limiter.record_failure(user, now);
-    if !was && limited(st, ip, user) {
-        audit(
-            st,
-            None,
-            actions::LOGIN_RATE_LIMITED,
-            "login",
-            Outcome::Denied,
-            serde_json::json!({ "account": tried }),
-        )
-        .await;
+    let verdict = match st.ip_limiter.try_acquire(ip, now) {
+        Acquire::Allowed => st.account_limiter.try_acquire(user, now),
+        blocked => blocked,
+    };
+    match verdict {
+        Acquire::Allowed => true,
+        Acquire::Blocked { first } => {
+            if first {
+                audit(
+                    st,
+                    None,
+                    actions::LOGIN_RATE_LIMITED,
+                    "login",
+                    Outcome::Denied,
+                    serde_json::json!({ "account": label }),
+                )
+                .await;
+            }
+            false
+        }
     }
+}
+
+/// Gives back the reserved slots after a verified success, so only failures stay counted.
+fn refund(st: &AppState, ip: &str, user: &str) {
+    st.ip_limiter.refund(ip);
+    st.account_limiter.refund(user);
+}
+
+/// A failed login must not store what the visitor typed: that is how passwords pasted
+/// into the username box end up in the log. Unknown names are stored as a short digest.
+fn digest_label(normalized: &str) -> String {
+    let h = hash_token(normalized);
+    format!("unknown:{:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3])
 }
 
 fn login_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
@@ -203,8 +227,12 @@ pub async fn setup_post(
             Some("password.policy"),
         );
     };
+    if !reserve(&st, &ik, &uk, "setup").await {
+        return setup_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
+    }
     match store::create_owner(&st.pool, &hash_token(f.token.trim()), &username, &phc).await {
         Ok(SetupOutcome::Created(id)) => {
+            refund(&st, &ik, &uk);
             audit(
                 &st,
                 Some((id, qalaa_core::role::Role::Owner)),
@@ -214,14 +242,16 @@ pub async fn setup_post(
                 serde_json::json!({}),
             )
             .await;
-            match start_session(&st, id, Stage::PasswordOk, None).await {
+            match start_session(&st, id, Stage::Enrol, None).await {
                 Ok(c) => with_cookies(redirect("/2fa/enrol"), &[c]),
                 Err(()) => internal(cx.locale),
             }
         }
-        Ok(SetupOutcome::Closed) => not_found(cx.locale),
+        Ok(SetupOutcome::Closed) => {
+            refund(&st, &ik, &uk);
+            not_found(cx.locale)
+        }
         Ok(SetupOutcome::BadToken | SetupOutcome::UsernameTaken) => {
-            record_failure(&st, &ik, &uk, "setup").await;
             audit(
                 &st,
                 None,
@@ -234,6 +264,7 @@ pub async fn setup_post(
             setup_page(&cx, StatusCode::UNAUTHORIZED, Some("setup.bad_token"))
         }
         Err(e) => {
+            refund(&st, &ik, &uk);
             tracing::error!("create owner failed: {e}");
             internal(cx.locale)
         }
@@ -269,10 +300,10 @@ pub async fn login_post(
 ) -> Response {
     let ik = ip_key(&cx);
     let uk = user_key(&f.username);
-    if limited(&st, &ik, &uk) {
+    let tried = digest_label(&uk["user:".len()..]);
+    if !reserve(&st, &ik, &uk, &tried).await {
         return login_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
     }
-    let tried = uk.trim_start_matches("user:").to_owned();
     let user = match store::find_user_by_name(&st.pool, &uk["user:".len()..]).await {
         Ok(u) => u,
         Err(e) => {
@@ -287,28 +318,37 @@ pub async fn login_post(
             false
         }
     };
+    // The real name only when the account exists; otherwise a digest, never the raw input.
+    let account = user.as_ref().map_or(tried, |u| u.username.clone());
     let Some(u) = user.filter(|_| ok) else {
-        record_failure(&st, &ik, &uk, &tried).await;
         audit(
             &st,
             None,
             actions::LOGIN_FAILURE,
             "login",
             Outcome::Failure,
-            serde_json::json!({ "account": tried, "stage": "password" }),
+            serde_json::json!({ "account": account, "stage": "password" }),
         )
         .await;
         return login_page(&cx, StatusCode::UNAUTHORIZED, Some("login.error"));
     };
+    // A never-enrolled account can only enrol in the session born from its setup token or
+    // invite. Knowing the password alone must not let anyone choose its second factor.
+    if !u.totp_enrolled {
+        audit(
+            &st,
+            None,
+            actions::LOGIN_FAILURE,
+            "login",
+            Outcome::Failure,
+            serde_json::json!({ "account": account, "stage": "not_enrolled" }),
+        )
+        .await;
+        return login_page(&cx, StatusCode::UNAUTHORIZED, Some("login.error"));
+    }
+    refund(&st, &ik, &uk);
     match start_session(&st, u.id, Stage::PasswordOk, cx.session.as_ref()).await {
-        Ok(c) => {
-            let to = if u.totp_enrolled {
-                "/2fa/verify"
-            } else {
-                "/2fa/enrol"
-            };
-            with_cookies(redirect(to), &[c])
-        }
+        Ok(c) => with_cookies(redirect("/2fa/verify"), &[c]),
         Err(()) => internal(cx.locale),
     }
 }
@@ -347,7 +387,6 @@ fn verify_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Respons
 
 pub async fn verify_get(Extension(cx): Extension<Ctx>) -> Response {
     match need_pending(&cx) {
-        Ok(a) if !a.info.totp_enrolled => redirect("/2fa/enrol"),
         Ok(_) => verify_page(&cx, StatusCode::OK, None),
         Err(r) => r,
     }
@@ -359,16 +398,16 @@ pub async fn verify_post(
     Form(f): Form<CodeForm>,
 ) -> Response {
     let a = match need_pending(&cx) {
-        Ok(a) if a.info.totp_enrolled => a,
-        Ok(_) => return redirect("/2fa/enrol"),
+        Ok(a) => a,
         Err(r) => return r,
     };
     let (ik, uk) = (ip_key(&cx), user_key(&a.info.username));
-    if limited(&st, &ik, &uk) {
+    if !reserve(&st, &ik, &uk, &a.info.username).await {
         return verify_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
     }
     match check_second_factor(&st, a.info.user_id, &f.code).await {
         Ok(true) => {
+            st.ip_limiter.refund(&ik);
             st.account_limiter.clear(&uk);
             audit(
                 &st,
@@ -385,7 +424,6 @@ pub async fn verify_post(
             }
         }
         Ok(false) => {
-            record_failure(&st, &ik, &uk, &a.info.username).await;
             audit(
                 &st,
                 who(a),
@@ -398,7 +436,10 @@ pub async fn verify_post(
             // Same message as a wrong password: the page never says which factor failed.
             verify_page(&cx, StatusCode::UNAUTHORIZED, Some("login.error"))
         }
-        Err(()) => internal(cx.locale),
+        Err(()) => {
+            refund(&st, &ik, &uk); // a server fault is not a guess
+            internal(cx.locale)
+        }
     }
 }
 
@@ -496,8 +537,7 @@ async fn start_enrolment(
 }
 
 pub async fn enrol_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
-    let a = match need_pending(&cx) {
-        Ok(a) if a.info.totp_enrolled => return redirect("/2fa/verify"),
+    let a = match need_enrol(&cx) {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -517,13 +557,12 @@ pub async fn enrol_post(
     Extension(cx): Extension<Ctx>,
     Form(f): Form<CodeForm>,
 ) -> Response {
-    let a = match need_pending(&cx) {
-        Ok(a) if a.info.totp_enrolled => return redirect("/2fa/verify"),
+    let a = match need_enrol(&cx) {
         Ok(a) => a,
         Err(r) => return r,
     };
     let (ik, uk) = (ip_key(&cx), user_key(&a.info.username));
-    if limited(&st, &ik, &uk) {
+    if !reserve(&st, &ik, &uk, &a.info.username).await {
         return start_enrolment(
             &st,
             &cx,
@@ -548,7 +587,6 @@ pub async fn enrol_post(
         .and_then(|s| st.vault.open(s, user.id.as_bytes()).ok())
         .and_then(|secret| totp::check_now(&secret, &f.code, 0));
     let Some(step) = step else {
-        record_failure(&st, &ik, &uk, &a.info.username).await;
         audit(
             &st,
             who(a),
@@ -568,6 +606,7 @@ pub async fn enrol_post(
         )
         .await;
     };
+    refund(&st, &ik, &uk);
     let Ok(codes) = totp::new_recovery_codes() else {
         return internal(cx.locale);
     };

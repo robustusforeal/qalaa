@@ -405,6 +405,99 @@ async fn invites_are_single_use_and_expire() {
     );
 }
 
+/// A user whose second factor was never enrolled (password known, no TOTP).
+async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(name)
+    .bind(password::hash(PW).unwrap())
+    .bind(role.as_str())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment() {
+    let e = env().await;
+    make_unenrolled(&e, "pending1", Role::Admin).await;
+    let mut c = Client::new(&e.state);
+    let r = c.login("pending1", PW).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.body.contains(&t(Locale::Ar, "login.error")));
+    assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
+    assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled'",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_new_invite_resets_an_unenrolled_account_and_the_invite_session_can_enrol() {
+    let e = env().await;
+    let (owner, _) = make_user(&e, "owner2", Role::Owner).await;
+    let old = make_unenrolled(&e, "half", Role::Viewer).await;
+    store::create_invite(&e.pool, owner, Role::Admin, &hash_token("redo"), 3600.0)
+        .await
+        .unwrap();
+    let mut c = Client::new(&e.state);
+    c.get("/invite/redo").await;
+    let ok = c
+        .post(
+            "/invite/redo",
+            &[("username", "half"), ("password", PW), ("confirm", PW)],
+        )
+        .await;
+    assert_eq!(ok.location(), "/2fa/enrol");
+    let u = store::find_user_by_name(&e.pool, "half")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(u.id, old);
+    assert_eq!(u.role, Role::Admin);
+    assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
+
+    // An enrolled account can never be taken over through an invite.
+    store::create_invite(&e.pool, owner, Role::Admin, &hash_token("evil"), 3600.0)
+        .await
+        .unwrap();
+    let mut x = Client::new(&e.state);
+    x.get("/invite/evil").await;
+    let r = x
+        .post(
+            "/invite/evil",
+            &[("username", "owner2"), ("password", PW), ("confirm", PW)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn failed_logins_never_store_the_submitted_username() {
+    let e = env().await;
+    make_user(&e, "realone", Role::Viewer).await;
+    let mut c = Client::new(&e.state);
+    c.login("Pasted-Secret-Value", "wrong-password-here").await;
+    c.login("realone", "wrong-password-here").await;
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT detail::text FROM audit_log WHERE action = 'login.failure'")
+            .fetch_all(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!(details.len(), 2);
+    assert!(details.iter().all(|d| !d.to_lowercase().contains("pasted")));
+    assert!(details.iter().any(|d| d.contains("unknown:")));
+    assert!(details.iter().any(|d| d.contains("realone")));
+}
+
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn logout_revokes_the_session_and_actions_are_audited() {

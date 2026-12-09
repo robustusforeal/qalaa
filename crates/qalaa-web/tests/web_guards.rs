@@ -159,20 +159,40 @@ async fn admin_may_open_the_add_server_form() {
 
 #[tokio::test]
 async fn half_authenticated_session_cannot_reach_pages() {
+    for (stage, enrolled, target) in [
+        (Stage::Enrol, false, "/2fa/enrol"),
+        (Stage::PasswordOk, true, "/2fa/verify"),
+    ] {
+        let mut cx = ctx_as(Role::Owner);
+        if let Some(a) = cx.session.as_mut() {
+            a.info.stage = stage;
+            a.info.totp_enrolled = enrolled;
+        }
+        let router = routes().layer(Extension(cx)).with_state(state());
+        let resp = router
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            target,
+            "only the pending page is reachable"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_password_session_cannot_open_the_enrol_page() {
     let mut cx = ctx_as(Role::Owner);
     if let Some(a) = cx.session.as_mut() {
         a.info.stage = Stage::PasswordOk;
-        a.info.totp_enrolled = false;
     }
     let router = routes().layer(Extension(cx)).with_state(state());
     let resp = router
-        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .oneshot(Request::get("/2fa/enrol").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        resp.headers()[header::LOCATION],
-        "/2fa/enrol",
-        "only the enrol page is reachable"
-    );
+    assert_eq!(resp.headers()[header::LOCATION], "/2fa/verify");
 }

@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::auth::token::{hash_token, new_token};
 use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::{Locale, t};
@@ -332,8 +333,18 @@ pub async fn accept_post(
             Some("password.policy"),
         );
     };
+    // Reserve before the token is checked; only a bad token keeps its slot.
+    if st.ip_limiter.try_acquire(&key, Instant::now()) != Acquire::Allowed {
+        return accept_page(
+            &cx,
+            &token,
+            StatusCode::TOO_MANY_REQUESTS,
+            Some("login.too_many"),
+        );
+    }
     match store::accept_invite(&st.pool, &hash_token(&token), &username, &phc).await {
         Ok(InviteOutcome::Created(id, role)) => {
+            st.ip_limiter.refund(&key);
             audit(
                 &st,
                 Some((id, role)),
@@ -343,13 +354,12 @@ pub async fn accept_post(
                 serde_json::json!({ "role": role.as_str() }),
             )
             .await;
-            match start_session(&st, id, Stage::PasswordOk, None).await {
+            match start_session(&st, id, Stage::Enrol, None).await {
                 Ok(c) => with_cookies(redirect("/2fa/enrol"), &[c]),
                 Err(()) => internal(cx.locale),
             }
         }
         Ok(InviteOutcome::Invalid) => {
-            st.ip_limiter.record_failure(&key, Instant::now());
             audit(
                 &st,
                 None,
@@ -362,9 +372,11 @@ pub async fn accept_post(
             invalid_invite(cx.locale)
         }
         Ok(InviteOutcome::UsernameTaken) => {
+            st.ip_limiter.refund(&key);
             accept_page(&cx, &token, StatusCode::CONFLICT, Some("username.taken"))
         }
         Err(e) => {
+            st.ip_limiter.refund(&key);
             tracing::error!("accept invite failed: {e}");
             internal(cx.locale)
         }
