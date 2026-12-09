@@ -114,6 +114,14 @@ async fn viewer_gets_403_on_every_write() {
             "name=a&host=h&port=22&user=u&key_path=/k".to_owned(),
         ),
         (format!("/servers/{id}/remove"), String::new()),
+        (
+            "/apps/new".to_owned(),
+            format!("name=a&server={id}&repo=r&digest=x&port=80"),
+        ),
+        (
+            format!("/apps/{id}/deploy"),
+            "digest=sha256:x&key=abcdefgh".to_owned(),
+        ),
         ("/users/invite".to_owned(), "role=viewer".to_owned()),
         (format!("/users/{id}/role"), "role=admin".to_owned()),
     ];
@@ -124,14 +132,17 @@ async fn viewer_gets_403_on_every_write() {
             "{path}"
         );
     }
-    assert_eq!(
-        status(
-            as_role(Role::Viewer),
-            Request::get("/servers/new").body(Body::empty()).unwrap()
-        )
-        .await,
-        StatusCode::FORBIDDEN
-    );
+    for path in ["/servers/new", "/apps/new"] {
+        assert_eq!(
+            status(
+                as_role(Role::Viewer),
+                Request::get(path).body(Body::empty()).unwrap()
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

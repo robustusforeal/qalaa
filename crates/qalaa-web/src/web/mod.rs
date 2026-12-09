@@ -1,9 +1,11 @@
 //! Authenticated panel routes (server side only).
 
 mod actions;
+mod apps;
 mod auth;
 mod common;
 mod ctx;
+mod deploy;
 mod html;
 mod servers;
 mod state;
@@ -31,6 +33,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/servers/confirm", post(servers::confirm_post))
         .route("/servers/{id}/remove", post(servers::remove_post))
+        .route("/apps", get(apps::list_get))
+        .route("/apps/new", get(apps::new_get).post(apps::new_post))
+        .route("/apps/{id}", get(apps::detail_get))
+        .route("/apps/{id}/deploy", post(deploy::deploy_post))
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))

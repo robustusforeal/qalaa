@@ -1,6 +1,7 @@
 //! Docker over plain SSH, with host key pinning. No agent runs on the server.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
+mod cmd;
 mod pin;
 mod target;
 
@@ -8,7 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use qalaa_core::runtime::{Runtime, RuntimeError};
+use qalaa_core::deploy::{ContainerSpec, HealthTarget};
+use qalaa_core::runtime::{Health, Runtime, RuntimeError};
 use russh::ChannelMsg;
 use russh::client::{self, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
@@ -126,7 +128,46 @@ impl SshDocker {
         Self { target, keys }
     }
 
+    /// Runs a command that must exit 0 and returns its trimmed stdout.
     async fn run(&self, command: &str) -> Result<String, RuntimeError> {
+        self.run_with(command, None, SHORT).await
+    }
+
+    async fn run_with(
+        &self,
+        command: &str,
+        stdin: Option<&[u8]>,
+        limit: Duration,
+    ) -> Result<String, RuntimeError> {
+        let out = self.exec(command, stdin, limit).await?;
+        match out.code {
+            Some(0) => Ok(out.stdout.trim().to_owned()),
+            Some(code) => Err(RuntimeError::Command(format!(
+                "exit status {code}: {}",
+                tail(&out.stderr, 300)
+            ))),
+            None => Err(RuntimeError::Command("no exit status".into())),
+        }
+    }
+
+    /// Runs one command on a fresh pinned connection. `limit` caps the whole call.
+    async fn exec(
+        &self,
+        command: &str,
+        stdin: Option<&[u8]>,
+        limit: Duration,
+    ) -> Result<ExecOut, RuntimeError> {
+        tokio::time::timeout(limit, self.exec_inner(command, stdin, limit))
+            .await
+            .map_err(|_| RuntimeError::Command("timed out".into()))?
+    }
+
+    async fn exec_inner(
+        &self,
+        command: &str,
+        stdin: Option<&[u8]>,
+        limit: Duration,
+    ) -> Result<ExecOut, RuntimeError> {
         let passphrase = match &self.keys.passphrase_file {
             Some(p) => Some(read_trimmed(p)?),
             None => None,
@@ -135,7 +176,7 @@ impl SshDocker {
             .map_err(|e| RuntimeError::Connection(format!("private key: {e}")))?;
 
         let config = Arc::new(client::Config {
-            inactivity_timeout: Some(Duration::from_secs(30)),
+            inactivity_timeout: Some(limit),
             ..Default::default()
         });
         let handler = PinnedHandler {
@@ -166,12 +207,25 @@ impl SshDocker {
             .await
             .map_err(|e| RuntimeError::Command(e.to_string()))?;
 
+        if let Some(bytes) = stdin {
+            channel
+                .data(bytes)
+                .await
+                .map_err(|e| RuntimeError::Command(e.to_string()))?;
+            channel
+                .eof()
+                .await
+                .map_err(|e| RuntimeError::Command(e.to_string()))?;
+        }
+
         let mut out = Vec::new();
-        let mut exit = None;
+        let mut err = Vec::new();
+        let mut code = None;
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                ChannelMsg::ExitStatus { exit_status } => exit = Some(exit_status),
+                ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 _ => {}
             }
         }
@@ -179,12 +233,35 @@ impl SshDocker {
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
 
-        match exit {
-            Some(0) => Ok(String::from_utf8_lossy(&out).trim().to_owned()),
-            Some(code) => Err(RuntimeError::Command(format!("exit status {code}"))),
-            None => Err(RuntimeError::Command("no exit status".into())),
-        }
+        Ok(ExecOut {
+            code,
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        })
     }
+
+    /// Like `run_with` but a non-zero exit is an answer, not an error.
+    async fn run_code(&self, command: &str, limit: Duration) -> Result<ExecOut, RuntimeError> {
+        self.exec(command, None, limit).await
+    }
+}
+
+struct ExecOut {
+    code: Option<u32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Short commands: version, stop, logs, one health probe.
+const SHORT: Duration = Duration::from_secs(90);
+/// An image pull prints nothing to a non-tty channel, so it needs a long limit.
+const PULL: Duration = Duration::from_secs(15 * 60);
+
+/// The last `n` characters, for error messages.
+fn tail(s: &str, n: usize) -> String {
+    let t = s.trim();
+    let skip = t.chars().count().saturating_sub(n);
+    t.chars().skip(skip).collect()
 }
 
 fn read_trimmed(path: &Path) -> Result<String, RuntimeError> {
@@ -204,6 +281,57 @@ impl Runtime for SshDocker {
     async fn engine_version(&self) -> Result<String, RuntimeError> {
         self.run("docker version --format '{{.Server.Version}}'")
             .await
+    }
+
+    async fn pull(&self, image: &str) -> Result<(), RuntimeError> {
+        self.run_with(&cmd::pull(image)?, None, PULL)
+            .await
+            .map(drop)
+    }
+
+    async fn start(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
+        let s = cmd::start(spec)?;
+        self.run_with(&s.script, Some(&s.stdin), SHORT)
+            .await
+            .map(drop)
+    }
+
+    async fn health(&self, container: &str, target: &HealthTarget) -> Result<Health, RuntimeError> {
+        let out = self
+            .run_code(&cmd::health(container, target)?, SHORT)
+            .await?;
+        Ok(match out.code {
+            Some(0) => Health::Healthy,
+            Some(cmd::EXIT_GONE) => Health::Gone,
+            Some(c) => Health::NotReady(format!("exit {c}: {}", tail(&out.stderr, 200))),
+            None => Health::NotReady("no exit status".into()),
+        })
+    }
+
+    async fn logs(&self, container: &str, tail_lines: u32) -> Result<String, RuntimeError> {
+        // docker logs replays the container's stderr on stderr, so keep both.
+        let out = self
+            .run_code(&cmd::logs(container, tail_lines)?, SHORT)
+            .await?;
+        match out.code {
+            Some(0) => Ok(format!("{}{}", out.stdout, out.stderr)),
+            c => Err(RuntimeError::Command(format!(
+                "exit status {c:?}: {}",
+                tail(&out.stderr, 300)
+            ))),
+        }
+    }
+
+    async fn stop(&self, container: &str) -> Result<(), RuntimeError> {
+        self.run_with(&cmd::stop(container)?, None, SHORT)
+            .await
+            .map(drop)
+    }
+
+    async fn remove(&self, container: &str) -> Result<(), RuntimeError> {
+        self.run_with(&cmd::remove(container)?, None, SHORT)
+            .await
+            .map(drop)
     }
 }
 

@@ -7,6 +7,9 @@ pub enum Action {
     ViewServers,
     ManageServers,
     ManageUsers,
+    ViewApps,
+    /// Create apps and deploy them.
+    ManageApps,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -19,6 +22,8 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewServers => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageServers => matches!(role, Role::Owner | Role::Admin),
         Action::ManageUsers => matches!(role, Role::Owner),
+        Action::ViewApps => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
+        Action::ManageApps => matches!(role, Role::Owner | Role::Admin),
     }
 }
 
@@ -39,6 +44,14 @@ mod tests {
         assert!(require(Role::Viewer, Action::ViewServers).is_ok());
         assert_eq!(require(Role::Viewer, Action::ManageServers), Err(Forbidden));
         assert_eq!(require(Role::Viewer, Action::ManageUsers), Err(Forbidden));
+        assert!(require(Role::Viewer, Action::ViewApps).is_ok());
+        assert_eq!(require(Role::Viewer, Action::ManageApps), Err(Forbidden));
+    }
+
+    #[test]
+    fn admin_deploys_but_a_viewer_never_does() {
+        assert!(require(Role::Admin, Action::ManageApps).is_ok());
+        assert!(require(Role::Owner, Action::ManageApps).is_ok());
     }
 
     #[test]

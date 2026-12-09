@@ -3,6 +3,8 @@
 
 use std::future::Future;
 
+use crate::deploy::{ContainerSpec, HealthTarget};
+
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     #[error("runtime connection failed: {0}")]
@@ -13,7 +15,42 @@ pub enum RuntimeError {
     Command(String),
 }
 
+/// One health probe result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    Healthy,
+    /// Running but not answering yet. The reason is for the log only.
+    NotReady(String),
+    /// The container is not running any more.
+    Gone,
+}
+
 pub trait Runtime: Send + Sync {
     /// Server version reported by the container engine.
     fn engine_version(&self) -> impl Future<Output = Result<String, RuntimeError>> + Send;
+
+    /// Pulls `image`, which is always `repo@sha256:...`.
+    fn pull(&self, image: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Starts a detached container. Secrets in `spec.env` must not reach argv.
+    fn start(&self, spec: &ContainerSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// One probe. A failed probe is `NotReady`, not an error.
+    fn health(
+        &self,
+        container: &str,
+        target: &HealthTarget,
+    ) -> impl Future<Output = Result<Health, RuntimeError>> + Send;
+
+    /// The last `tail` lines of the container output.
+    fn logs(
+        &self,
+        container: &str,
+        tail: u32,
+    ) -> impl Future<Output = Result<String, RuntimeError>> + Send;
+
+    fn stop(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Removes a container, running or not. Volumes are never touched.
+    fn remove(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 }

@@ -189,10 +189,11 @@ pub fn nav(cx: &Ctx) -> String {
         String::new()
     };
     format!(
-        "<nav><a href=\"/\">{servers}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
+        "<nav><a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
          <form method=\"post\" action=\"/logout\" style=\"display:inline\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button type=\"submit\">{out}</button></form></nav>",
         servers = esc(&t(l, "nav.servers")),
+        apps = esc(&t(l, "nav.apps")),
         other = l.other().code(),
         lang = esc(&t(l, "nav.language")),
         csrf = esc(&cx.csrf),
