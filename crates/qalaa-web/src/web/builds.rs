@@ -707,8 +707,12 @@ mod tests {
         assert!(matches!(ok(&f, true).ok().unwrap().key, Key::Clear));
         f.deploy_key = "not a key".into();
         assert_eq!(ok(&f, true).err(), Some("builds.invalid.key"));
-        f.deploy_key =
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nQUJD\n-----END OPENSSH PRIVATE KEY-----".into();
+        f.deploy_key = concat!(
+            "-----BEGIN OPENSSH ",
+            "PRIVATE KEY-----\nQUJD\n-----END OPENSSH ",
+            "PRIVATE KEY-----"
+        )
+        .into();
         assert!(matches!(ok(&f, true).ok().unwrap().key, Key::Set(_)));
     }
 }

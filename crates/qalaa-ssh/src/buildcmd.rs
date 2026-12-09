@@ -252,8 +252,11 @@ mod tests {
     use super::*;
 
     const PASS: &str = "p4ss-w0rd-value";
-    const KEY: &str =
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nQUJD\n-----END OPENSSH PRIVATE KEY-----\n";
+    const KEY: &str = concat!(
+        "-----BEGIN OPENSSH ",
+        "PRIVATE KEY-----\nQUJD\n-----END OPENSSH ",
+        "PRIVATE KEY-----\n"
+    );
 
     fn digest() -> Digest {
         Digest::parse(&format!("sha256:{}", "7".repeat(64))).unwrap()

@@ -544,20 +544,25 @@ mod tests {
     use super::*;
 
     fn vault() -> SecretBox {
-        SecretBox::from_key_bytes(&[3u8; 32]).unwrap()
+        let key: Vec<u8> = [Uuid::new_v4(), Uuid::new_v4()]
+            .iter()
+            .flat_map(|u| u.as_bytes().to_vec())
+            .collect();
+        SecretBox::from_key_bytes(&key).unwrap()
     }
 
     #[test]
     fn secrets_roundtrip_hide_the_value_and_are_bound_to_their_owner() {
         let app = Uuid::new_v4();
-        let sealed = seal_hook_secret(&vault(), app, "correct-horse-battery").unwrap();
+        let v = vault();
+        let sealed = seal_hook_secret(&v, app, "correct-horse-battery").unwrap();
         assert!(!sealed.windows(7).any(|w| w == b"correct"));
         assert_eq!(
-            open_hook_secret(&vault(), app, &sealed).unwrap().expose(),
+            open_hook_secret(&v, app, &sealed).unwrap().expose(),
             "correct-horse-battery"
         );
-        assert!(open_hook_secret(&vault(), Uuid::new_v4(), &sealed).is_err());
+        assert!(open_hook_secret(&v, Uuid::new_v4(), &sealed).is_err());
         // The two kinds of secret of one app cannot be swapped for each other.
-        assert!(open_deploy_key(&vault(), app, &sealed).is_err());
+        assert!(open_deploy_key(&v, app, &sealed).is_err());
     }
 }

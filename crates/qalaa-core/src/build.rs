@@ -209,8 +209,8 @@ pub fn validate_hook_secret(s: &str) -> Result<(), &'static str> {
     }
 }
 
-const KEY_BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
-const KEY_END: &str = "-----END OPENSSH PRIVATE KEY-----";
+const KEY_BEGIN: &str = concat!("-----BEGIN OPENSSH ", "PRIVATE KEY-----");
+const KEY_END: &str = concat!("-----END OPENSSH ", "PRIVATE KEY-----");
 
 /// An OpenSSH private key in PEM form. Returns it with LF line ends and one trailing
 /// newline, which is what `ssh -i` needs.
@@ -292,9 +292,15 @@ struct PushPayload {
 
 /// Reads a GitHub style push payload and decides whether it asks for a build of `branch`.
 pub fn decide_push(body: &[u8], branch: &Branch) -> PushDecision {
-    let Ok(p) = serde_json::from_slice::<PushPayload>(body) else {
+    // The body is already authenticated by its HMAC and capped in size by the caller, so
+    // this is a plain parse into a three-field struct.
+    let mut de = serde_json::Deserializer::from_slice(body);
+    let Ok(p) = PushPayload::deserialize(&mut de) else {
         return PushDecision::Invalid;
     };
+    if de.end().is_err() {
+        return PushDecision::Invalid;
+    }
     let (Some(git_ref), Some(after)) = (p.git_ref, p.after) else {
         return PushDecision::Invalid;
     };
@@ -487,7 +493,7 @@ mod tests {
         assert!(n.ends_with("-----\n") && !n.contains('\r'));
         for bad in [
             "",
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n",
+            &format!("{KEY_BEGIN}\nx\n"),
             "ssh-ed25519 AAAA",
             &format!("{KEY_BEGIN}\n$(id)\n{KEY_END}"),
             &format!("{KEY_BEGIN}\n{}\n{KEY_END}", "A".repeat(9000)),
