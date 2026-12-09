@@ -1,0 +1,284 @@
+//! Reads the text the metrics command prints. The command (built in `qalaa-ssh`) prints
+//! sections that start with a line `@@name`. Anything that does not parse is skipped:
+//! a missing tool or a changed format must never fail the whole round.
+
+use uuid::Uuid;
+
+use super::proxy_tls_samples;
+use super::{Entity, Sample};
+
+/// More than this many containers or mounts in one round are ignored.
+const MAX_ITEMS: usize = 300;
+
+struct Cpu {
+    total: u64,
+    idle: u64,
+}
+
+fn cpu_line(line: &str) -> Option<Cpu> {
+    let mut f = line.split_whitespace();
+    if f.next()? != "cpu" {
+        return None;
+    }
+    let v: Vec<u64> = f.take(8).map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    if v.len() < 5 {
+        return None;
+    }
+    Some(Cpu {
+        total: v.iter().sum(),
+        idle: v[3] + v[4],
+    })
+}
+
+fn cpu_pct(a: &str, b: &str) -> Option<f64> {
+    let (a, b) = (cpu_line(a)?, cpu_line(b)?);
+    let total = b.total.checked_sub(a.total).filter(|t| *t > 0)?;
+    let idle = b.idle.saturating_sub(a.idle).min(total);
+    Some(100.0 * (1.0 - idle as f64 / total as f64))
+}
+
+fn meminfo_kb(text: &str, key: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
+        .and_then(|r| r.split_whitespace().next()?.parse().ok())
+}
+
+fn percent(s: &str) -> Option<f64> {
+    s.trim()
+        .strip_suffix('%')?
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+/// A mount point that is safe to keep: printable, short.
+fn mount_ok(m: &str) -> bool {
+    (1..=100).contains(&m.len()) && m.starts_with('/') && !m.chars().any(char::is_control)
+}
+
+fn disk(line: &str) -> Option<(String, f64)> {
+    // POSIX `df -P -k`: filesystem, blocks, used, available, capacity, mount (may hold spaces).
+    let f: Vec<&str> = line.split_whitespace().collect();
+    if f.len() < 6 {
+        return None;
+    }
+    let used: f64 = f[2].parse().ok()?;
+    let avail: f64 = f[3].parse().ok()?;
+    let total = used + avail;
+    if total <= 0.0 {
+        return None;
+    }
+    let mount = f[5..].join(" ");
+    mount_ok(&mount).then(|| (mount, 100.0 * used / total))
+}
+
+fn container_name_ok(n: &str) -> bool {
+    (1..=128).contains(&n.len())
+        && n.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
+/// Reads one round. `now` (unix seconds) turns a certificate's issue time into days left.
+pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
+    let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in out.lines() {
+        if let Some(name) = line.strip_prefix("@@") {
+            sections.push((name.trim(), Vec::new()));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        }
+    }
+    let get = |n: &str| -> &[&str] {
+        sections
+            .iter()
+            .find(|(s, _)| *s == n)
+            .map_or(&[][..], |(_, l)| l.as_slice())
+    };
+
+    let mut v = Vec::new();
+    let mut push = |entity: Entity, metric: &'static str, value: f64| {
+        if value.is_finite() {
+            v.push(Sample {
+                entity,
+                metric,
+                value,
+            });
+        }
+    };
+
+    if let (Some(a), Some(b)) = (get("stat1").first(), get("stat2").first())
+        && let Some(p) = cpu_pct(a, b)
+    {
+        push(Entity::Server, "cpu_pct", p);
+    }
+    if let Some(l1) = get("load")
+        .first()
+        .and_then(|l| l.split_whitespace().next()?.parse::<f64>().ok())
+    {
+        push(Entity::Server, "load1", l1);
+    }
+    let mem = get("mem").join("\n");
+    if let (Some(total), Some(avail)) = (
+        meminfo_kb(&mem, "MemTotal"),
+        meminfo_kb(&mem, "MemAvailable"),
+    ) && total > 0.0
+    {
+        push(
+            Entity::Server,
+            "mem_pct",
+            (100.0 * (1.0 - avail / total)).clamp(0.0, 100.0),
+        );
+    }
+    for l in get("disk").iter().take(MAX_ITEMS) {
+        if let Some((mount, pct)) = disk(l) {
+            push(Entity::Disk(mount), "disk_pct", pct);
+        }
+    }
+    for l in get("stats").iter().take(MAX_ITEMS) {
+        let f: Vec<&str> = l.split('|').collect();
+        if let [name, cpu, mem] = f[..]
+            && container_name_ok(name)
+        {
+            if let Some(c) = percent(cpu) {
+                push(Entity::Container(name.into()), "container_cpu_pct", c);
+            }
+            if let Some(m) = percent(mem) {
+                push(Entity::Container(name.into()), "container_mem_pct", m);
+            }
+        }
+    }
+    for l in get("ctr").iter().take(MAX_ITEMS) {
+        let f: Vec<&str> = l.split('|').collect();
+        if let [name, state, restarts] = f[..] {
+            let name = name.trim_start_matches('/');
+            if container_name_ok(name)
+                && let Ok(r) = restarts.trim().parse::<u32>()
+            {
+                let running = if state.trim() == "running" { 1.0 } else { 0.0 };
+                push(Entity::Container(name.into()), "container_running", running);
+                push(
+                    Entity::Container(name.into()),
+                    "container_restart_count",
+                    f64::from(r),
+                );
+            }
+        }
+    }
+    for l in get("health").iter().take(MAX_ITEMS) {
+        if let Some((app, rc)) = l.split_once('|')
+            && let Ok(app) = Uuid::parse_str(app.trim())
+            && let Ok(rc) = rc.trim().parse::<i32>()
+        {
+            push(
+                Entity::App(app),
+                "app_health_ok",
+                f64::from(u8::from(rc == 0)),
+            );
+        }
+    }
+    let proxy = get("proxy").join("\n");
+    for (host, days) in proxy_tls_samples(&proxy, now) {
+        push(Entity::Tls(host), "tls_days_left", days);
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = "0b0a0a0a-0000-4000-8000-00000000000a";
+
+    fn sample_output() -> String {
+        format!(
+            "@@stat1\ncpu  100 0 100 700 100 0 0 0 0 0\n\
+             @@stat2\ncpu  200 0 200 750 150 0 0 0 0 0\n\
+             @@load\n0.52 0.58 0.59 1/345 12345\n4\n\
+             @@mem\nMemTotal:        8000000 kB\nMemAvailable:    2000000 kB\n\
+             @@disk\n/dev/sda1 100000 90000 10000 90% /\n/dev/sdb1 500000 100000 400000 20% /mnt/data disk\ntmpfs 0 0 0 0% /zero\n\
+             @@stats\nweb-1|12.50%|3.25%\nbad name|1%|1%\ndb|--|--\n\
+             @@ctr\n/web-1|running|2\n/db|exited|7\n/weird|running|x\n\
+             @@health\n{APP}|0\n{APP}x|0\nnot-a-uuid|1\n\
+             @@proxy\nnot json\n\
+             @@end\n"
+        )
+    }
+
+    fn find(v: &[Sample], e: &Entity, m: &str) -> Option<f64> {
+        v.iter()
+            .find(|s| &s.entity == e && s.metric == m)
+            .map(|s| s.value)
+    }
+
+    #[test]
+    fn reads_every_section() {
+        let v = parse_snapshot(&sample_output(), 0);
+        // delta total 300, delta idle 100 => 66.7% busy
+        let cpu = find(&v, &Entity::Server, "cpu_pct").unwrap();
+        assert!((cpu - 100.0 * 200.0 / 300.0).abs() < 1e-9, "{cpu}");
+        assert!((find(&v, &Entity::Server, "load1").unwrap() - 0.52).abs() < 1e-9);
+        assert!((find(&v, &Entity::Server, "mem_pct").unwrap() - 75.0).abs() < 1e-9);
+        assert!((find(&v, &Entity::Disk("/".into()), "disk_pct").unwrap() - 90.0).abs() < 1e-9);
+        assert!(
+            (find(&v, &Entity::Disk("/mnt/data disk".into()), "disk_pct").unwrap() - 20.0).abs()
+                < 1e-9
+        );
+        assert!(find(&v, &Entity::Disk("/zero".into()), "disk_pct").is_none());
+        let web = Entity::Container("web-1".into());
+        assert!((find(&v, &web, "container_cpu_pct").unwrap() - 12.5).abs() < 1e-9);
+        assert!((find(&v, &web, "container_mem_pct").unwrap() - 3.25).abs() < 1e-9);
+        assert_eq!(find(&v, &web, "container_running"), Some(1.0));
+        assert_eq!(find(&v, &web, "container_restart_count"), Some(2.0));
+        let db = Entity::Container("db".into());
+        assert_eq!(find(&v, &db, "container_running"), Some(0.0));
+        assert_eq!(find(&v, &db, "container_restart_count"), Some(7.0));
+        assert!(
+            find(&v, &db, "container_cpu_pct").is_none(),
+            "-- is skipped"
+        );
+        assert!(
+            v.iter()
+                .all(|s| s.entity != Entity::Container("bad name".into())),
+            "unsafe names are dropped"
+        );
+        let app = Entity::App(Uuid::parse_str(APP).unwrap());
+        assert_eq!(find(&v, &app, "app_health_ok"), Some(1.0));
+    }
+
+    #[test]
+    fn a_failing_health_probe_is_zero() {
+        let out = format!("@@health\n{APP}|22\n");
+        let v = parse_snapshot(&out, 0);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].value.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn garbage_and_empty_output_give_nothing() {
+        assert!(parse_snapshot("", 0).is_empty());
+        assert!(parse_snapshot("hello\nworld\n@@disk\nnot a df line\n", 0).is_empty());
+        assert!(parse_snapshot("@@stat1\ncpu 1 2\n@@stat2\ncpu 1 2\n", 0).is_empty());
+    }
+
+    #[test]
+    fn identical_cpu_counters_give_no_cpu_sample() {
+        let out = "@@stat1\ncpu 1 1 1 1 1 0 0 0\n@@stat2\ncpu 1 1 1 1 1 0 0 0\n";
+        assert!(parse_snapshot(out, 0).is_empty());
+    }
+
+    #[test]
+    fn certificate_days_come_from_the_proxy_status_file() {
+        let issued = 1_700_000_000u64;
+        let out = format!(
+            "@@proxy\n{{\"config_version\":3,\"certs\":[\
+             {{\"host\":\"a.example.com\",\"state\":\"valid\",\"issued_at\":{issued},\"error\":null}},\
+             {{\"host\":\"b.example.com\",\"state\":\"pending\",\"issued_at\":null,\"error\":null}}]}}\n"
+        );
+        let now = i64::try_from(issued).unwrap() + 80 * 86_400;
+        let v = parse_snapshot(&out, now);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].entity, Entity::Tls("a.example.com".into()));
+        assert!((v[0].value - 10.0).abs() < 1e-9, "{}", v[0].value);
+    }
+}

@@ -18,6 +18,13 @@ pub enum Action {
     ManageBackups,
     /// Download a decrypted backup. Owner only.
     DownloadBackups,
+    /// Monitoring overview, alert rules and alert history.
+    ViewMonitoring,
+    /// Add, remove, enable and disable alert rules.
+    ManageMonitoring,
+    /// The container terminal and its recordings. Owner only. Recent re-authentication is
+    /// checked on top of this (`terminal::guard`).
+    OpenTerminal,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -36,6 +43,9 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewBackups => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageBackups => matches!(role, Role::Owner | Role::Admin),
         Action::DownloadBackups => matches!(role, Role::Owner),
+        Action::ViewMonitoring => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
+        Action::ManageMonitoring => matches!(role, Role::Owner | Role::Admin),
+        Action::OpenTerminal => role.may_open_container_terminal(),
     }
 }
 
@@ -87,6 +97,20 @@ mod tests {
             Err(Forbidden)
         );
         assert!(require(Role::Owner, Action::DownloadBackups).is_ok());
+    }
+
+    #[test]
+    fn monitoring_is_read_only_for_viewers_and_the_terminal_is_owner_only() {
+        assert!(require(Role::Viewer, Action::ViewMonitoring).is_ok());
+        assert_eq!(
+            require(Role::Viewer, Action::ManageMonitoring),
+            Err(Forbidden)
+        );
+        assert!(require(Role::Admin, Action::ManageMonitoring).is_ok());
+        assert!(require(Role::Owner, Action::ManageMonitoring).is_ok());
+        assert!(require(Role::Owner, Action::OpenTerminal).is_ok());
+        assert_eq!(require(Role::Admin, Action::OpenTerminal), Err(Forbidden));
+        assert_eq!(require(Role::Viewer, Action::OpenTerminal), Err(Forbidden));
     }
 
     #[test]

@@ -146,12 +146,16 @@ fn harden(resp: &mut Response) {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        ),
-    );
+    // A page may bring a policy of its own (the terminal needs one script). Otherwise
+    // no script and no connection is allowed at all.
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            ),
+        );
+    }
 }
 
 pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
@@ -238,6 +242,28 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_keeps_its_own_policy_and_every_other_gets_the_strict_default() {
+        let mut plain = "x".into_response();
+        harden(&mut plain);
+        let csp = plain.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.starts_with("default-src 'none'") && !csp.contains("script-src"));
+
+        let mut own = "x".into_response();
+        own.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; script-src 'self'"),
+        );
+        harden(&mut own);
+        assert_eq!(
+            own.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; script-src 'self'"
+        );
+        assert_eq!(own.headers()[header::X_FRAME_OPTIONS], "DENY");
+    }
 
     #[test]
     fn cookie_has_httponly_samesite_strict_and_secure() {

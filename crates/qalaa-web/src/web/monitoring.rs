@@ -1,0 +1,773 @@
+//! The monitoring pages: the overview with live values and sparklines, the rules editor
+//! and the alert history. Everyone signed in reads; the Owner and Admin change rules.
+
+use std::collections::HashMap;
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::monitor::RULE_METRICS;
+use qalaa_core::monitor::rules::{Rule, RuleForm, validate_rule};
+use qalaa_core::monitor::store::{self as mstore, Latest};
+use qalaa_core::store::{self, ServerRecord};
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::ctx::Ctx;
+use super::deploy::refused;
+use super::html::{alert, esc, form, hidden, page, redirect, submit};
+use super::sparkline::sparkline;
+use super::state::AppState;
+
+/// Samples older than this are not shown as current.
+const FRESH_SECS: f64 = 180.0;
+const SPARK_SECS: i64 = 3 * 3600;
+
+type LatestMap = HashMap<(String, String), Latest>;
+
+fn pct(l: Option<&Latest>) -> String {
+    match l.filter(|l| l.age_secs <= FRESH_SECS) {
+        Some(l) => format!("{:.0}%", l.value),
+        None => "-".to_owned(),
+    }
+}
+
+fn num(l: Option<&Latest>, digits: usize) -> String {
+    match l.filter(|l| l.age_secs <= FRESH_SECS) {
+        Some(l) => format!("{:.digits$}", l.value),
+        None => "-".to_owned(),
+    }
+}
+
+fn at<'a>(m: &'a LatestMap, target: &str, metric: &str) -> Option<&'a Latest> {
+    m.get(&(target.to_owned(), metric.to_owned()))
+}
+
+fn links(l: Locale) -> String {
+    format!(
+        "<p><a href=\"/monitoring\">{}</a> <a href=\"/monitoring/rules\">{}</a> <a href=\"/monitoring/history\">{}</a></p>",
+        esc(&t(l, "monitoring.title")),
+        esc(&t(l, "monitoring.rules")),
+        esc(&t(l, "monitoring.history")),
+    )
+}
+
+fn row(cells: &[String]) -> String {
+    let inner: String = cells.iter().map(|c| format!("<td>{c}</td>")).collect();
+    format!("<tr>{inner}</tr>")
+}
+
+fn head(l: Locale, keys: &[&str]) -> String {
+    let inner: String = keys
+        .iter()
+        .map(|k| format!("<th>{}</th>", esc(&t(l, k))))
+        .collect();
+    format!("<tr>{inner}</tr>")
+}
+
+// ---- overview --------------------------------------------------------------
+
+fn server_status(l: Locale, m: &LatestMap, target: &str) -> String {
+    let key = match at(m, target, "server_up").filter(|u| u.age_secs <= FRESH_SECS) {
+        Some(u) if u.value >= 1.0 => "monitoring.status.up",
+        Some(_) => "monitoring.status.down",
+        None => "monitoring.status.nodata",
+    };
+    esc(&t(l, key))
+}
+
+/// The names that follow `prefix` in the targets of `m`, in order.
+fn names_after(m: &LatestMap, prefix: &str) -> Vec<String> {
+    let set: std::collections::BTreeSet<String> = m
+        .keys()
+        .filter_map(|(target, _)| target.strip_prefix(prefix).map(str::to_owned))
+        .collect();
+    set.into_iter().collect()
+}
+
+fn server_section(
+    l: Locale,
+    s: &ServerRecord,
+    apps: &[AppRecord],
+    m: &LatestMap,
+    series: &HashMap<(String, String), Vec<f64>>,
+) -> String {
+    let target = format!("server:{}", s.id);
+    let spark = |metric: &str| {
+        let v = series
+            .get(&(target.clone(), metric.to_owned()))
+            .map_or(&[][..], Vec::as_slice);
+        sparkline(v, 100.0, &t(l, &format!("metric.{metric}")))
+    };
+    let mut out = format!(
+        "<section><h3>{} <small>({})</small></h3><table>{}",
+        esc(&s.name),
+        server_status(l, m, &target),
+        head(
+            l,
+            &[
+                "monitoring.col.metric",
+                "monitoring.col.now",
+                "monitoring.col.trend"
+            ]
+        ),
+    );
+    out.push_str(&row(&[
+        esc(&t(l, "metric.cpu_pct")),
+        pct(at(m, &target, "cpu_pct")),
+        spark("cpu_pct"),
+    ]));
+    out.push_str(&row(&[
+        esc(&t(l, "metric.mem_pct")),
+        pct(at(m, &target, "mem_pct")),
+        spark("mem_pct"),
+    ]));
+    out.push_str(&row(&[
+        esc(&t(l, "metric.load1")),
+        num(at(m, &target, "load1"), 2),
+        String::new(),
+    ]));
+    for mount in names_after(m, &format!("{target}/disk:")) {
+        let tg = format!("{target}/disk:{mount}");
+        out.push_str(&row(&[
+            format!(
+                "{} <code>{}</code>",
+                esc(&t(l, "metric.disk_pct")),
+                esc(&mount)
+            ),
+            pct(at(m, &tg, "disk_pct")),
+            String::new(),
+        ]));
+    }
+    for host in names_after(m, &format!("{target}/tls:")) {
+        let tg = format!("{target}/tls:{host}");
+        out.push_str(&row(&[
+            format!(
+                "{} <code>{}</code>",
+                esc(&t(l, "metric.tls_days_left")),
+                esc(&host)
+            ),
+            num(at(m, &tg, "tls_days_left"), 0),
+            String::new(),
+        ]));
+    }
+    out.push_str("</table>");
+
+    let prefix = format!("container:{}/", s.id);
+    let containers = names_after(m, &prefix);
+    if !containers.is_empty() {
+        out.push_str(&format!(
+            "<h4>{}</h4><table>{}",
+            esc(&t(l, "monitoring.containers")),
+            head(
+                l,
+                &[
+                    "monitoring.col.name",
+                    "monitoring.col.state",
+                    "metric.container_cpu_pct",
+                    "metric.container_mem_pct",
+                    "monitoring.col.restarts",
+                ]
+            )
+        ));
+        for name in containers {
+            let tg = format!("{prefix}{name}");
+            let state = match at(m, &tg, "container_running").filter(|r| r.age_secs <= FRESH_SECS) {
+                Some(r) if r.value >= 1.0 => t(l, "monitoring.state.running"),
+                Some(_) => t(l, "monitoring.state.stopped"),
+                None => "-".to_owned(),
+            };
+            out.push_str(&row(&[
+                format!("<code>{}</code>", esc(&name)),
+                esc(&state),
+                pct(at(m, &tg, "container_cpu_pct")),
+                pct(at(m, &tg, "container_mem_pct")),
+                num(at(m, &tg, "container_restart_count"), 0),
+            ]));
+        }
+        out.push_str("</table>");
+    }
+
+    let mine: Vec<&AppRecord> = apps.iter().filter(|a| a.server_id == s.id).collect();
+    if !mine.is_empty() {
+        out.push_str(&format!(
+            "<h4>{}</h4><table>{}",
+            esc(&t(l, "monitoring.apps")),
+            head(l, &["monitoring.col.name", "monitoring.col.health"])
+        ));
+        for a in mine {
+            let health = match at(m, &format!("app:{}", a.id), "app_health_ok")
+                .filter(|h| h.age_secs <= FRESH_SECS)
+            {
+                Some(h) if h.value >= 1.0 => t(l, "monitoring.health.ok"),
+                Some(_) => t(l, "monitoring.health.failing"),
+                None => "-".to_owned(),
+            };
+            out.push_str(&row(&[
+                format!("<a href=\"/apps/{}\">{}</a>", a.id, esc(&a.name)),
+                esc(&health),
+            ]));
+        }
+        out.push_str("</table>");
+    }
+    out.push_str("</section>");
+    out
+}
+
+pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    if let Err(r) = authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
+        return r;
+    }
+    let l = cx.locale;
+    let loaded = tokio::try_join!(
+        async { store::list_server_records(&st.pool).await },
+        async { apps::list_apps(&st.pool).await },
+        async { mstore::latest(&st.pool).await },
+        async { mstore::firing_targets(&st.pool).await },
+    );
+    let (servers, apps, latest, firing) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("monitoring overview failed: {e}");
+            return internal(l);
+        }
+    };
+    let targets: Vec<String> = servers.iter().map(|s| format!("server:{}", s.id)).collect();
+    let series = mstore::series(&st.pool, &targets, &["cpu_pct", "mem_pct"], SPARK_SECS)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("monitoring series failed: {e}");
+            HashMap::new()
+        });
+    let m: LatestMap = latest
+        .into_iter()
+        .map(|x| ((x.target.clone(), x.metric.clone()), x))
+        .collect();
+
+    let mut body = links(l);
+    if firing.is_empty() {
+        body.push_str(&format!("<p>{}</p>", esc(&t(l, "monitoring.firing.none"))));
+    } else {
+        body.push_str(&format!(
+            "<p role=\"alert\" class=\"err\"><a href=\"/monitoring/history\">{}: {}</a></p>",
+            esc(&t(l, "monitoring.firing.some")),
+            firing.len()
+        ));
+    }
+    if servers.is_empty() {
+        body.push_str(&format!("<p>{}</p>", esc(&t(l, "monitoring.no_servers"))));
+    }
+    for s in &servers {
+        body.push_str(&server_section(l, s, &apps, &m, &series));
+    }
+    page(l, StatusCode::OK, "monitoring.title", &nav(&cx), &body)
+}
+
+// ---- rules -----------------------------------------------------------------
+
+fn select(name: &str, options: &[(String, String)], chosen: &str) -> String {
+    let opts: String = options
+        .iter()
+        .map(|(v, label)| {
+            format!(
+                "<option value=\"{}\"{}>{}</option>",
+                esc(v),
+                if v == chosen { " selected" } else { "" },
+                esc(label)
+            )
+        })
+        .collect();
+    format!("<select name=\"{}\">{opts}</select>", esc(name))
+}
+
+fn labelled(l: Locale, key: &str, control: &str) -> String {
+    format!("<p><label>{}<br>{control}</label></p>", esc(&t(l, key)))
+}
+
+fn number_input(name: &str, value: &str, step: &str) -> String {
+    format!(
+        "<input type=\"number\" name=\"{}\" value=\"{}\" step=\"{step}\" required>",
+        esc(name),
+        esc(value)
+    )
+}
+
+fn scope_label(l: Locale, r: &Rule, servers: &[ServerRecord], apps: &[AppRecord]) -> String {
+    if let Some(id) = r.server_id {
+        let name = servers
+            .iter()
+            .find(|s| s.id == id)
+            .map_or_else(|| id.to_string(), |s| s.name.clone());
+        return format!("{}: {name}", t(l, "monitoring.scope.server"));
+    }
+    if let Some(id) = r.app_id {
+        let name = apps
+            .iter()
+            .find(|a| a.id == id)
+            .map_or_else(|| id.to_string(), |a| a.name.clone());
+        return format!("{}: {name}", t(l, "monitoring.scope.app"));
+    }
+    t(l, "monitoring.scope.all")
+}
+
+fn minutes_text(secs: i64) -> String {
+    format!("{}", secs / 60)
+}
+
+fn rule_form_html(
+    cx: &Ctx,
+    servers: &[ServerRecord],
+    apps: &[AppRecord],
+    error: Option<&str>,
+) -> String {
+    let l = cx.locale;
+    let metrics: Vec<(String, String)> = RULE_METRICS
+        .iter()
+        .map(|m| ((*m).to_owned(), t(l, &format!("metric.{m}"))))
+        .collect();
+    let ops = vec![
+        ("gt".to_owned(), t(l, "monitoring.op.gt")),
+        ("lt".to_owned(), t(l, "monitoring.op.lt")),
+    ];
+    let sev = vec![
+        ("warning".to_owned(), t(l, "severity.warning")),
+        ("critical".to_owned(), t(l, "severity.critical")),
+    ];
+    let mut scopes = vec![("all".to_owned(), t(l, "monitoring.scope.all"))];
+    scopes.extend(servers.iter().map(|s| {
+        (
+            format!("server:{}", s.id),
+            format!("{}: {}", t(l, "monitoring.scope.server"), s.name),
+        )
+    }));
+    scopes.extend(apps.iter().map(|a| {
+        (
+            format!("app:{}", a.id),
+            format!("{}: {}", t(l, "monitoring.scope.app"), a.name),
+        )
+    }));
+    let inner = format!(
+        "{}{}{}{}{}{}{}{}{}",
+        error.map(|k| alert(l, k)).unwrap_or_default(),
+        labelled(
+            l,
+            "monitoring.form.metric",
+            &select("metric", &metrics, "cpu_pct")
+        ),
+        labelled(l, "monitoring.form.op", &select("op", &ops, "gt")),
+        labelled(
+            l,
+            "monitoring.form.threshold",
+            &number_input("threshold", "90", "any")
+        ),
+        labelled(
+            l,
+            "monitoring.form.for",
+            &number_input("for_minutes", "5", "1")
+        ),
+        labelled(
+            l,
+            "monitoring.form.severity",
+            &select("severity", &sev, "warning")
+        ),
+        labelled(
+            l,
+            "monitoring.form.cooldown",
+            &number_input("cooldown_minutes", "30", "1")
+        ),
+        labelled(l, "monitoring.form.scope", &select("scope", &scopes, "all")),
+        submit(l, "monitoring.form.add"),
+    );
+    format!(
+        "<h3>{}</h3>{}",
+        esc(&t(l, "monitoring.form.title")),
+        form("/monitoring/rules", &cx.csrf, &inner)
+    )
+}
+
+async fn rules_page(
+    st: &AppState,
+    cx: &Ctx,
+    status: StatusCode,
+    can_manage: bool,
+    error: Option<&str>,
+) -> Response {
+    let l = cx.locale;
+    let loaded = tokio::try_join!(
+        async { mstore::list_rules(&st.pool).await },
+        async { store::list_server_records(&st.pool).await },
+        async { apps::list_apps(&st.pool).await },
+    );
+    let (rules, servers, apps) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("rules page failed: {e}");
+            return internal(l);
+        }
+    };
+    let mut body = format!(
+        "{}<p>{}</p><table>{}",
+        links(l),
+        esc(&t(l, "monitoring.rules.intro")),
+        head(
+            l,
+            &[
+                "monitoring.col.metric",
+                "monitoring.col.condition",
+                "monitoring.col.for",
+                "monitoring.col.severity",
+                "monitoring.col.cooldown",
+                "monitoring.col.scope",
+                "monitoring.col.enabled",
+                "monitoring.col.actions",
+            ]
+        )
+    );
+    for r in &rules {
+        let actions = if can_manage {
+            let toggle = form(
+                &format!("/monitoring/rules/{}/toggle", r.id),
+                &cx.csrf,
+                &format!(
+                    "{}{}",
+                    hidden("on", if r.enabled { "0" } else { "1" }),
+                    submit(
+                        l,
+                        if r.enabled {
+                            "monitoring.rule.disable"
+                        } else {
+                            "monitoring.rule.enable"
+                        }
+                    )
+                ),
+            );
+            let del = form(
+                &format!("/monitoring/rules/{}/delete", r.id),
+                &cx.csrf,
+                &submit(l, "monitoring.rule.delete"),
+            );
+            format!("{toggle}{del}")
+        } else {
+            String::new()
+        };
+        body.push_str(&row(&[
+            esc(&t(l, &format!("metric.{}", r.metric))),
+            format!(
+                "{} {}",
+                esc(&t(l, &format!("monitoring.op.{}", r.op.as_str()))),
+                r.threshold
+            ),
+            esc(&minutes_text(r.for_secs)),
+            esc(&t(l, &format!("severity.{}", r.severity.as_str()))),
+            esc(&minutes_text(r.cooldown_secs)),
+            esc(&scope_label(l, r, &servers, &apps)),
+            esc(&t(
+                l,
+                if r.enabled {
+                    "monitoring.yes"
+                } else {
+                    "monitoring.no"
+                },
+            )),
+            actions,
+        ]));
+    }
+    body.push_str("</table>");
+    if can_manage {
+        body.push_str(&rule_form_html(cx, &servers, &apps, error));
+    }
+    page(l, status, "monitoring.rules", &nav(cx), &body)
+}
+
+pub async fn rules_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    let a = match authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let can = policy::allowed(a.info.role, Action::ManageMonitoring);
+    rules_page(&st, &cx, StatusCode::OK, can, None).await
+}
+
+pub async fn rules_add_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<RuleForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let rule = match validate_rule(&f) {
+        Ok(r) => r,
+        Err(e) => {
+            return rules_page(
+                &st,
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                true,
+                Some(e.key()),
+            )
+            .await;
+        }
+    };
+    match mstore::add_rule(&st.pool, &rule).await {
+        Ok(Some(id)) => {
+            audit(
+                &st,
+                who(a),
+                actions::MONITOR_RULE_ADD,
+                &format!("alert-rule:{id}"),
+                Outcome::Success,
+                serde_json::json!({
+                    "metric": rule.metric,
+                    "op": rule.op.as_str(),
+                    "threshold": rule.threshold,
+                    "for_secs": rule.for_secs,
+                    "severity": rule.severity.as_str(),
+                    "server": rule.server_id,
+                    "app": rule.app_id,
+                }),
+            )
+            .await;
+            redirect("/monitoring/rules")
+        }
+        Ok(None) => {
+            rules_page(
+                &st,
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                true,
+                Some("monitoring.invalid.scope"),
+            )
+            .await
+        }
+        Err(e) => {
+            tracing::error!("rule not added: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct ToggleForm {
+    on: String,
+}
+
+pub async fn rule_toggle_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<ToggleForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let on = f.on == "1";
+    match mstore::set_rule_enabled(&st.pool, id, on).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::MONITOR_RULE_TOGGLE,
+                &format!("alert-rule:{id}"),
+                Outcome::Success,
+                serde_json::json!({ "enabled": on }),
+            )
+            .await;
+            redirect("/monitoring/rules")
+        }
+        Ok(false) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("rule not toggled: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+pub async fn rule_delete_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match mstore::delete_rule(&st.pool, id).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::MONITOR_RULE_DELETE,
+                &format!("alert-rule:{id}"),
+                Outcome::Success,
+                serde_json::json!({}),
+            )
+            .await;
+            redirect("/monitoring/rules")
+        }
+        Ok(false) => refused(&cx, StatusCode::NOT_FOUND, "error.not_found"),
+        Err(e) => {
+            tracing::error!("rule not deleted: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+// ---- history ---------------------------------------------------------------
+
+/// `2026-12-09 14:03 UTC` from unix seconds, without a date library.
+pub fn utc_text(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60
+    )
+}
+
+pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    if let Err(r) = authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
+        return r;
+    }
+    let l = cx.locale;
+    let rows = match mstore::list_history(&st.pool, 200).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!("history failed: {e}");
+            return internal(l);
+        }
+    };
+    let mut body = format!(
+        "{}<table>{}",
+        links(l),
+        head(
+            l,
+            &[
+                "monitoring.col.time",
+                "monitoring.col.event",
+                "monitoring.col.metric",
+                "monitoring.col.target",
+                "monitoring.col.value",
+                "monitoring.col.severity",
+                "monitoring.col.delivery",
+            ]
+        )
+    );
+    if rows.is_empty() {
+        body = format!(
+            "{}<p>{}</p>",
+            links(l),
+            esc(&t(l, "monitoring.history.empty"))
+        );
+    } else {
+        for r in &rows {
+            let event = if r.event == "firing" {
+                "monitoring.event.firing"
+            } else {
+                "monitoring.event.resolved"
+            };
+            body.push_str(&row(&[
+                format!("<span dir=\"ltr\">{}</span>", esc(&utc_text(r.at))),
+                esc(&t(l, event)),
+                esc(&t(l, &format!("metric.{}", r.metric))),
+                format!("<code>{}</code>", esc(&r.label)),
+                r.value.map_or_else(
+                    || "-".to_owned(),
+                    |v| format!("{v:.1} / {:.1}", r.threshold),
+                ),
+                esc(&t(l, &format!("severity.{}", r.severity))),
+                if r.delivery.is_empty() {
+                    "-".to_owned()
+                } else {
+                    esc(&r.delivery)
+                },
+            ]));
+        }
+        body.push_str("</table>");
+    }
+    page(l, StatusCode::OK, "monitoring.history", &nav(&cx), &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_formatted_from_unix_seconds() {
+        assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_text(951_782_400), "2000-02-29 00:00 UTC");
+        assert_eq!(utc_text(1_796_825_040), "2026-12-09 14:04 UTC");
+        assert_eq!(utc_text(-1), "1969-12-31 23:59 UTC");
+    }
+
+    #[test]
+    fn a_stale_sample_is_not_shown_as_current() {
+        let fresh = Latest {
+            target: "t".into(),
+            metric: "m".into(),
+            value: 41.6,
+            age_secs: 30.0,
+        };
+        let stale = Latest {
+            age_secs: 900.0,
+            ..fresh.clone()
+        };
+        assert_eq!(pct(Some(&fresh)), "42%");
+        assert_eq!(pct(Some(&stale)), "-");
+        assert_eq!(pct(None), "-");
+        assert_eq!(num(Some(&fresh), 1), "41.6");
+    }
+
+    #[test]
+    fn select_marks_the_choice_and_escapes_everything() {
+        let s = select(
+            "a\"b",
+            &[("x".into(), "<X>".into()), ("y".into(), "Y".into())],
+            "y",
+        );
+        assert!(s.contains("name=\"a&quot;b\""));
+        assert!(s.contains("&lt;X&gt;") && s.contains("value=\"y\" selected"));
+    }
+
+    #[test]
+    fn names_are_listed_once_in_order() {
+        let mk = |tg: &str, m: &str| {
+            (
+                (tg.to_owned(), m.to_owned()),
+                Latest {
+                    target: tg.into(),
+                    metric: m.into(),
+                    value: 1.0,
+                    age_secs: 1.0,
+                },
+            )
+        };
+        let m: LatestMap = [
+            mk("c:1/b", "x"),
+            mk("c:1/b", "y"),
+            mk("c:1/a", "x"),
+            mk("other", "x"),
+        ]
+        .into();
+        assert_eq!(names_after(&m, "c:1/"), ["a", "b"]);
+    }
+}

@@ -6,8 +6,10 @@ mod backupcmd;
 mod build;
 mod buildcmd;
 mod cmd;
+mod monitor;
 mod pin;
 mod target;
+mod tty;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,8 +21,10 @@ use russh::ChannelMsg;
 use russh::client::{self, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 
+pub use cmd::valid_container;
 pub use pin::{HostKeyError, verify_pin};
 pub use target::is_forbidden_target;
+pub use tty::TtyIn;
 
 /// Where to connect and which host key to expect (`SHA256:...`).
 #[derive(Debug, Clone)]
@@ -172,6 +176,16 @@ impl SshDocker {
         command: &str,
         limit: Duration,
     ) -> Result<(client::Handle<PinnedHandler>, russh::Channel<client::Msg>), RuntimeError> {
+        self.open_with(command, limit, None).await
+    }
+
+    /// Like `open`, and with a PTY of `(columns, rows)` when one is given.
+    async fn open_with(
+        &self,
+        command: &str,
+        limit: Duration,
+        pty: Option<(u32, u32)>,
+    ) -> Result<(client::Handle<PinnedHandler>, russh::Channel<client::Msg>), RuntimeError> {
         let passphrase = match &self.keys.passphrase_file {
             Some(p) => Some(read_trimmed(p)?),
             None => None,
@@ -206,6 +220,12 @@ impl SshDocker {
             .channel_open_session()
             .await
             .map_err(|e| RuntimeError::Connection(e.to_string()))?;
+        if let Some((cols, rows)) = pty {
+            channel
+                .request_pty(false, "xterm-256color", cols, rows, 0, 0, &[])
+                .await
+                .map_err(|e| RuntimeError::Command(e.to_string()))?;
+        }
         channel
             .exec(true, command)
             .await

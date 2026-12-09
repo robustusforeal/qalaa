@@ -1,0 +1,503 @@
+//! The monitor. Once a minute it asks every managed server for its numbers in one SSH
+//! command, stores them, checks the alert rules and tells about every change. Qalaa runs
+//! as one instance, so the loop lives in-process like the backup scheduler. Where a
+//! rule stands is kept in Postgres, so a restart neither repeats an alert nor forgets how
+//! long a breach has lasted.
+
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
+use qalaa_core::monitor::store as mstore;
+use qalaa_core::monitor::{
+    Entity, HealthProbe, Sample, cutoffs, parse::parse_snapshot, restart_delta,
+};
+use qalaa_core::store::{self, ServerRecord};
+use uuid::Uuid;
+
+use super::monitor_notify::{Notice, spawn_notify};
+use super::servers::docker_of;
+use super::state::AppState;
+
+const TICK: Duration = Duration::from_secs(60);
+/// One server may take this long (connect, one second of CPU sampling, the probes).
+const SERVER_LIMIT: Duration = Duration::from_secs(150);
+const PRUNE_EVERY_SECS: i64 = 3600;
+const RESTART_WINDOW_SECS: i64 = 600;
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// Starts the loop. Call once, after migrations.
+pub fn start(st: AppState) {
+    tokio::spawn(worker(st));
+}
+
+async fn worker(st: AppState) {
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_prune = 0;
+    loop {
+        tick.tick().await;
+        round(&st).await;
+        let now = now_secs();
+        if now - last_prune >= PRUNE_EVERY_SECS {
+            last_prune = now;
+            match mstore::rollup_and_prune(&st.pool, cutoffs(now), now).await {
+                Ok(p) => tracing::info!(
+                    "metrics retention: {} rows rolled up, {} raw and {} hourly rows removed",
+                    p.rolled_rows,
+                    p.raw_deleted,
+                    p.hourly_deleted
+                ),
+                Err(e) => tracing::error!("metrics retention failed: {e}"),
+            }
+        }
+    }
+}
+
+fn probes_for(apps: &[AppRecord], server: Uuid) -> Vec<HealthProbe> {
+    apps.iter()
+        .filter(|a| a.server_id == server)
+        .filter_map(|a| {
+            Some(HealthProbe {
+                app: a.id,
+                container: a.current_container.clone()?,
+                port: a.internal_port,
+                path: a.health_path.clone(),
+            })
+        })
+        .collect()
+}
+
+/// One server, one round. A server that cannot be read is a `server_up` of 0, nothing else.
+async fn collect(server: ServerRecord, probes: Vec<HealthProbe>, now: i64) -> Vec<Sample> {
+    let docker = docker_of(&server);
+    match tokio::time::timeout(SERVER_LIMIT, docker.collect_metrics(&probes)).await {
+        Ok(Ok(out)) => {
+            let mut v = parse_snapshot(&out, now);
+            v.push(mstore::server_up(true));
+            v
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("monitoring: server {} was not read: {e}", server.name);
+            vec![mstore::server_up(false)]
+        }
+        Err(_) => {
+            tracing::warn!("monitoring: server {} timed out", server.name);
+            vec![mstore::server_up(false)]
+        }
+    }
+}
+
+async fn round(st: &AppState) {
+    let servers = match store::list_server_records(&st.pool).await {
+        Ok(s) => s,
+        Err(e) => return tracing::error!("monitoring: servers not read: {e}"),
+    };
+    let apps = match apps::list_apps(&st.pool).await {
+        Ok(a) => a,
+        Err(e) => return tracing::error!("monitoring: apps not read: {e}"),
+    };
+    let now = now_secs();
+    let tasks: Vec<_> = servers
+        .iter()
+        .map(|s| {
+            let probes = probes_for(&apps, s.id);
+            (s, tokio::spawn(collect(s.clone(), probes, now)))
+        })
+        .collect();
+
+    let mut obs = Vec::new();
+    for (server, task) in tasks {
+        let samples = task
+            .await
+            .unwrap_or_else(|_| vec![mstore::server_up(false)]);
+        if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
+            tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
+        }
+        let prefix = format!("container:{}/", server.id);
+        let lowest = mstore::lowest_since(
+            &st.pool,
+            &prefix,
+            "container_restart_count",
+            RESTART_WINDOW_SECS,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("monitoring: restart counts not read: {e}");
+            HashMap::new()
+        });
+        obs.extend(observations(server, &samples, &lowest, &apps));
+    }
+    check_rules(st, &obs, now).await;
+}
+
+/// Turns samples into what rules can watch. `lowest` is the lowest restart count each
+/// container showed in the last ten minutes.
+pub fn observations(
+    server: &ServerRecord,
+    samples: &[Sample],
+    lowest: &HashMap<String, f64>,
+    apps: &[AppRecord],
+) -> Vec<Obs> {
+    let app_of_container = |name: &str| {
+        apps.iter()
+            .find(|a| a.server_id == server.id && a.current_container.as_deref() == Some(name))
+            .map(|a| a.id)
+    };
+    samples
+        .iter()
+        .filter_map(|s| {
+            let target = s.entity.target(server.id);
+            let (metric, value) = match s.metric {
+                "container_restart_count" => (
+                    "container_restarts_10m",
+                    restart_delta(s.value, lowest.get(&target).copied()),
+                ),
+                m @ ("cpu_pct" | "mem_pct" | "disk_pct" | "container_cpu_pct"
+                | "container_mem_pct" | "app_health_ok" | "server_up" | "tls_days_left") => {
+                    (m, s.value)
+                }
+                _ => return None,
+            };
+            let (label, app_id) = match &s.entity {
+                Entity::Server => (server.name.clone(), None),
+                Entity::Disk(m) => (format!("{}:{m}", server.name), None),
+                Entity::Tls(h) => (format!("{} {h}", server.name), None),
+                Entity::Container(n) => (format!("{}/{n}", server.name), app_of_container(n)),
+                Entity::App(id) => (
+                    apps.iter()
+                        .find(|a| a.id == *id)
+                        .map_or_else(|| id.to_string(), |a| a.name.clone()),
+                    Some(*id),
+                ),
+            };
+            Some(Obs {
+                target,
+                label,
+                metric,
+                value,
+                server_id: server.id,
+                app_id,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub rule: Rule,
+    pub obs: Obs,
+    pub fire: bool,
+}
+
+/// Runs every applicable rule over this round. Returns what to tell about and the
+/// (rule, target) pairs whose state changed and must be saved.
+pub fn evaluate(
+    rules: &[Rule],
+    states: &mut HashMap<(Uuid, String), State>,
+    obs: &[Obs],
+    now: i64,
+) -> (Vec<Event>, Vec<(Uuid, String)>) {
+    let mut events = Vec::new();
+    let mut changed = Vec::new();
+    for o in obs {
+        for r in rules.iter().filter(|r| r.applies(o)) {
+            let key = (r.id, o.target.clone());
+            let before = states.get(&key).copied().unwrap_or_default();
+            let (after, decision) = step(r, before, Some(o.value), now);
+            if after != before {
+                states.insert(key.clone(), after);
+                changed.push(key);
+            }
+            match decision {
+                Decision::Nothing => {}
+                Decision::Fire | Decision::Resolve => events.push(Event {
+                    rule: r.clone(),
+                    obs: o.clone(),
+                    fire: decision == Decision::Fire,
+                }),
+            }
+        }
+    }
+    (events, changed)
+}
+
+async fn check_rules(st: &AppState, obs: &[Obs], now: i64) {
+    let rules = match mstore::list_rules(&st.pool).await {
+        Ok(r) => r,
+        Err(e) => return tracing::error!("monitoring: rules not read: {e}"),
+    };
+    let mut states = match mstore::load_states(&st.pool).await {
+        Ok(s) => s,
+        Err(e) => return tracing::error!("monitoring: alert state not read: {e}"),
+    };
+    let (events, changed) = evaluate(&rules, &mut states, obs, now);
+    // History first: if the panel stops right here the alert may repeat, never vanish.
+    for e in &events {
+        let h = mstore::NewHistory {
+            event: if e.fire { "firing" } else { "resolved" },
+            rule_id: Some(e.rule.id),
+            metric: e.obs.metric,
+            severity: e.rule.severity.as_str(),
+            target: &e.obs.target,
+            label: &e.obs.label,
+            value: Some(e.obs.value),
+            threshold: e.rule.threshold,
+        };
+        match mstore::add_history(&st.pool, &h).await {
+            Ok(id) => spawn_notify(
+                st,
+                Notice {
+                    history_id: id,
+                    firing: e.fire,
+                    metric: e.obs.metric.to_owned(),
+                    severity: e.rule.severity.as_str().to_owned(),
+                    target: e.obs.target.clone(),
+                    label: e.obs.label.clone(),
+                    value: Some(e.obs.value),
+                    threshold: e.rule.threshold,
+                },
+            ),
+            Err(err) => tracing::error!("monitoring: alert history not written: {err}"),
+        }
+    }
+    for key in changed {
+        if let Some(s) = states.get(&key)
+            && let Err(e) = mstore::save_state(&st.pool, key.0, &key.1, s).await
+        {
+            tracing::error!("monitoring: alert state not saved: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qalaa_core::monitor::rules::{Op, Severity};
+
+    fn server() -> ServerRecord {
+        ServerRecord {
+            id: Uuid::from_u128(1),
+            name: "srv-1".into(),
+            host: "203.0.113.7".into(),
+            port: 22,
+            ssh_user: "deploy".into(),
+            ssh_key_path: "/k".into(),
+            host_key_fingerprint: "SHA256:test".into(),
+        }
+    }
+
+    fn app(id: u128, container: Option<&str>) -> AppRecord {
+        AppRecord {
+            id: Uuid::from_u128(id),
+            name: format!("app-{id}"),
+            server_id: Uuid::from_u128(1),
+            server_name: "srv-1".into(),
+            image_repo: "ghcr.io/a/b".into(),
+            pinned_digest: String::new(),
+            internal_port: 8080,
+            health_path: "/healthz".into(),
+            env_enc: Vec::new(),
+            current_container: container.map(str::to_owned),
+        }
+    }
+
+    fn sample(entity: Entity, metric: &'static str, value: f64) -> Sample {
+        Sample {
+            entity,
+            metric,
+            value,
+        }
+    }
+
+    fn rule(metric: &str, op: Op, threshold: f64, for_secs: i64, cooldown: i64) -> Rule {
+        Rule {
+            id: Uuid::new_v4(),
+            metric: metric.into(),
+            op,
+            threshold,
+            for_secs,
+            severity: Severity::Warning,
+            cooldown_secs: cooldown,
+            server_id: None,
+            app_id: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn probes_cover_only_running_apps_of_that_server() {
+        let mut other = app(3, Some("c3"));
+        other.server_id = Uuid::from_u128(2);
+        let apps = [app(1, Some("c1")), app(2, None), other];
+        let p = probes_for(&apps, Uuid::from_u128(1));
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            (p[0].container.as_str(), p[0].port, p[0].path.as_str()),
+            ("c1", 8080, "/healthz")
+        );
+    }
+
+    #[test]
+    fn samples_become_observations_with_labels_and_apps() {
+        let s = server();
+        let apps = [app(9, Some("web-1"))];
+        let samples = [
+            sample(Entity::Server, "cpu_pct", 50.0),
+            sample(Entity::Server, "load1", 2.0),
+            sample(Entity::Disk("/".into()), "disk_pct", 90.0),
+            sample(Entity::Container("web-1".into()), "container_running", 1.0),
+            sample(Entity::Container("web-1".into()), "container_mem_pct", 12.0),
+            sample(Entity::App(Uuid::from_u128(9)), "app_health_ok", 1.0),
+        ];
+        let obs = observations(&s, &samples, &HashMap::new(), &apps);
+        let metrics: Vec<_> = obs.iter().map(|o| o.metric).collect();
+        assert_eq!(
+            metrics,
+            ["cpu_pct", "disk_pct", "container_mem_pct", "app_health_ok"]
+        );
+        assert_eq!(obs[1].label, "srv-1:/");
+        assert_eq!(
+            obs[2].app_id,
+            Some(Uuid::from_u128(9)),
+            "the container belongs to the app"
+        );
+        assert_eq!(obs[3].label, "app-9");
+        assert!(obs.iter().all(|o| o.server_id == s.id));
+    }
+
+    #[test]
+    fn restarts_in_the_window_come_from_the_lowest_count() {
+        let s = server();
+        let t = Entity::Container("db".into()).target(s.id);
+        let samples = [sample(
+            Entity::Container("db".into()),
+            "container_restart_count",
+            9.0,
+        )];
+        let lowest = HashMap::from([(t, 4.0)]);
+        let obs = observations(&s, &samples, &lowest, &[]);
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].metric, "container_restarts_10m");
+        assert!((obs[0].value - 5.0).abs() < f64::EPSILON);
+        let first_sight = observations(&s, &samples, &HashMap::new(), &[]);
+        assert!(first_sight[0].value.abs() < f64::EPSILON);
+    }
+
+    fn obs_of(metric: &'static str, target: &str, value: f64) -> Obs {
+        Obs {
+            target: target.into(),
+            label: target.into(),
+            metric,
+            value,
+            server_id: Uuid::from_u128(1),
+            app_id: None,
+        }
+    }
+
+    #[test]
+    fn a_breach_alerts_once_across_rounds_and_resolves_once() {
+        let rules = [rule("mem_pct", Op::Gt, 90.0, 300, 0)];
+        let mut states = HashMap::new();
+        let mut told = Vec::new();
+        for (t, v) in [
+            (0, 95.0),
+            (60, 96.0),
+            (299, 96.0),
+            (300, 97.0),
+            (360, 98.0),
+            (420, 40.0),
+            (480, 40.0),
+        ] {
+            let (ev, _) = evaluate(&rules, &mut states, &[obs_of("mem_pct", "server:1", v)], t);
+            told.extend(ev.iter().map(|e| (t, e.fire)));
+        }
+        assert_eq!(told, [(300, true), (420, false)]);
+    }
+
+    #[test]
+    fn each_target_has_its_own_clock_and_dedupe() {
+        let rules = [rule("disk_pct", Op::Gt, 85.0, 0, 3600)];
+        let mut states = HashMap::new();
+        let both = [
+            obs_of("disk_pct", "server:1/disk:/", 90.0),
+            obs_of("disk_pct", "server:1/disk:/data", 91.0),
+        ];
+        let (ev, changed) = evaluate(&rules, &mut states, &both, 0);
+        assert_eq!(ev.len(), 2);
+        assert_eq!(changed.len(), 2);
+        let (ev, changed) = evaluate(&rules, &mut states, &both, 60);
+        assert!(
+            ev.is_empty() && changed.is_empty(),
+            "nothing new, nothing saved"
+        );
+    }
+
+    #[test]
+    fn a_state_loaded_from_the_database_continues_where_it_stopped() {
+        let rules = [rule("cpu_pct", Op::Gt, 90.0, 600, 0)];
+        let key = (rules[0].id, "server:1".to_owned());
+        // The panel restarted 9 minutes into a breach.
+        let mut states = HashMap::from([(
+            key,
+            State {
+                breach_since: Some(0),
+                firing: false,
+                last_fired_at: None,
+            },
+        )]);
+        let (ev, _) = evaluate(
+            &rules,
+            &mut states,
+            &[obs_of("cpu_pct", "server:1", 95.0)],
+            599,
+        );
+        assert!(ev.is_empty());
+        let (ev, _) = evaluate(
+            &rules,
+            &mut states,
+            &[obs_of("cpu_pct", "server:1", 95.0)],
+            600,
+        );
+        assert_eq!(ev.len(), 1);
+    }
+
+    #[test]
+    fn rules_outside_their_scope_or_disabled_stay_quiet() {
+        let mut scoped = rule("mem_pct", Op::Gt, 10.0, 0, 0);
+        scoped.server_id = Some(Uuid::from_u128(99));
+        let mut off = rule("mem_pct", Op::Gt, 10.0, 0, 0);
+        off.enabled = false;
+        let mut states = HashMap::new();
+        let (ev, _) = evaluate(
+            &[scoped, off],
+            &mut states,
+            &[obs_of("mem_pct", "server:1", 99.0)],
+            0,
+        );
+        assert!(ev.is_empty());
+    }
+
+    #[test]
+    fn an_unreachable_server_fires_only_after_three_minutes() {
+        let rules = [rule("server_up", Op::Lt, 1.0, 180, 900)];
+        let mut states = HashMap::new();
+        let mut told = Vec::new();
+        for (t, up) in [(0, 0.0), (60, 0.0), (120, 0.0), (180, 0.0), (240, 1.0)] {
+            let (ev, _) = evaluate(
+                &rules,
+                &mut states,
+                &[obs_of("server_up", "server:1", up)],
+                t,
+            );
+            told.extend(ev.iter().map(|e| (t, e.fire)));
+        }
+        assert_eq!(told, [(180, true), (240, false)]);
+    }
+}

@@ -16,12 +16,17 @@ mod deploy;
 mod domains;
 mod hooks;
 mod html;
+mod monitor_notify;
+mod monitor_worker;
+mod monitoring;
 mod registries;
 mod rollback;
 mod s3;
 mod secrets;
 mod servers;
+mod sparkline;
 mod state;
+mod terminal;
 mod users;
 
 use axum::Router;
@@ -77,6 +82,35 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/secrets/delete", post(secrets::delete_post))
         .route("/alerts", get(alerts_page::get))
         .route("/alerts/test", post(alerts_page::test_post))
+        .route("/alerts/webhook", post(alerts_page::webhook_post))
+        .route("/alerts/webhook/test", post(alerts_page::webhook_test_post))
+        .route(
+            "/alerts/webhook/delete",
+            post(alerts_page::webhook_delete_post),
+        )
+        .route("/monitoring", get(monitoring::overview_get))
+        .route(
+            "/monitoring/rules",
+            get(monitoring::rules_get).post(monitoring::rules_add_post),
+        )
+        .route(
+            "/monitoring/rules/{id}/toggle",
+            post(monitoring::rule_toggle_post),
+        )
+        .route(
+            "/monitoring/rules/{id}/delete",
+            post(monitoring::rule_delete_post),
+        )
+        .route("/monitoring/history", get(monitoring::history_get))
+        .route("/terminal", get(terminal::servers_get))
+        .route("/terminal/term.js", get(terminal::script_get))
+        .route("/terminal/reauth", post(terminal::reauth_post))
+        .route("/terminal/{id}", get(terminal::containers_get))
+        .route("/terminal/{id}/{name}", get(terminal::terminal_get))
+        .route("/terminal/{id}/{name}/ws", get(terminal::ws_get))
+        .route("/terminal-sessions", get(terminal::sessions_get))
+        .route("/terminal-sessions/{id}", get(terminal::replay_get))
+        .route("/terminal-sessions/{id}/cast", get(terminal::cast_get))
         .route("/apps/{id}/domains", post(domains::add_post))
         .route(
             "/apps/{id}/domains/{did}/verify",
@@ -119,6 +153,19 @@ pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
 /// Starts the backup scheduler and workers. Call once, after migrations.
 pub async fn start_backup_worker(state: AppState) -> Result<(), sqlx::Error> {
     backup_worker::start(state).await
+}
+
+/// Starts the monitor: collection every minute, alert rules, retention. Call once, after
+/// migrations. Also closes terminal sessions that a stopped panel left open.
+pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
+    let stale = qalaa_core::terminal::fail_interrupted(&state.pool).await?;
+    if stale > 0 {
+        tracing::warn!(
+            "{stale} terminal session(s) were interrupted by the last stop and are closed"
+        );
+    }
+    monitor_worker::start(state);
+    Ok(())
 }
 
 /// Prints the one-time setup token while no user exists. The token is stored only as

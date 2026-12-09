@@ -1,0 +1,404 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! The monitoring, alerts and terminal pages against a real Postgres. They render, the
+//! forms store what they should, and the terminal pages open only after a confirmation.
+//! Set QALAA_TEST_DATABASE_URL and run `cargo test -p qalaa-web -- --ignored`.
+
+use axum::body::Body;
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::auth::token::hash_token;
+use qalaa_core::i18n::Locale;
+use qalaa_core::monitor::store as mstore;
+use qalaa_core::role::Role;
+use qalaa_core::store::{self, SessionInfo, Stage};
+use qalaa_core::{db, secret::Secret};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, routes};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+/// The webhook is one row for the whole database, so those tests take turns.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Fixture {
+    pool: PgPool,
+    user: Uuid,
+    id_hash: [u8; 32],
+}
+
+fn random_key() -> [u8; 32] {
+    let mut k = [0u8; 32];
+    getrandom::fill(&mut k).unwrap();
+    k
+}
+
+async fn setup() -> Fixture {
+    let url =
+        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
+    let pool = db::connect(&Secret::new(url)).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, 'x', 'admin') RETURNING id",
+    )
+    .bind(format!("u{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let token = Uuid::new_v4().to_string();
+    let id_hash = hash_token(&token);
+    store::create_session(&pool, &id_hash, user, Stage::Full, "t")
+        .await
+        .unwrap();
+    Fixture {
+        pool,
+        user,
+        id_hash,
+    }
+}
+
+impl Fixture {
+    fn router(&self, role: Role) -> axum::Router {
+        let cx = Ctx {
+            locale: Locale::En,
+            csrf: "t".into(),
+            ip: "203.0.113.9".into(),
+            session: Some(Authed {
+                id_hash: self.id_hash,
+                info: SessionInfo {
+                    user_id: self.user,
+                    username: "someone".into(),
+                    role,
+                    stage: Stage::Full,
+                    csrf_token: "t".into(),
+                    totp_enrolled: true,
+                },
+            }),
+        };
+        let st = AppState::new(
+            self.pool.clone(),
+            SecretBox::from_key_bytes(&random_key()).unwrap(),
+            Config::default(),
+        );
+        routes().layer(Extension(cx)).with_state(st)
+    }
+
+    async fn get(&self, role: Role, path: &str) -> (StatusCode, String) {
+        let resp = self
+            .router(role)
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn post(
+        &self,
+        role: Role,
+        path: &str,
+        body: &str,
+    ) -> (StatusCode, String, Option<String>) {
+        let resp = self
+            .router(role)
+            .oneshot(
+                Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let location = resp
+            .headers()
+            .get(header::LOCATION)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            String::from_utf8_lossy(&bytes).into_owned(),
+            location,
+        )
+    }
+
+    async fn cleanup(self) {
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(self.user)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_monitoring_pages_render_for_a_viewer_and_show_the_default_rules() {
+    let f = setup().await;
+    for path in ["/monitoring", "/monitoring/rules", "/monitoring/history"] {
+        let (s, html) = f.get(Role::Viewer, path).await;
+        assert_eq!(s, StatusCode::OK, "{path}");
+        assert!(html.contains("<nav>"), "{path}");
+    }
+    let (_, rules) = f.get(Role::Viewer, "/monitoring/rules").await;
+    assert!(rules.contains("Disk use") && rules.contains("Days left on the TLS certificate"));
+    assert!(!rules.contains("name=\"metric\""), "a viewer sees no form");
+    let (_, admin) = f.get(Role::Admin, "/monitoring/rules").await;
+    assert!(admin.contains("name=\"metric\"") && admin.contains("name=\"csrf\""));
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_admin_adds_toggles_and_deletes_a_rule_and_a_bad_form_is_refused() {
+    let f = setup().await;
+    let form = "metric=mem_pct&op=gt&threshold=77.5&for_minutes=7&severity=critical&cooldown_minutes=45&scope=all";
+    let (s, _, loc) = f.post(Role::Admin, "/monitoring/rules", form).await;
+    assert_eq!(
+        (s, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/monitoring/rules"))
+    );
+    let rules = mstore::list_rules(&f.pool).await.unwrap();
+    let mine = rules
+        .iter()
+        .find(|r| r.metric == "mem_pct" && (r.threshold - 77.5).abs() < 1e-9)
+        .expect("the rule was stored");
+    assert_eq!((mine.for_secs, mine.cooldown_secs), (420, 2700));
+
+    let (s, _, _) = f
+        .post(
+            Role::Admin,
+            &format!("/monitoring/rules/{}/toggle", mine.id),
+            "on=0",
+        )
+        .await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert!(
+        !mstore::list_rules(&f.pool)
+            .await
+            .unwrap()
+            .iter()
+            .find(|r| r.id == mine.id)
+            .unwrap()
+            .enabled
+    );
+
+    let (s, html, _) = f
+        .post(Role::Admin, "/monitoring/rules", "metric=nope&op=gt&threshold=1&for_minutes=1&severity=warning&cooldown_minutes=1&scope=all")
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("Choose a metric from the list"));
+    let (s, html, _) = f
+        .post(
+            Role::Admin,
+            "/monitoring/rules",
+            &format!("metric=cpu_pct&op=gt&threshold=1&for_minutes=1&severity=warning&cooldown_minutes=1&scope=server:{}", Uuid::new_v4()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("The server or app is not valid"));
+
+    let (s, _, _) = f
+        .post(
+            Role::Admin,
+            &format!("/monitoring/rules/{}/delete", mine.id),
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert!(
+        !mstore::list_rules(&f.pool)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == mine.id)
+    );
+    let (s, _, _) = f
+        .post(
+            Role::Admin,
+            &format!("/monitoring/rules/{}/delete", mine.id),
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_owner_sets_the_webhook_sees_the_secret_once_and_bad_addresses_are_refused() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let f = setup().await;
+    mstore::delete_webhook(&f.pool).await.unwrap();
+
+    for (bad, why) in [
+        ("http://8.8.8.8/hook", "Only https addresses are allowed"),
+        ("https://127.0.0.1/hook", "private or reserved network"),
+        (
+            "https://169.254.169.254/latest",
+            "private or reserved network",
+        ),
+        ("https://[::1]/hook", "private or reserved network"),
+        ("https://localhost/hook", "This host name is not allowed"),
+    ] {
+        let (s, html, _) = f
+            .post(
+                Role::Owner,
+                "/alerts/webhook",
+                &format!("url={bad}&enabled=1"),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(html.contains(why), "{bad}: {why}");
+        assert!(
+            mstore::webhook_view(&f.pool).await.unwrap().is_none(),
+            "{bad} was stored"
+        );
+    }
+
+    // A public address literal needs no lookup, so this runs without a network.
+    let (s, html, _) = f
+        .post(
+            Role::Owner,
+            "/alerts/webhook",
+            "url=https://8.8.8.8/services/token123&enabled=1",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let secret: String = html
+        .split("<code dir=\"ltr\">")
+        .nth(1)
+        .and_then(|r| r.split("</code>").next())
+        .unwrap()
+        .to_owned();
+    assert_eq!(secret.len(), 64);
+    assert!(secret.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // The page that follows shows the host but neither the path nor the secret.
+    let (s, html) = f.get(Role::Owner, "/alerts").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("https://8.8.8.8:443/..."));
+    assert!(!html.contains("token123") && !html.contains(&secret));
+
+    // Saving again keeps the secret and shows no new one.
+    let (s, _, loc) = f
+        .post(
+            Role::Owner,
+            "/alerts/webhook",
+            "url=https://1.1.1.1/other&enabled=1",
+        )
+        .await;
+    assert_eq!(
+        (s, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/alerts"))
+    );
+    let vault_free_view = mstore::webhook_view(&f.pool).await.unwrap().unwrap();
+    assert_eq!(vault_free_view.url, "https://1.1.1.1/other");
+
+    // Rotating shows a new one.
+    let (s, html, _) = f
+        .post(
+            Role::Owner,
+            "/alerts/webhook",
+            "url=https://1.1.1.1/other&enabled=1&rotate=1",
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("Signing secret"));
+
+    let (s, _, _) = f.post(Role::Owner, "/alerts/webhook/delete", "").await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert!(mstore::webhook_view(&f.pool).await.unwrap().is_none());
+    // With no webhook the test button says so, and nothing is sent.
+    let (s, _, loc) = f.post(Role::Owner, "/alerts/webhook/test", "").await;
+    assert_eq!(
+        (s, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/alerts?hook=off"))
+    );
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_terminal_pages_wait_for_a_confirmation_and_then_open() {
+    let f = setup().await;
+    // Not confirmed yet: the page is the confirmation form, never the terminal.
+    let (s, html) = f.get(Role::Owner, "/terminal").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("action=\"/terminal/reauth\"") && !html.contains("id=\"term\""));
+    let (s, html) = f.get(Role::Owner, "/terminal-sessions").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("action=\"/terminal/reauth\""));
+    // The form returns to the page that asked for it, and only inside the terminal area.
+    let (_, html) = f
+        .get(Role::Owner, &format!("/terminal/{}", Uuid::new_v4()))
+        .await;
+    assert!(html.contains("name=\"next\" value=\"/terminal/"));
+
+    // Confirmed: the list opens.
+    assert!(store::mark_reauth(&f.pool, &f.id_hash).await.unwrap());
+    let (s, html) = f.get(Role::Owner, "/terminal").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        html.contains("This session is recorded") && !html.contains("action=\"/terminal/reauth\"")
+    );
+    let (s, html) = f.get(Role::Owner, "/terminal-sessions").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        html.contains("Recorded sessions")
+            || html.contains("No sessions yet")
+            || html.contains("<table>")
+    );
+    // A name outside the allow-list or an unknown server is a 404, never a shell.
+    let (s, _) = f
+        .get(Role::Owner, &format!("/terminal/{}/a;id", Uuid::new_v4()))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = f
+        .get(Role::Owner, &format!("/terminal/{}/web-1", Uuid::new_v4()))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Five minutes later (made so by moving the stored time back) it asks again.
+    sqlx::query(
+        "UPDATE sessions SET reauth_at = now() - interval '301 seconds' WHERE id_hash = $1",
+    )
+    .bind(f.id_hash.as_slice())
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let (_, html) = f.get(Role::Owner, "/terminal").await;
+    assert!(html.contains("action=\"/terminal/reauth\""));
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_wrong_password_does_not_confirm_and_a_return_address_outside_the_area_is_ignored() {
+    let f = setup().await;
+    // The fixture user has a placeholder hash, so no password can match.
+    let (s, html, loc) = f
+        .post(
+            Role::Owner,
+            "/terminal/reauth",
+            "password=whatever&next=https://evil.example/",
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(loc.is_none() && !html.contains("evil.example"));
+    assert_eq!(
+        store::reauth_age_secs(&f.pool, &f.id_hash).await.unwrap(),
+        None
+    );
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'terminal.reauth' AND outcome = 'failure' AND actor_id = $1",
+    )
+    .bind(f.user.to_string())
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1, "the failed attempt is audited");
+    f.cleanup().await;
+}

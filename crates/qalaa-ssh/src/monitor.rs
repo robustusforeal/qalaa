@@ -1,0 +1,128 @@
+//! The metrics command and the list of running containers. One SSH connection and one
+//! script per server and round; the text it prints is read by `qalaa_core::monitor::parse`.
+//! Nothing user-supplied reaches the script except container names and health paths of
+//! apps, and those go through the same validation and quoting as a deploy.
+
+use std::time::Duration;
+
+use qalaa_core::deploy::HealthTarget;
+use qalaa_core::monitor::HealthProbe;
+use qalaa_core::runtime::RuntimeError;
+
+use crate::{SshDocker, cmd};
+
+/// The proxy writes this file in the SSH user's home (see `qalaa_core::proxy_config`).
+const PROXY_STATUS: &str = qalaa_core::proxy_config::STATUS_PATH;
+
+const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
+     echo '@@stat2'; head -n1 /proc/stat; \
+     echo '@@load'; cat /proc/loadavg; \
+     echo '@@mem'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; \
+     echo '@@disk'; df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
+     echo '@@stats'; docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}' 2>/dev/null; \
+     echo '@@ctr'; docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}' 2>/dev/null; \
+     echo '@@health'; ";
+
+/// The whole script. Every step may fail without stopping the rest: a server without
+/// Docker still reports its CPU, memory and disks.
+pub fn metrics_script(probes: &[HealthProbe]) -> Result<String, RuntimeError> {
+    let mut s = String::from(FIXED_HEAD);
+    for p in probes {
+        let health = cmd::health(
+            &p.container,
+            &HealthTarget {
+                port: p.port,
+                path: p.path.clone(),
+            },
+        )?;
+        // The subshell keeps the probe's `exit` from ending the script.
+        s.push_str(&format!(
+            "( {health} ) >/dev/null 2>&1; echo '{}|'\"$?\"; ",
+            p.app
+        ));
+    }
+    s.push_str(&format!(
+        "echo '@@proxy'; cat {} 2>/dev/null; echo '@@end'; exit 0",
+        cmd::quote(PROXY_STATUS)
+    ));
+    Ok(s)
+}
+
+/// One round can take a second of CPU sampling plus up to three seconds per probe.
+fn limit(probes: usize) -> Duration {
+    Duration::from_secs(40 + 4 * probes.min(100) as u64)
+}
+
+impl SshDocker {
+    /// Runs the metrics script and returns what it printed.
+    pub async fn collect_metrics(&self, probes: &[HealthProbe]) -> Result<String, RuntimeError> {
+        let script = metrics_script(probes)?;
+        self.run_with(&script, None, limit(probes.len())).await
+    }
+
+    /// Names of the running containers, checked against the container-name rule.
+    pub async fn running_containers(&self) -> Result<Vec<String>, RuntimeError> {
+        let out = self.run(cmd::LIST_RUNNING).await?;
+        let mut names: Vec<String> = out
+            .lines()
+            .map(str::trim)
+            .filter(|n| cmd::valid_container(n))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn probe(container: &str, path: &str) -> HealthProbe {
+        HealthProbe {
+            app: Uuid::from_u128(0xabc),
+            container: container.into(),
+            port: 8080,
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn the_script_has_every_section_and_always_exits_zero() {
+        let s = metrics_script(&[]).unwrap();
+        for tag in [
+            "@@stat1", "@@stat2", "@@load", "@@mem", "@@disk", "@@stats", "@@ctr", "@@health",
+            "@@proxy", "@@end",
+        ] {
+            assert!(s.contains(tag), "{tag}");
+        }
+        assert!(s.ends_with("exit 0"));
+        assert!(s.contains("'.qalaa/proxy/status.json'"));
+    }
+
+    #[test]
+    fn a_probe_is_quoted_validated_and_run_in_a_subshell() {
+        let s = metrics_script(&[probe("web-1", "/healthz")]).unwrap();
+        let id = Uuid::from_u128(0xabc);
+        assert!(s.contains(&format!("echo '{id}|'\"$?\"")));
+        assert!(s.contains("'web-1'") && s.contains("'/healthz'"));
+        assert!(s.contains("( st=$(docker inspect"));
+    }
+
+    #[test]
+    fn hostile_probes_stop_the_whole_script() {
+        for bad in ["a; rm -rf /", "$(id)", "a b", "`id`", ""] {
+            assert!(metrics_script(&[probe(bad, "/")]).is_err(), "{bad:?}");
+            assert!(metrics_script(&[probe("ok", bad)]).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_time_limit_grows_with_the_probes_but_stays_bounded() {
+        assert_eq!(limit(0), Duration::from_secs(40));
+        assert_eq!(limit(10), Duration::from_secs(80));
+        assert_eq!(limit(10_000), Duration::from_secs(440));
+    }
+}

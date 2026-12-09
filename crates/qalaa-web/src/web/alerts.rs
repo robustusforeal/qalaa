@@ -89,7 +89,7 @@ impl RateLimiter {
     }
 }
 
-fn one_line(s: &str, max_chars: usize) -> String {
+pub(super) fn one_line(s: &str, max_chars: usize) -> String {
     let flat: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -137,6 +137,55 @@ pub fn compose(a: &FailureAlert, public_url: Option<&str>, env: &[(String, Strin
             section(Locale::Ar, a, &link, &safe_error),
             "-----",
             section(Locale::En, a, &link, &safe_error)
+        ),
+    }
+}
+
+/// What a monitoring alert mail says. The rule's own cooldown limits how often one is sent.
+#[derive(Debug, Clone)]
+pub struct RuleAlertText {
+    pub firing: bool,
+    pub metric: String,
+    pub severity: String,
+    pub label: String,
+    pub value: Option<f64>,
+    pub threshold: f64,
+}
+
+fn rule_section(l: Locale, a: &RuleAlertText, link: &str) -> String {
+    let line = |k: &str, v: &str| format!("{}: {v}\n", t(l, k));
+    let value = a
+        .value
+        .map_or_else(|| "-".to_owned(), |v| format!("{v:.1}"));
+    format!(
+        "{}{}{}{}{}{}",
+        line("mail.field.metric", &t(l, &format!("metric.{}", a.metric))),
+        line("mail.field.target", &one_line(&a.label, MAX_ERROR_CHARS)),
+        line("mail.field.value", &value),
+        line("mail.field.threshold", &format!("{:.1}", a.threshold)),
+        line(
+            "mail.field.severity",
+            &t(l, &format!("severity.{}", a.severity))
+        ),
+        line("mail.field.link", link),
+    )
+}
+
+/// Subject and body of a monitoring alert, in English and then Arabic like the others.
+pub fn compose_rule_alert(a: &RuleAlertText, public_url: Option<&str>) -> Mail {
+    let base = public_url.unwrap_or("").trim_end_matches('/');
+    let link = format!("{base}/monitoring/history");
+    let key = if a.firing {
+        "mail.subject.alert_firing"
+    } else {
+        "mail.subject.alert_resolved"
+    };
+    Mail {
+        subject: format!("[Qalaa] {} / {}", t(Locale::En, key), t(Locale::Ar, key)),
+        body: format!(
+            "{}\n-----\n{}",
+            rule_section(Locale::Ar, a, &link),
+            rule_section(Locale::En, a, &link)
         ),
     }
 }
@@ -264,6 +313,12 @@ impl Alerts {
         Some(compose(a, self.public_url.as_deref(), env))
     }
 
+    /// The mail for a monitoring alert, or `None` when email alerts are off.
+    pub fn prepare_rule_alert(&self, a: &RuleAlertText) -> Option<Mail> {
+        self.smtp.as_ref()?;
+        Some(compose_rule_alert(a, self.public_url.as_deref()))
+    }
+
     /// For the Owner's test button: no rate limit.
     pub fn prepare_test(&self, a: &FailureAlert) -> Option<Mail> {
         self.smtp.as_ref()?;
@@ -290,6 +345,8 @@ impl Alerts {
 
 /// Sends the failure mail in the background. Returns at once.
 pub fn spawn_failure(st: &AppState, alert: FailureAlert, env: Vec<(String, String)>) {
+    // Backup, drill and export failures also reach the webhook. The mail below is unchanged.
+    super::monitor_notify::spawn_job_failure(st, &alert);
     let Some(mail) = st.alerts.prepare(&alert, &env, Instant::now()) else {
         return;
     };
@@ -457,6 +514,61 @@ mod tests {
         assert_eq!(
             Alerts::configure(url, Some("a@example.com"), None, Some("ftp://x")).err(),
             Some(ConfigError::PublicUrl)
+        );
+    }
+
+    #[test]
+    fn a_monitoring_mail_names_the_metric_and_the_event() {
+        let a = RuleAlertText {
+            firing: true,
+            metric: "disk_pct".into(),
+            severity: "critical".into(),
+            label: "srv-1:/\nmnt".into(),
+            value: Some(91.26),
+            threshold: 85.0,
+        };
+        let m = compose_rule_alert(&a, Some("https://panel.example.com/"));
+        assert!(m.subject.starts_with("[Qalaa] Alert") && m.subject.contains(" / "));
+        assert!(m.body.contains("91.3") && m.body.contains("85.0"));
+        assert!(m.body.contains("srv-1:/ mnt"), "one line");
+        assert!(
+            m.body
+                .contains("https://panel.example.com/monitoring/history")
+        );
+        let resolved = compose_rule_alert(
+            &RuleAlertText {
+                firing: false,
+                value: None,
+                ..a
+            },
+            None,
+        );
+        assert!(resolved.subject.contains("resolved") || resolved.subject.contains("Resolved"));
+        assert!(resolved.body.contains(": -"));
+    }
+
+    #[test]
+    fn without_smtp_no_monitoring_mail_is_prepared() {
+        let a = RuleAlertText {
+            firing: true,
+            metric: "cpu_pct".into(),
+            severity: "warning".into(),
+            label: "x".into(),
+            value: None,
+            threshold: 1.0,
+        };
+        assert!(Alerts::disabled().prepare_rule_alert(&a).is_none());
+        let on = Alerts::configure(
+            Some("smtps://u:p@smtp.example.com:465"),
+            Some("a@example.com"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(on.prepare_rule_alert(&a).is_some());
+        assert!(
+            on.prepare_rule_alert(&a).is_some(),
+            "no per-app limiter here"
         );
     }
 
