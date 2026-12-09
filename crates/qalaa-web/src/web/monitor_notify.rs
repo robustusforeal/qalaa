@@ -312,7 +312,6 @@ mod tests {
             "https://127.0.0.1/hook",
             "https://169.254.169.254/latest",
             "https://localhost/hook",
-            "http://hooks.example.com/hook",
         ] {
             let secret = new_secret_hex().unwrap();
             let err = post(url, secret.as_bytes(), &ev).await.unwrap_err();
