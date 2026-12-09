@@ -103,6 +103,8 @@ pub struct AppState {
     pub hook_limiter: Arc<FailureLimiter>,
     /// Wakes the build worker when a build is queued.
     pub build_wake: Arc<tokio::sync::Notify>,
+    /// Wakes the backup worker when a backup, drill or audit export is requested.
+    pub backup_wake: Arc<tokio::sync::Notify>,
 }
 
 impl AppState {
@@ -119,6 +121,7 @@ impl AppState {
             alerts: Arc::new(Alerts::disabled()),
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             build_wake: Arc::new(tokio::sync::Notify::new()),
+            backup_wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
 

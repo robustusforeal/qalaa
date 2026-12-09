@@ -107,6 +107,8 @@ The built-in build, the image registry, the gated promote and the migration dry-
 |----------|---------|
 | `QALAA_BUILD_CONCURRENCY` | Builds that may run at once across apps, 1 to 8. Default 2. |
 
+Scheduled backups, restore drills and the audit export are described in [docs/backups.md](docs/backups.md). They add no environment variables: the S3 store, the targets and the schedules are set in the panel, and the store keys are sealed with `QALAA_SECRET_KEY`. Keep a copy of that key apart from the panel, because without it no backup can be read.
+
 Checks used by CI:
 
 ```bash

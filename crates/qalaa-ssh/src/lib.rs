@@ -1,6 +1,8 @@
 //! Docker over plain SSH, with host key pinning. No agent runs on the server.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
+mod backup;
+mod backupcmd;
 mod build;
 mod buildcmd;
 mod cmd;
@@ -164,12 +166,12 @@ impl SshDocker {
             .map_err(|_| RuntimeError::Command("timed out".into()))?
     }
 
-    async fn exec_inner(
+    /// Connects, authenticates and starts `command` on a fresh channel.
+    async fn open(
         &self,
         command: &str,
-        stdin: Option<&[u8]>,
         limit: Duration,
-    ) -> Result<ExecOut, RuntimeError> {
+    ) -> Result<(client::Handle<PinnedHandler>, russh::Channel<client::Msg>), RuntimeError> {
         let passphrase = match &self.keys.passphrase_file {
             Some(p) => Some(read_trimmed(p)?),
             None => None,
@@ -200,7 +202,7 @@ impl SshDocker {
             return Err(RuntimeError::Connection("authentication rejected".into()));
         }
 
-        let mut channel = session
+        let channel = session
             .channel_open_session()
             .await
             .map_err(|e| RuntimeError::Connection(e.to_string()))?;
@@ -208,6 +210,16 @@ impl SshDocker {
             .exec(true, command)
             .await
             .map_err(|e| RuntimeError::Command(e.to_string()))?;
+        Ok((session, channel))
+    }
+
+    async fn exec_inner(
+        &self,
+        command: &str,
+        stdin: Option<&[u8]>,
+        limit: Duration,
+    ) -> Result<ExecOut, RuntimeError> {
+        let (session, mut channel) = self.open(command, limit).await?;
 
         if let Some(bytes) = stdin {
             channel
@@ -242,11 +254,98 @@ impl SshDocker {
         })
     }
 
+    /// Runs one command with its stdin and stdout streamed instead of held in memory:
+    /// chunks from `input` go to the command, chunks of its stdout go to `sink`. Without
+    /// a sink the stdout is kept (capped) in the result. `limit` caps the whole call.
+    pub(crate) async fn exec_stream(
+        &self,
+        command: &str,
+        input: Option<tokio::sync::mpsc::Receiver<Vec<u8>>>,
+        sink: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+        limit: Duration,
+    ) -> Result<StreamOut, RuntimeError> {
+        tokio::time::timeout(limit, self.stream_inner(command, input, sink, limit))
+            .await
+            .map_err(|_| RuntimeError::Command("timed out".into()))?
+    }
+
+    async fn stream_inner(
+        &self,
+        command: &str,
+        input: Option<tokio::sync::mpsc::Receiver<Vec<u8>>>,
+        sink: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+        limit: Duration,
+    ) -> Result<StreamOut, RuntimeError> {
+        let (session, mut channel) = self.open(command, limit).await?;
+
+        // shortcut: all input is sent before any output is read, which is fine for a
+        // restore (it prints almost nothing); move to a select loop if a command ever
+        // answers while it is still being fed.
+        if let Some(mut rx) = input {
+            while let Some(chunk) = rx.recv().await {
+                if channel.data(&chunk[..]).await.is_err() {
+                    // The command ended early. Its exit status and stderr say why.
+                    break;
+                }
+            }
+            let _ = channel.eof().await;
+        }
+
+        let mut kept = Vec::new();
+        let mut err = Vec::new();
+        let mut code = None;
+        let mut sink_closed = false;
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => match &sink {
+                    Some(tx) => {
+                        if tx.send(data.to_vec()).await.is_err() {
+                            sink_closed = true;
+                            break;
+                        }
+                    }
+                    None => {
+                        if kept.len() < STREAM_KEEP {
+                            kept.extend_from_slice(&data);
+                        }
+                    }
+                },
+                ChannelMsg::ExtendedData { data, .. } => {
+                    if err.len() < STREAM_KEEP {
+                        err.extend_from_slice(&data);
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                _ => {}
+            }
+        }
+        let _ = session
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(StreamOut {
+            code,
+            stdout: String::from_utf8_lossy(&kept).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+            sink_closed,
+        })
+    }
     /// Like `run_with` but a non-zero exit is an answer, not an error.
     async fn run_code(&self, command: &str, limit: Duration) -> Result<ExecOut, RuntimeError> {
         self.exec(command, None, limit).await
     }
 }
+
+/// What a streamed command left behind. Output that went to a sink is not kept.
+struct StreamOut {
+    code: Option<u32>,
+    stdout: String,
+    stderr: String,
+    /// The receiver of the stdout went away, so the command was cut off.
+    sink_closed: bool,
+}
+
+/// How much stdout (without a sink) and stderr a streamed command may keep.
+const STREAM_KEEP: usize = 64 * 1024;
 
 struct ExecOut {
     code: Option<u32>,

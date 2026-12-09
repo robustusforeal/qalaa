@@ -28,6 +28,10 @@ pub enum Kind {
     Deploy,
     Rollback,
     Test,
+    /// A scheduled or manual backup failed. pp_id and pp name the backup target.
+    BackupFailed,
+    DrillFailed,
+    AuditExportFailed,
 }
 
 impl Kind {
@@ -36,6 +40,9 @@ impl Kind {
             Kind::Deploy => "mail.subject.deploy_failed",
             Kind::Rollback => "mail.subject.rollback_failed",
             Kind::Test => "mail.subject.test",
+            Kind::BackupFailed => "mail.subject.backup_failed",
+            Kind::DrillFailed => "mail.subject.drill_failed",
+            Kind::AuditExportFailed => "mail.subject.audit_export_failed",
         }
     }
 }
@@ -115,11 +122,12 @@ fn section(l: Locale, a: &FailureAlert, link: &str, safe_error: &str) -> String 
 /// Subject and body, in Arabic and then English. The error summary is the deploy error
 /// with every env value replaced, cut to one short line. Logs are never included.
 pub fn compose(a: &FailureAlert, public_url: Option<&str>, env: &[(String, String)]) -> Mail {
-    let link = format!(
-        "{}/apps/{}",
-        public_url.unwrap_or("").trim_end_matches('/'),
-        a.app_id
-    );
+    let base = public_url.unwrap_or("").trim_end_matches('/');
+    let link = match a.kind {
+        Kind::BackupFailed | Kind::DrillFailed => format!("{base}/backups"),
+        Kind::AuditExportFailed => format!("{base}/backups/audit"),
+        Kind::Deploy | Kind::Rollback | Kind::Test => format!("{base}/apps/{}", a.app_id),
+    };
     let safe_error = one_line(&redact(&a.error, env), MAX_ERROR_CHARS);
     let key = a.kind.subject_key();
     Mail {
@@ -291,10 +299,11 @@ pub fn spawn_failure(st: &AppState, alert: FailureAlert, env: Vec<(String, Strin
 pub fn spawn_send(st: &AppState, alert: FailureAlert, mail: Mail) {
     let st = st.clone();
     tokio::spawn(async move {
-        let resource = if alert.kind == Kind::Test {
-            "alerts".to_owned()
-        } else {
-            format!("app:{}", alert.app_id)
+        let resource = match alert.kind {
+            Kind::Test => "alerts".to_owned(),
+            Kind::BackupFailed | Kind::DrillFailed => format!("backup-target:{}", alert.app_id),
+            Kind::AuditExportFailed => "audit-export".to_owned(),
+            Kind::Deploy | Kind::Rollback => format!("app:{}", alert.app_id),
         };
         let (action, outcome, detail) = match st.alerts.send(&mail).await {
             Ok(()) => (

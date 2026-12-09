@@ -6,7 +6,7 @@ members = ["crates/qalaa-core", "crates/qalaa-ssh", "crates/qalaa-web", "crates/
 version = "0.0.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-rust-version = "1.88"
+rust-version = "1.89"
 repository = "https://github.com/robustusforeal/qalaa"
 
 [workspace.dependencies]

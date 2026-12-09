@@ -12,6 +12,12 @@ pub enum Action {
     ManageApps,
     /// Send the test alert mail. Owner only.
     ManageAlerts,
+    /// See backups, drills and the audit export status.
+    ViewBackups,
+    /// Storage settings, targets, "back up now" and "restore drill now".
+    ManageBackups,
+    /// Download a decrypted backup. Owner only.
+    DownloadBackups,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -27,6 +33,9 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewApps => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageApps => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAlerts => matches!(role, Role::Owner),
+        Action::ViewBackups => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
+        Action::ManageBackups => matches!(role, Role::Owner | Role::Admin),
+        Action::DownloadBackups => matches!(role, Role::Owner),
     }
 }
 
@@ -62,6 +71,22 @@ mod tests {
         assert!(require(Role::Owner, Action::ManageAlerts).is_ok());
         assert_eq!(require(Role::Admin, Action::ManageAlerts), Err(Forbidden));
         assert_eq!(require(Role::Viewer, Action::ManageAlerts), Err(Forbidden));
+    }
+
+    #[test]
+    fn backups_are_read_only_for_viewers_and_downloads_are_owner_only() {
+        assert!(require(Role::Viewer, Action::ViewBackups).is_ok());
+        assert_eq!(require(Role::Viewer, Action::ManageBackups), Err(Forbidden));
+        assert!(require(Role::Admin, Action::ManageBackups).is_ok());
+        assert_eq!(
+            require(Role::Admin, Action::DownloadBackups),
+            Err(Forbidden)
+        );
+        assert_eq!(
+            require(Role::Viewer, Action::DownloadBackups),
+            Err(Forbidden)
+        );
+        assert!(require(Role::Owner, Action::DownloadBackups).is_ok());
     }
 
     #[test]

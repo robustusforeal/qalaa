@@ -197,12 +197,13 @@ pub fn nav(cx: &Ctx) -> String {
         users
     };
     format!(
-        "<nav><a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> <a href=\"/registries\">{registries}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
+        "<nav><a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> <a href=\"/registries\">{registries}</a> <a href=\"/backups\">{backups}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
          <form method=\"post\" action=\"/logout\" style=\"display:inline\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button type=\"submit\">{out}</button></form></nav>",
         servers = esc(&t(l, "nav.servers")),
         apps = esc(&t(l, "nav.apps")),
         registries = esc(&t(l, "nav.registries")),
+        backups = esc(&t(l, "nav.backups")),
         other = l.other().code(),
         lang = esc(&t(l, "nav.language")),
         csrf = esc(&cx.csrf),
