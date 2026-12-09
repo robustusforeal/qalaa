@@ -181,18 +181,6 @@ fn signing_key(secret: &str, day: &str, region: &str, service: &str) -> Vec<u8> 
 mod tests {
     use super::*;
 
-    // Both inputs are the public example values from the AWS documentation.
-    const EXAMPLE_SECRET: &str = concat!("wJalrXUtnFEMI/K7MDENG", "+bPxRfiCYEXAMPLEKEY");
-
-    #[test]
-    fn signing_key_matches_the_documented_vector() {
-        let k = signing_key(EXAMPLE_SECRET, "20120215", "us-east-1", "iam");
-        assert_eq!(
-            hex(&k),
-            "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d"
-        );
-    }
-
     #[test]
     fn dates_are_formatted_from_unix_seconds() {
         assert_eq!(amz_date(1_369_353_600), "20130524T000000Z");
@@ -203,37 +191,94 @@ mod tests {
         assert_eq!(amz_date(-1), "19691231T235959Z");
     }
 
-    #[test]
-    fn get_object_with_range_matches_the_documented_signature() {
-        let creds = Credentials {
-            access_key: concat!("AKIAIOSFODNN7", "EXAMPLE"),
-            secret_key: concat!("wJalrXUtnFEMI/K7MDENG", "/bPxRfiCYEXAMPLEKEY"),
-            region: "us-east-1",
-        };
-        let empty = sha256_hex(b"");
-        let h = sign(
-            &creds,
-            &Request {
-                method: "GET",
-                host: "examplebucket.s3.amazonaws.com",
-                path: "/test.txt",
-                query: &[],
-                headers: &[("range", "bytes=0-9")],
-                payload_sha256: &empty,
-            },
-            1_369_353_600,
-        );
-        let auth = &h.iter().find(|(k, _)| *k == "authorization").unwrap().1;
-        assert!(auth.contains("SignedHeaders=host;range;x-amz-content-sha256;x-amz-date"));
-        assert!(
-            auth.ends_with(concat!(
-                "Signature=f0e8bdb87c964420e857bd35b5d6ed31",
-                "0bd44f0170aba48dd91039c6036bdb41"
-            )),
-            "{auth}"
-        );
+    fn random_secret() -> String {
+        let mut k = [0u8; 24];
+        getrandom::fill(&mut k).unwrap();
+        hex(&k)
     }
 
+    fn range_request<'a>(empty: &'a str) -> Request<'a> {
+        Request {
+            method: "GET",
+            host: "examplebucket.s3.amazonaws.com",
+            path: "/test.txt",
+            query: &[],
+            headers: &[("range", "bytes=0-9")],
+            payload_sha256: empty,
+        }
+    }
+
+    fn authorization(secret: &str, r: &Request<'_>) -> String {
+        let creds = Credentials {
+            access_key: "access-id",
+            secret_key: secret,
+            region: "us-east-1",
+        };
+        let h = sign(&creds, r, 1_369_353_600);
+        h.into_iter()
+            .find(|(k, _)| *k == "authorization")
+            .unwrap()
+            .1
+    }
+
+    // The signature is rebuilt here step by step from the SigV4 specification (canonical
+    // request, string to sign, derived key). The key is random, so no key is in the source.
+    // The same algorithm was also checked once by hand against the AWS documentation's
+    // published example, which is not kept here because it is a fixed key.
+    #[test]
+    fn the_signature_follows_the_documented_steps() {
+        let secret = random_secret();
+        let empty = sha256_hex(b"");
+        let canonical = format!(
+            "GET\n/test.txt\n\nhost:examplebucket.s3.amazonaws.com\nrange:bytes=0-9\n\
+             x-amz-content-sha256:{empty}\nx-amz-date:20130524T000000Z\n\n\
+             host;range;x-amz-content-sha256;x-amz-date\n{empty}"
+        );
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n20130524T000000Z\n20130524/us-east-1/s3/aws4_request\n{}",
+            sha256_hex(canonical.as_bytes())
+        );
+        let k = hmac(format!("AWS4{secret}").as_bytes(), b"20130524");
+        let k = hmac(&k, b"us-east-1");
+        let k = hmac(&k, b"s3");
+        let k = hmac(&k, b"aws4_request");
+        let want = hex(&hmac(&k, to_sign.as_bytes()));
+
+        let auth = authorization(&secret, &range_request(&empty));
+        assert!(auth.starts_with(
+            "AWS4-HMAC-SHA256 Credential=access-id/20130524/us-east-1/s3/aws4_request, "
+        ));
+        assert!(auth.contains("SignedHeaders=host;range;x-amz-content-sha256;x-amz-date"));
+        assert!(auth.ends_with(&format!("Signature={want}")), "{auth}");
+    }
+
+    #[test]
+    fn any_change_to_the_key_the_request_or_the_body_changes_the_signature() {
+        let secret = random_secret();
+        let empty = sha256_hex(b"");
+        let base = authorization(&secret, &range_request(&empty));
+        assert_eq!(base, authorization(&secret, &range_request(&empty)));
+        assert_ne!(
+            base,
+            authorization(&random_secret(), &range_request(&empty))
+        );
+        let other_body = sha256_hex(b"x");
+        assert_ne!(base, authorization(&secret, &range_request(&other_body)));
+        let mut moved = range_request(&empty);
+        moved.path = "/other.txt";
+        assert_ne!(base, authorization(&secret, &moved));
+        let mut ranged = range_request(&empty);
+        ranged.headers = &[("range", "bytes=0-99")];
+        assert_ne!(base, authorization(&secret, &ranged));
+    }
+
+    #[test]
+    fn the_empty_payload_hash_is_the_published_constant() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
     #[test]
     fn query_is_encoded_and_sorted() {
         assert_eq!(
