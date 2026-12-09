@@ -1,0 +1,391 @@
+//! The deploy state machine, independent of how the runtime talks to the server.
+//! Order: pull, start the new container, poll health, then stop the old one. If the new
+//! container never becomes healthy, the old one is left running and the new one is
+//! removed after its logs are captured.
+
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::deploy::{ContainerSpec, HealthTarget};
+use crate::runtime::{Health, Runtime};
+
+const MAX_LOG_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Timing {
+    pub health_timeout: Duration,
+    pub poll_interval: Duration,
+    pub log_tail: u32,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            health_timeout: Duration::from_secs(60),
+            poll_interval: Duration::from_secs(2),
+            log_tail: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub spec: ContainerSpec,
+    pub health: HealthTarget,
+    /// The container serving traffic now, if any. Stopped only after the new one is healthy.
+    pub old_container: Option<String>,
+}
+
+/// Why a deploy failed. The code is stable and stored with the deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Pull,
+    Start,
+    /// The new container stopped before it became healthy.
+    Exited,
+    HealthTimeout,
+}
+
+impl Failure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Failure::Pull => "pull_failed",
+            Failure::Start => "start_failed",
+            Failure::Exited => "container_exited",
+            Failure::HealthTimeout => "health_timeout",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub result: Result<(), Failure>,
+    /// Operator-facing detail for a failure, or a note when the old container could not
+    /// be stopped after a successful switch. Never contains env values.
+    pub detail: Option<String>,
+    /// Container output saved when the new container failed.
+    pub logs: Option<String>,
+}
+
+/// Replaces every env value of three or more characters. Shorter values are left alone
+/// because blanking "1" would destroy the log, and they carry no secret worth a guess.
+pub fn redact(text: &str, env: &[(String, String)]) -> String {
+    let mut out = text.to_owned();
+    for (_, v) in env {
+        if v.chars().count() >= 3 {
+            out = out.replace(v.as_str(), "[redacted]");
+        }
+    }
+    if out.len() > MAX_LOG_BYTES {
+        let mut cut = out.len() - MAX_LOG_BYTES;
+        while !out.is_char_boundary(cut) {
+            cut += 1;
+        }
+        out = out.split_off(cut);
+    }
+    out
+}
+
+fn failed(f: Failure, detail: impl Into<String>, logs: Option<String>) -> Outcome {
+    Outcome {
+        result: Err(f),
+        detail: Some(detail.into()),
+        logs,
+    }
+}
+
+/// Captures logs, removes the new container and reports the failure. The old container
+/// is never touched here.
+async fn abandon<R: Runtime>(
+    rt: &R,
+    plan: &Plan,
+    timing: &Timing,
+    f: Failure,
+    detail: String,
+) -> Outcome {
+    let mut detail = detail;
+    let logs = match rt.logs(&plan.spec.name, timing.log_tail).await {
+        Ok(l) => Some(redact(&l, &plan.spec.env)),
+        Err(e) => {
+            detail.push_str(&format!("; logs unavailable: {e}"));
+            None
+        }
+    };
+    if let Err(e) = rt.remove(&plan.spec.name).await {
+        detail.push_str(&format!("; new container not removed: {e}"));
+    }
+    failed(f, detail, logs)
+}
+
+pub async fn run<R: Runtime>(rt: &R, plan: &Plan, timing: &Timing) -> Outcome {
+    if let Err(e) = rt.pull(&plan.spec.image).await {
+        return failed(Failure::Pull, e.to_string(), None);
+    }
+    if let Err(e) = rt.start(&plan.spec).await {
+        // A half-created container may exist: clear it so the name is free.
+        let _ = rt.remove(&plan.spec.name).await;
+        return failed(Failure::Start, e.to_string(), None);
+    }
+
+    let deadline = Instant::now() + timing.health_timeout;
+    loop {
+        let last = match rt.health(&plan.spec.name, &plan.health).await {
+            Ok(Health::Healthy) => break,
+            Ok(Health::Gone) => {
+                return abandon(rt, plan, timing, Failure::Exited, "container exited".into()).await;
+            }
+            Ok(Health::NotReady(why)) => why,
+            // A flaky connection is not proof the app is down: keep polling until the deadline.
+            Err(e) => e.to_string(),
+        };
+        if Instant::now() >= deadline {
+            let msg = format!("not healthy within {:?}: {last}", timing.health_timeout);
+            return abandon(rt, plan, timing, Failure::HealthTimeout, msg).await;
+        }
+        tokio::time::sleep(timing.poll_interval).await;
+    }
+
+    let mut note = None;
+    if let Some(old) = &plan.old_container {
+        let stopped = match rt.stop(old).await {
+            Ok(()) => rt.remove(old).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = stopped {
+            note = Some(format!("old container not stopped: {e}"));
+        }
+    }
+    Outcome {
+        result: Ok(()),
+        detail: note,
+        logs: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::runtime::RuntimeError;
+
+    /// Records every call and answers health from a script.
+    struct Fake {
+        calls: Mutex<Vec<String>>,
+        health: Mutex<Vec<Health>>,
+        fail_pull: bool,
+        fail_start: bool,
+        fail_stop: bool,
+    }
+
+    impl Fake {
+        fn new(health: Vec<Health>) -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                health: Mutex::new(health),
+                fail_pull: false,
+                fail_start: false,
+                fail_stop: false,
+            }
+        }
+        fn log(&self, s: String) {
+            self.calls.lock().unwrap().push(s);
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn did(&self, s: &str) -> bool {
+            self.calls().iter().any(|c| c == s)
+        }
+    }
+
+    impl Runtime for Fake {
+        async fn engine_version(&self) -> Result<String, RuntimeError> {
+            Ok("test".into())
+        }
+        async fn pull(&self, image: &str) -> Result<(), RuntimeError> {
+            self.log(format!("pull {image}"));
+            if self.fail_pull {
+                return Err(RuntimeError::Command("pull denied".into()));
+            }
+            Ok(())
+        }
+        async fn start(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
+            self.log(format!("start {}", spec.name));
+            if self.fail_start {
+                return Err(RuntimeError::Command("no space".into()));
+            }
+            Ok(())
+        }
+        async fn health(&self, c: &str, _: &HealthTarget) -> Result<Health, RuntimeError> {
+            self.log(format!("health {c}"));
+            let mut h = self.health.lock().unwrap();
+            Ok(if h.len() > 1 {
+                h.remove(0)
+            } else {
+                h[0].clone()
+            })
+        }
+        async fn logs(&self, c: &str, _: u32) -> Result<String, RuntimeError> {
+            self.log(format!("logs {c}"));
+            Ok("boot ok\nDB_PASSWORD=hunter2hunter2 rejected".into())
+        }
+        async fn stop(&self, c: &str) -> Result<(), RuntimeError> {
+            self.log(format!("stop {c}"));
+            if self.fail_stop {
+                return Err(RuntimeError::Command("busy".into()));
+            }
+            Ok(())
+        }
+        async fn remove(&self, c: &str) -> Result<(), RuntimeError> {
+            self.log(format!("remove {c}"));
+            Ok(())
+        }
+    }
+
+    fn plan() -> Plan {
+        Plan {
+            spec: ContainerSpec {
+                name: "new".into(),
+                image: "r@sha256:x".into(),
+                env: vec![("DB_PASSWORD".into(), "hunter2hunter2".into())],
+            },
+            health: HealthTarget {
+                port: 80,
+                path: "/".into(),
+            },
+            old_container: Some("old".into()),
+        }
+    }
+
+    fn fast() -> Timing {
+        Timing {
+            health_timeout: Duration::from_millis(40),
+            poll_interval: Duration::from_millis(2),
+            log_tail: 50,
+        }
+    }
+
+    #[tokio::test]
+    async fn healthy_deploy_stops_the_old_container_last() {
+        let rt = Fake::new(vec![Health::NotReady("starting".into()), Health::Healthy]);
+        let out = run(&rt, &plan(), &fast()).await;
+        assert!(out.result.is_ok() && out.detail.is_none());
+        let calls = rt.calls();
+        assert_eq!(calls[0], "pull r@sha256:x");
+        assert_eq!(calls[1], "start new");
+        assert_eq!(&calls[calls.len() - 2..], ["stop old", "remove old"]);
+        assert!(!rt.did("remove new"), "the new container must survive");
+        let first_health = calls.iter().position(|c| c.starts_with("health")).unwrap();
+        let stop = calls.iter().position(|c| c == "stop old").unwrap();
+        assert!(first_health < stop, "old stops only after a health check");
+    }
+
+    #[tokio::test]
+    async fn never_healthy_times_out_and_keeps_the_old_container() {
+        let rt = Fake::new(vec![Health::NotReady("connection refused".into())]);
+        let out = run(&rt, &plan(), &fast()).await;
+        assert_eq!(out.result, Err(Failure::HealthTimeout));
+        assert!(out.detail.unwrap().contains("connection refused"));
+        assert!(!rt.did("stop old") && !rt.did("remove old"));
+        assert!(rt.did("remove new"));
+        let calls = rt.calls();
+        let logs = calls.iter().position(|c| c == "logs new").unwrap();
+        let rm = calls.iter().position(|c| c == "remove new").unwrap();
+        assert!(logs < rm, "logs are saved before the container is removed");
+    }
+
+    #[tokio::test]
+    async fn exited_container_fails_fast_and_keeps_the_old_one() {
+        let rt = Fake::new(vec![Health::Gone]);
+        let out = run(&rt, &plan(), &fast()).await;
+        assert_eq!(out.result, Err(Failure::Exited));
+        assert_eq!(
+            rt.calls()
+                .iter()
+                .filter(|c| c.starts_with("health"))
+                .count(),
+            1
+        );
+        assert!(!rt.did("stop old"));
+        assert!(rt.did("remove new"));
+    }
+
+    #[tokio::test]
+    async fn saved_logs_never_hold_env_values() {
+        let rt = Fake::new(vec![Health::Gone]);
+        let out = run(&rt, &plan(), &fast()).await;
+        let logs = out.logs.unwrap();
+        assert!(logs.contains("boot ok") && logs.contains("[redacted]"));
+        assert!(!logs.contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn pull_failure_starts_nothing() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.fail_pull = true;
+        let out = run(&rt, &plan(), &fast()).await;
+        assert_eq!(out.result, Err(Failure::Pull));
+        assert_eq!(rt.calls(), ["pull r@sha256:x"]);
+    }
+
+    #[tokio::test]
+    async fn start_failure_clears_the_name_and_keeps_the_old_one() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.fail_start = true;
+        let out = run(&rt, &plan(), &fast()).await;
+        assert_eq!(out.result, Err(Failure::Start));
+        assert!(rt.did("remove new") && !rt.did("stop old"));
+    }
+
+    #[tokio::test]
+    async fn old_container_that_will_not_stop_is_reported_not_hidden() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.fail_stop = true;
+        let out = run(&rt, &plan(), &fast()).await;
+        assert!(out.result.is_ok());
+        assert!(out.detail.unwrap().contains("old container not stopped"));
+    }
+
+    #[tokio::test]
+    async fn first_deploy_has_no_old_container() {
+        let rt = Fake::new(vec![Health::Healthy]);
+        let mut p = plan();
+        p.old_container = None;
+        assert!(run(&rt, &p, &fast()).await.result.is_ok());
+        assert!(!rt.calls().iter().any(|c| c.starts_with("stop")));
+    }
+
+    #[test]
+    fn every_stored_code_and_status_is_translated() {
+        use crate::i18n::{AR_JSON, EN_JSON, parse};
+        let failures = [
+            Failure::Pull,
+            Failure::Start,
+            Failure::Exited,
+            Failure::HealthTimeout,
+        ];
+        let codes = failures.iter().map(|f| f.code()).chain([
+            "interrupted",
+            "env_unreadable",
+            "invalid_config",
+        ]);
+        let statuses = ["pending", "running", "succeeded", "failed"];
+        let keys = codes
+            .map(|c| format!("deploy.code.{c}"))
+            .chain(statuses.map(|s| format!("deploy.status.{s}")));
+        let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
+        for k in keys {
+            assert!(ar.contains_key(&k) && en.contains_key(&k), "{k}");
+        }
+    }
+
+    #[test]
+    fn redact_skips_tiny_values_and_caps_size() {
+        let env = vec![("A".into(), "1".into()), ("B".into(), "secret".into())];
+        assert_eq!(redact("a=1 secret", &env), "a=1 [redacted]");
+        let big = "x".repeat(MAX_LOG_BYTES + 100);
+        assert_eq!(redact(&big, &[]).len(), MAX_LOG_BYTES);
+    }
+}
