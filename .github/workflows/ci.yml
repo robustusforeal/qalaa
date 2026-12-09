@@ -41,6 +41,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: System libraries for the proxy (OpenSSL)
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+
       - name: Format
         run: cargo fmt --all --check
 
@@ -49,6 +52,11 @@ jobs:
 
       - name: Test (includes the Postgres audit-log test)
         run: cargo test --workspace -- --include-ignored
+
+      - name: Proxy (Unix only code, built and tested on Linux)
+        run: |
+          cargo build -p qalaa-proxy
+          cargo test -p qalaa-proxy
 
       - name: Missing translation keys
         run: |

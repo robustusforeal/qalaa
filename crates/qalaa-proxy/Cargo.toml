@@ -1,15 +1,24 @@
 [package]
 name = "qalaa-proxy"
-description = "Qalaa reverse proxy (Pingora). Phase 0 stub: health route only. Unix only."
+description = "Qalaa reverse proxy (Pingora): versioned route file, TLS with SNI, ACME HTTP-01. The server part is Unix only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# Everything except the Pingora service is platform neutral, so its logic is testable on
+# Windows too.
 [dependencies]
+qalaa-core.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true }
+tracing-subscriber = { workspace = true }
+instant-acme = { version = "0.8", default-features = false, features = ["ring", "hyper-rustls"] }
 
 [target.'cfg(unix)'.dependencies]
-pingora = { version = "0.9", default-features = false, features = ["proxy"] }
+pingora = { version = "0.9", default-features = false, features = ["proxy", "openssl"] }
 async-trait = "0.1"
 bytes = "1"
 
