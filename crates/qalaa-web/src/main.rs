@@ -25,6 +25,13 @@ mod server {
         let cfg = Config::from_env();
         cfg.validate(addr)?;
 
+        let stale = qalaa_core::apps::fail_interrupted(&pool).await?;
+        if stale > 0 {
+            tracing::warn!(
+                "{stale} deploy(s) were interrupted by the last stop and are marked failed"
+            );
+        }
+
         web::announce_setup_token(&pool, &bind).await?;
 
         let leptos = LeptosOptions::builder()

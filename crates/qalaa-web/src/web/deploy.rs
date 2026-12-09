@@ -1,0 +1,221 @@
+//! The deploy button. The handler only records the deployment and answers; the work
+//! runs in a background task, so no request is held open on a slow image pull.
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::apps::{self, AppRecord, Begin, Finish};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo};
+use qalaa_core::deploy_flow::{self, Plan, Timing};
+use qalaa_core::role::Role;
+use qalaa_core::store::{self, ServerRecord};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::ctx::Ctx;
+use super::html::{alert, page, redirect};
+use super::servers::docker_of;
+use super::state::AppState;
+
+#[derive(Deserialize)]
+pub struct DeployForm {
+    digest: String,
+    key: String,
+}
+
+fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
+    page(
+        cx.locale,
+        status,
+        "error.title",
+        &nav(cx),
+        &alert(cx.locale, key),
+    )
+}
+
+pub async fn deploy_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<DeployForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let digest = match Digest::parse(f.digest.trim()) {
+        Ok(d) => d,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    let key = f.key.trim();
+    if !(8..=128).contains(&key.len()) {
+        return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "deploy.bad_key");
+    }
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("get app failed: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let server = match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("get server failed: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let begin = apps::begin_deployment(&st.pool, id, digest.as_str(), key, a.info.user_id).await;
+    match begin {
+        Ok(Begin::Started(dep)) => {
+            audit(
+                &st,
+                who(a),
+                actions::DEPLOY_START,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "deployment": dep, "digest": digest.as_str() }),
+            )
+            .await;
+            let job = Job {
+                app,
+                server,
+                dep,
+                digest,
+                actor: who(a),
+            };
+            tokio::spawn(run_job(st.clone(), job));
+            redirect(&format!("/apps/{id}"))
+        }
+        // A repeated submit: show the deployment that already exists.
+        Ok(Begin::Replay(_)) => redirect(&format!("/apps/{id}")),
+        Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
+        Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
+        Err(e) => {
+            tracing::error!("begin deployment failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+struct Job {
+    app: AppRecord,
+    server: ServerRecord,
+    dep: Uuid,
+    digest: Digest,
+    actor: Option<(Uuid, Role)>,
+}
+
+/// What to record when the run ends.
+struct Recorded {
+    code: Option<&'static str>,
+    error: Option<String>,
+    logs: Option<String>,
+}
+
+impl Recorded {
+    fn failed(code: &'static str, error: &str) -> Self {
+        Self {
+            code: Some(code),
+            error: Some(error.to_owned()),
+            logs: None,
+        }
+    }
+}
+
+async fn run_job(st: AppState, job: Job) {
+    let resource = format!("app:{}", job.app.id);
+    match apps::mark_running(&st.pool, job.dep).await {
+        Ok(true) => {}
+        other => {
+            tracing::error!("deployment {} could not start: {other:?}", job.dep);
+            return;
+        }
+    }
+    let container = AppName::parse(&job.app.name)
+        .map(|n| n.container_for(job.dep))
+        .unwrap_or_default();
+    let (ok, res) = execute(&st, &job, &container).await;
+    let finish = Finish {
+        id: job.dep,
+        app: job.app.id,
+        digest: job.digest.as_str(),
+        container: &container,
+        error_code: res.code,
+        error: res.error.as_deref(),
+        logs: res.logs.as_deref(),
+    };
+    match apps::finish_deployment(&st.pool, &finish, ok).await {
+        Ok(true) => {}
+        // The row stays pending or running until the next start marks it interrupted.
+        other => tracing::error!("deployment {} could not be recorded: {other:?}", job.dep),
+    }
+    audit(
+        &st,
+        job.actor,
+        actions::DEPLOY_FINISH,
+        &resource,
+        if ok { Outcome::Success } else { Outcome::Failure },
+        serde_json::json!({ "deployment": job.dep, "digest": job.digest.as_str(), "code": res.code }),
+    )
+    .await;
+}
+
+async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) {
+    let app = &job.app;
+    let Ok(repo) = ImageRepo::parse(&app.image_repo) else {
+        return (
+            false,
+            Recorded::failed("invalid_config", "stored image is invalid"),
+        );
+    };
+    let env = match apps::open_env(&st.vault, app.id, &app.env_enc) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("cannot open the env of app {}: {e}", app.id);
+            return (
+                false,
+                Recorded::failed("env_unreadable", "stored environment cannot be decrypted"),
+            );
+        }
+    };
+    let plan = Plan {
+        spec: ContainerSpec {
+            name: container.to_owned(),
+            image: repo.with_digest(&job.digest),
+            env,
+        },
+        health: HealthTarget {
+            port: app.internal_port,
+            path: app.health_path.clone(),
+        },
+        old_container: app.current_container.clone(),
+    };
+    let out = deploy_flow::run(&docker_of(&job.server), &plan, &Timing::default()).await;
+    match out.result {
+        Ok(()) => (
+            true,
+            Recorded {
+                code: None,
+                error: out.detail,
+                logs: None,
+            },
+        ),
+        Err(f) => (
+            false,
+            Recorded {
+                code: Some(f.code()),
+                error: out.detail,
+                logs: out.logs,
+            },
+        ),
+    }
+}

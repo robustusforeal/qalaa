@@ -31,19 +31,24 @@ enum Status {
     Unreachable,
 }
 
-async fn check_status(rec: ServerRecord) -> Status {
-    let docker = SshDocker::new(
+/// The pinned SSH connection for a stored server.
+pub fn docker_of(rec: &ServerRecord) -> SshDocker {
+    SshDocker::new(
         SshTarget {
-            host: rec.host,
+            host: rec.host.clone(),
             port: rec.port,
-            user: rec.ssh_user,
-            pinned_fingerprint: rec.host_key_fingerprint,
+            user: rec.ssh_user.clone(),
+            pinned_fingerprint: rec.host_key_fingerprint.clone(),
         },
         KeyFiles {
-            private_key: PathBuf::from(rec.ssh_key_path),
+            private_key: PathBuf::from(&rec.ssh_key_path),
             passphrase_file: None,
         },
-    );
+    )
+}
+
+async fn check_status(rec: ServerRecord) -> Status {
+    let docker = docker_of(&rec);
     match tokio::time::timeout(STATUS_TIMEOUT, docker.engine_version()).await {
         Ok(Ok(v)) => Status::Online(v),
         Ok(Err(RuntimeError::HostKey(_))) => Status::HostKeyRefused,
@@ -394,6 +399,18 @@ pub async fn remove_post(
             redirect("/")
         }
         Ok(false) => not_found(cx.locale),
+        Err(e)
+            if e.as_database_error()
+                .is_some_and(|d| d.is_foreign_key_violation()) =>
+        {
+            page(
+                cx.locale,
+                StatusCode::CONFLICT,
+                "error.title",
+                &nav(&cx),
+                &alert(cx.locale, "servers.has_apps"),
+            )
+        }
         Err(e) => {
             tracing::error!("remove server failed: {e}");
             internal(cx.locale)

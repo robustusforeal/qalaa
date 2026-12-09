@@ -87,6 +87,14 @@ pub fn field(
     )
 }
 
+pub fn textarea(locale: Locale, label_key: &str, name: &str, value: &str, extra: &str) -> String {
+    format!(
+        "<p><label>{label}<br><textarea name=\"{name}\" rows=\"6\" cols=\"60\" {extra}>{value}</textarea></label></p>",
+        label = esc(&t(locale, label_key)),
+        value = esc(value),
+    )
+}
+
 pub fn submit(locale: Locale, key: &str) -> String {
     format!(
         "<p><button type=\"submit\">{}</button></p>",
