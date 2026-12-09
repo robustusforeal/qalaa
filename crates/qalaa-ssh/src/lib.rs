@@ -42,6 +42,16 @@ pub enum HandlerError {
     Ssh(#[from] russh::Error),
 }
 
+fn fingerprint_of(key: &PublicKeyOrCertificate) -> Result<String, HostKeyError> {
+    match key {
+        PublicKeyOrCertificate::PublicKey { key, .. } => {
+            Ok(key.fingerprint(russh::keys::HashAlg::Sha256).to_string())
+        }
+        // Certificates are not accepted: pinning is by raw key fingerprint only.
+        PublicKeyOrCertificate::Certificate(_) => Err(HostKeyError::Unsupported),
+    }
+}
+
 impl Handler for PinnedHandler {
     type Error = HandlerError;
 
@@ -49,15 +59,57 @@ impl Handler for PinnedHandler {
         &mut self,
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let actual = match key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => {
-                key.fingerprint(russh::keys::HashAlg::Sha256).to_string()
-            }
-            // Certificates are not accepted: pinning is by raw key fingerprint only.
-            PublicKeyOrCertificate::Certificate(_) => return Err(HostKeyError::Unsupported.into()),
-        };
-        verify_pin(&self.pinned, &actual)?;
+        verify_pin(&self.pinned, &fingerprint_of(key)?)?;
         Ok(true)
+    }
+}
+
+/// Records the offered host key and then refuses the connection, so nothing is
+/// authenticated or sent. Used once, when the operator adds a server.
+struct ProbeHandler {
+    seen: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Handler for ProbeHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        if let Ok(fp) = fingerprint_of(key) {
+            *self
+                .seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fp);
+        }
+        Ok(false)
+    }
+}
+
+/// Connects once without trusting anything and returns the host key fingerprint
+/// (`SHA256:...`) for the operator to confirm and pin.
+pub async fn fetch_host_key_fingerprint(host: &str, port: u16) -> Result<String, RuntimeError> {
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let config = Arc::new(client::Config {
+        inactivity_timeout: Some(Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let handler = ProbeHandler { seen: seen.clone() };
+    let attempt = tokio::time::timeout(
+        Duration::from_secs(10),
+        client::connect(config, (host, port), handler),
+    )
+    .await;
+    // The handler refuses the key on purpose, so an error is the normal outcome.
+    let fp = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    match (fp, attempt) {
+        (Some(fp), _) => Ok(fp),
+        (None, Err(_)) => Err(RuntimeError::Connection("connection timed out".into())),
+        (None, Ok(_)) => Err(RuntimeError::Connection("no host key offered".into())),
     }
 }
 
@@ -149,5 +201,42 @@ impl Runtime for SshDocker {
     async fn engine_version(&self) -> Result<String, RuntimeError> {
         self.run("docker version --format '{{.Server.Version}}'")
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::PrivateKey;
+    use russh::keys::ssh_key::private::Ed25519Keypair;
+
+    fn offered(seed: u8) -> PublicKeyOrCertificate {
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
+        PublicKeyOrCertificate::PublicKey {
+            key: key.public_key().clone(),
+            hash_alg: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn host_key_mismatch_blocks_connect() {
+        let pinned = fingerprint_of(&offered(1)).unwrap();
+        let mut h = PinnedHandler { pinned };
+        assert!(matches!(
+            h.check_server_key(&offered(2)).await,
+            Err(HandlerError::Host(HostKeyError::Mismatch { .. }))
+        ));
+        assert!(h.check_server_key(&offered(1)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn unpinned_target_blocks_connect() {
+        let mut h = PinnedHandler {
+            pinned: String::new(),
+        };
+        assert!(matches!(
+            h.check_server_key(&offered(1)).await,
+            Err(HandlerError::Host(HostKeyError::NotPinned))
+        ));
     }
 }
