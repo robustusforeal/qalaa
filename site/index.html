@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qalaa: self-hosted PaaS in Rust</title>
+<meta name="description" content="Qalaa is an open-source, self-hosted PaaS written in Rust. It deploys apps to your own servers over SSH, with no agent installed on them. Pre-alpha, AGPL-3.0.">
+<link rel="canonical" href="https://qalaa.cloud/">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Qalaa">
+<meta property="og:title" content="Qalaa: self-hosted PaaS in Rust">
+<meta property="og:description" content="Deploy apps to your own servers over SSH, with no agent installed on them. Open source, AGPL-3.0, pre-alpha.">
+<meta property="og:url" content="https://qalaa.cloud/">
+<meta property="og:locale" content="en">
+<meta property="og:locale:alternate" content="ar">
+<meta property="og:image" content="https://qalaa.cloud/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<script>
+/* Pick the language before first paint: Arabic when the browser language starts with "ar". */
+(function () {
+  var d = document.documentElement;
+  var T = {
+    en: ["Qalaa: self-hosted PaaS in Rust", "Qalaa is an open-source, self-hosted PaaS written in Rust. It deploys apps to your own servers over SSH, with no agent installed on them. Pre-alpha, AGPL-3.0."],
+    ar: ["Qalaa: منصة نشر ذاتية الاستضافة بلغة Rust", "Qalaa منصة مفتوحة المصدر لنشر التطبيقات على خوادمك عبر SSH، دون أي وكيل (agent) على الخادم. مكتوبة بلغة Rust، بترخيص AGPL-3.0، وما زالت في مرحلة pre-alpha."]
+  };
+  window.setQalaaLang = function (l) {
+    d.lang = l;
+    d.dir = l === "ar" ? "rtl" : "ltr";
+    document.title = T[l][0];
+    var m = document.querySelector('meta[name="description"]');
+    if (m) m.setAttribute("content", T[l][1]);
+  };
+  setQalaaLang((navigator.language || "en").toLowerCase().indexOf("ar") === 0 ? "ar" : "en");
+})();
+</script>
+<style>
+:root {
+  --bg: #ffffff;
+  --text: #24324d;
+  --muted: #4a5873;
+  --link: #2f6fd0;
+  --gate: #f2b84b;
+  --on-gate: #24324d;
+  --rule: #c9d3e4;
+  --wall: #24324d;
+  --badge-bg: #fdf1d6;
+  --badge-text: #24324d;
+  --focus: #2f6fd0;
+  --radius: 6px;
+  --measure: 62ch;
+  --font-latin: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-ar: "Noto Naskh Arabic", "Droid Arabic Naskh", "Traditional Arabic", "Segoe UI", Tahoma, serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1419;
+    --text: #d6e0f5;
+    --muted: #a3b3cf;
+    --link: #6fb1ff;
+    --rule: #2b374b;
+    --wall: #2b3a55;
+    --badge-bg: rgba(242, 184, 75, .14);
+    --badge-text: #f2b84b;
+    --focus: #6fb1ff;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-latin);
+  font-size: 1.0625rem;
+  line-height: 1.65;
+}
+html[lang="ar"] body { font-family: var(--font-ar); font-size: 1.3rem; line-height: 1.9; }
+html[lang="ar"] .badge, html[lang="ar"] .status { font-size: 1.1rem; }
+html[lang="ar"] .brand, html[lang="ar"] .btn { font-size: 1.15rem; }
+
+/* One language visible at a time; every translated element carries its own lang attribute. */
+html[lang="en"] [lang="ar"], html[lang="ar"] [lang="en"] { display: none; }
+
+h1, h2, h3, p, ul, ol { margin: 0; }
+a { color: var(--link); text-underline-offset: .2em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
+.skip { position: absolute; inset-inline-start: 1rem; inset-block-start: -4rem; background: var(--gate); color: var(--on-gate); padding: .5rem 1rem; border-radius: var(--radius); z-index: 10; }
+.skip:focus { inset-block-start: 1rem; }
+
+.wrap { max-inline-size: 68rem; margin-inline: auto; padding-inline: 1.5rem; }
+.mark { display: block; color: var(--text); }
+
+/* Header */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-block-size: 4rem; }
+.brand { display: flex; align-items: center; gap: .6rem; color: var(--text); text-decoration: none; font-weight: 700; font-size: 1.25rem; letter-spacing: .02em; }
+.brand .mark { inline-size: 2rem; block-size: auto; }
+.top nav { display: flex; align-items: center; gap: 1.25rem; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+  min-block-size: 2.75rem; padding-inline: 1.25rem; border-radius: var(--radius);
+  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+  border: 2px solid transparent; transition: transform .12s ease;
+}
+.btn:active { transform: translateY(1px); }
+.btn-primary { background: var(--gate); color: var(--on-gate); }
+.btn-primary:hover { filter: brightness(1.06); }
+.btn-ghost { background: transparent; color: var(--text); border-color: var(--rule); }
+.btn-ghost:hover { border-color: var(--text); }
+.lang-toggle { min-block-size: 2.5rem; padding-inline: 1rem; }
+
+/* Hero */
+.hero { padding-block: 3.5rem 4rem; }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: center; gap: 3rem; }
+.badge { display: inline-block; padding: .25rem .85rem; border-radius: 999px; background: var(--badge-bg); color: var(--badge-text); border: 1px solid var(--gate); font-size: .95rem; font-weight: 600; line-height: 1.6; }
+.hero h1 { font-size: clamp(3.5rem, 9vw, 6.5rem); line-height: 1; letter-spacing: -.03em; margin-block: 1.1rem .9rem; }
+html[lang="ar"] .hero h1 { letter-spacing: 0; }
+.lede { font-size: clamp(1.25rem, 2.4vw, 1.6rem); line-height: 1.45; max-inline-size: 34ch; color: var(--text); }
+html[lang="ar"] .lede { line-height: 1.7; max-inline-size: 28ch; }
+.cta { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-start: 2rem; }
+.hero-mark { inline-size: min(100%, 17rem); block-size: auto; justify-self: center; }
+@media (prefers-reduced-motion: no-preference) {
+  .hero-mark { animation: rise .7s cubic-bezier(.16, 1, .3, 1) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+}
+
+/* The battlement band closes the hero */
+.battlement { block-size: 14px; background:
+  linear-gradient(var(--wall), var(--wall)) 0 100% / 100% 6px no-repeat,
+  repeating-linear-gradient(90deg, var(--wall) 0 24px, transparent 24px 44px) 0 0 / 100% 8px no-repeat; }
+
+/* Sections */
+section { padding-block: 4.5rem; }
+h2 { font-size: clamp(1.6rem, 3.2vw, 2.1rem); line-height: 1.2; letter-spacing: -.01em; margin-block-end: 1.5rem; }
+html[lang="ar"] h2 { letter-spacing: 0; line-height: 1.5; }
+.prose { display: grid; gap: 1.1rem; max-inline-size: var(--measure); }
+.prose .first { font-size: 1.3rem; line-height: 1.55; }
+html[lang="ar"] .prose .first { line-height: 1.85; }
+.honest { padding-inline-start: 1rem; border-inline-start: 4px solid var(--gate); color: var(--muted); }
+
+.features-note { color: var(--muted); max-inline-size: var(--measure); margin-block-end: 2.5rem; }
+.features { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem 3.5rem; }
+.features li { border-block-start: 2px solid var(--text); padding-block-start: 1rem; display: block; }
+.features h3 { font-size: 1.2rem; line-height: 1.35; margin-block-end: .4rem; }
+html[lang="ar"] .features h3 { line-height: 1.7; }
+.features p { color: var(--muted); max-inline-size: 46ch; }
+
+.road { list-style: none; padding: 0; margin-block-start: .5rem; max-inline-size: 46rem; }
+.road li { position: relative; padding-inline-start: 2.25rem; padding-block-end: 2.25rem; border-inline-start: 2px solid var(--rule); margin-inline-start: .6rem; }
+.road li:last-child { padding-block-end: 0; border-inline-start-color: transparent; }
+.road li::before { content: ""; position: absolute; inset-inline-start: -.8rem; inset-block-start: .35rem; inline-size: 1.25rem; block-size: 1.25rem; border-radius: 50%; background: var(--bg); border: 2px solid var(--rule); }
+.road li.done::before { background: var(--text); border-color: var(--text); }
+.road li.now::before { background: var(--gate); border-color: var(--gate); box-shadow: 0 0 0 4px var(--badge-bg); }
+.road h3 { font-size: 1.2rem; line-height: 1.4; display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .9rem; margin-block-end: .35rem; }
+.road h3 .name { display: inline; }
+.status { font-size: .9rem; font-weight: 600; padding: .05rem .6rem; border-radius: 999px; border: 1px solid var(--rule); color: var(--muted); }
+.now .status { background: var(--badge-bg); color: var(--badge-text); border-color: var(--gate); }
+.done .status { border-color: var(--text); color: var(--text); }
+.road p { color: var(--muted); max-inline-size: var(--measure); }
+
+.links-block { background: transparent; }
+.links { display: flex; flex-wrap: wrap; gap: .75rem; list-style: none; padding: 0; margin-block-start: 1.5rem; }
+
+footer { border-block-start: 1px solid var(--rule); padding-block: 2rem 3rem; color: var(--muted); font-size: .95rem; }
+footer .wrap { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; }
+footer .mark { inline-size: 1.75rem; block-size: auto; }
+
+@media (max-width: 760px) {
+  .wrap { padding-inline: 1.1rem; }
+  .hero { padding-block: 2rem 3rem; }
+  .hero .wrap { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  .hero-mark { inline-size: 9rem; justify-self: start; order: -1; }
+  .features { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  section { padding-block: 3rem; }
+  .top nav .gh { display: none; }
+  .btn { padding-inline: 1rem; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="qalaa-mark" viewBox="0 6 84 74">
+    <g fill="currentColor">
+      <rect x="0" y="14" width="22" height="66"/><rect x="0" y="6" width="6" height="8"/><rect x="8" y="6" width="6" height="8"/><rect x="16" y="6" width="6" height="8"/>
+      <rect x="62" y="14" width="22" height="66"/><rect x="62" y="6" width="6" height="8"/><rect x="70" y="6" width="6" height="8"/><rect x="78" y="6" width="6" height="8"/>
+      <rect x="22" y="34" width="40" height="46"/><rect x="22" y="26" width="6" height="8"/><rect x="32" y="26" width="6" height="8"/><rect x="46" y="26" width="6" height="8"/><rect x="56" y="26" width="6" height="8"/>
+    </g>
+    <path fill="var(--gate)" d="M34 80 V58 a8 8 0 0 1 16 0 V80 Z"/>
+  </symbol>
+</svg>
+
+<a class="skip" href="#main"><span lang="en">Skip to content</span><span lang="ar">انتقل إلى المحتوى</span></a>
+
+<header>
+  <div class="wrap top">
+    <a class="brand" href="#top" aria-label="Qalaa">
+      <svg class="mark" viewBox="0 6 84 74" aria-hidden="true" focusable="false"><use href="#qalaa-mark"/></svg>
+      <span>Qalaa</span>
+    </a>
+    <nav>
+      <a class="gh" href="https://github.com/robustusforeal/qalaa">GitHub</a>
+      <button type="button" class="btn btn-ghost lang-toggle" id="lang-toggle">
+        <span lang="en">العربية</span><span lang="ar">English</span>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="hero" id="top">
+    <div class="wrap">
+      <div>
+        <p class="badge">
+          <span lang="en">Pre-alpha, under active development</span>
+          <span lang="ar">تجريبية مبكرة (pre-alpha)، قيد التطوير النشط</span>
+        </p>
+        <h1>Qalaa</h1>
+        <p class="lede" lang="en">Deploy apps to your own servers over SSH, with no agent installed on them.</p>
+        <p class="lede" lang="ar">انشر تطبيقاتك على خوادمك عبر SSH، دون تثبيت أي وكيل (agent) عليها.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="https://github.com/robustusforeal/qalaa"><span lang="en">View on GitHub</span><span lang="ar">المشروع على GitHub</span></a>
+          <a class="btn btn-ghost" href="#roadmap"><span lang="en">See the roadmap</span><span lang="ar">خريطة الطريق</span></a>
+        </div>
+      </div>
+      <svg class="mark hero-mark" viewBox="0 6 84 74" role="img" aria-label="Qalaa"><use href="#qalaa-mark"/></svg>
+    </div>
+  </div>
+  <div class="battlement" aria-hidden="true"></div>
+
+  <section id="what" aria-labelledby="what-h">
+    <div class="wrap">
+      <h2 id="what-h"><span lang="en">What Qalaa is</span><span lang="ar">ما هي Qalaa</span></h2>
+      <div class="prose" lang="en">
+        <p class="first">Qalaa is an open-source platform for running apps on servers you own.</p>
+        <p>It is written in Rust: a Leptos server-rendered panel on Axum, an SSH client built on russh, and a Pingora proxy.</p>
+        <p>Qalaa connects to each server over SSH and drives Docker there. There is no agent to install, patch or trust on the server.</p>
+        <p class="honest">Nothing is released yet, so there is nothing to install today.</p>
+      </div>
+      <div class="prose" lang="ar">
+        <p class="first">Qalaa منصة مفتوحة المصدر لتشغيل التطبيقات على خوادم تملكها.</p>
+        <p>مكتوبة بلغة Rust: لوحة تحكم Leptos تُنشأ على الخادم فوق Axum، وعميل SSH مبني على russh، وبروكسي Pingora.</p>
+        <p>تتصل Qalaa بكل خادم عبر SSH وتشغّل Docker هناك. فلا وكيل (agent) تثبّته أو ترقّعه أو تأتمنه على الخادم.</p>
+        <p class="honest">لم يصدر شيء بعد، فلا شيء يُثبَّت اليوم.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" aria-labelledby="features-h">
+    <div class="wrap">
+      <h2 id="features-h"><span lang="en">What it is built to do</span><span lang="ar">ما صُمّمت لأجله</span></h2>
+      <p class="features-note" lang="en">These are the design goals. Phase 0 is done, and the rest is built in phase 1 and after.</p>
+      <p class="features-note" lang="ar">هذه أهداف التصميم. اكتملت المرحلة 0، ويُبنى الباقي في المرحلة 1 وما بعدها.</p>
+      <ul class="features">
+        <li>
+          <h3 lang="en">Two-factor sign-in for every role</h3><h3 lang="ar">تحقق بخطوتين لكل الأدوار</h3>
+          <p lang="en">Owner, Admin and Viewer all sign in with a second factor. No exceptions.</p>
+          <p lang="ar">يسجّل المالك والمدير والمشاهد دخولهم بخطوة تحقق ثانية، دون استثناء.</p>
+        </li>
+        <li>
+          <h3 lang="en">Deploy by image digest</h3><h3 lang="ar">نشر بحسب digest الصورة</h3>
+          <p lang="en">Each release is pinned to an image digest. It switches over with no downtime, and you can roll back to the previous one.</p>
+          <p lang="ar">يُثبَّت كل إصدار على digest الصورة، ويُستبدل دون توقف، ويمكن الرجوع إلى الإصدار السابق.</p>
+        </li>
+        <li>
+          <h3 lang="en">Append-only audit log</h3><h3 lang="ar">سجل تدقيق للإضافة فقط</h3>
+          <p lang="en">Every action is written to a log that the database itself refuses to edit or delete.</p>
+          <p lang="ar">يُسجَّل كل إجراء في سجل ترفض قاعدة البيانات نفسها تعديله أو حذفه.</p>
+        </li>
+        <li>
+          <h3 lang="en">Encrypted secrets</h3><h3 lang="ar">أسرار مشفّرة</h3>
+          <p lang="en">Secrets are stored encrypted and never appear in command arguments or logs.</p>
+          <p lang="ar">تُخزَّن الأسرار مشفّرة، ولا تظهر في أوامر التشغيل ولا في السجلات.</p>
+        </li>
+        <li>
+          <h3 lang="en">Host-key pinning</h3><h3 lang="ar">تثبيت بصمة الخادم</h3>
+          <p lang="en">The host key is pinned when you add a server. An unknown or changed key is refused.</p>
+          <p lang="ar">تُثبَّت بصمة مفتاح الخادم عند إضافته، وتُرفَض أي بصمة مجهولة أو متغيّرة.</p>
+        </li>
+        <li>
+          <h3 lang="en">Arabic and English interface</h3><h3 lang="ar">واجهة بالعربية والإنجليزية</h3>
+          <p lang="en">A real right-to-left layout, and CI fails when a translation key is missing.</p>
+          <p lang="ar">تخطيط حقيقي من اليمين إلى اليسار، وفحص في CI يفشل إذا نقص مفتاح ترجمة.</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="roadmap" aria-labelledby="road-h">
+    <div class="wrap">
+      <h2 id="road-h"><span lang="en">Roadmap</span><span lang="ar">خريطة الطريق</span></h2>
+      <ol class="road">
+        <li class="done">
+          <h3><span class="name"><span lang="en">Phase 0: repository and skeleton</span><span lang="ar">المرحلة 0: المستودع والهيكل</span></span><span class="status"><span lang="en">Done</span><span lang="ar">اكتملت</span></span></h3>
+          <p lang="en">Cargo workspace, an append-only audit log, an SSH client that pins host keys, and a bilingual panel page that lists servers.</p>
+          <p lang="ar">حزم Cargo، وسجل تدقيق للإضافة فقط، وعميل SSH يثبّت بصمة المفتاح، وصفحة لوحة بالعربية والإنجليزية تعرض الخوادم.</p>
+        </li>
+        <li class="now">
+          <h3><span class="name"><span lang="en">Phase 1: first runnable version</span><span lang="ar">المرحلة 1: أول نسخة قابلة للتشغيل</span></span><span class="status"><span lang="en">In progress</span><span lang="ar">قيد العمل</span></span></h3>
+          <p lang="en">Sign-in with two-factor and roles, adding a server, deploy by image digest with health checks, domains and TLS, rollback, encrypted secrets, and one email alert.</p>
+          <p lang="ar">تسجيل دخول بخطوتين مع الأدوار، وإضافة خادم، ونشر بحسب digest الصورة مع فحوصات صحة، ونطاق وTLS، وتراجع، وأسرار مشفّرة، وتنبيه واحد بالبريد الإلكتروني.</p>
+        </li>
+        <li>
+          <h3><span class="name"><span lang="en">Phase 2: complete the core</span><span lang="ar">المرحلة 2: استكمال النواة</span></span><span class="status"><span lang="en">Planned</span><span lang="ar">مخطّطة</span></span></h3>
+          <p lang="en">Built-in builds and registry, scheduled backups with restore tests, monitoring and alert rules, and an Owner terminal with session recording.</p>
+          <p lang="ar">بناء مدمج وregistry، ونسخ احتياطي مجدول مع تجارب استرجاع، ومراقبة وقواعد تنبيه، وterminal للمالك مع تسجيل الجلسات.</p>
+        </li>
+        <li>
+          <h3><span class="name"><span lang="en">Phase 3: hardening</span><span lang="ar">المرحلة 3: التثبيت</span></span><span class="status"><span lang="en">Planned</span><span lang="ar">مخطّطة</span></span></h3>
+          <p lang="en">A long real-world run on a test server, and an external security review.</p>
+          <p lang="ar">تشغيل فعلي طويل على خادم تجريبي، ومراجعة أمنية من جهة خارجية.</p>
+        </li>
+        <li>
+          <h3><span class="name"><span lang="en">Phase 4: announcement</span><span lang="ar">المرحلة 4: الإعلان</span></span><span class="status"><span lang="en">Planned</span><span lang="ar">مخطّطة</span></span></h3>
+          <p lang="en">Documentation, signed releases and an SBOM, then the public announcement.</p>
+          <p lang="ar">وثائق، وإصدارات موقّعة وSBOM، ثم الإعلان العام.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="project" class="links-block" aria-labelledby="proj-h">
+    <div class="wrap">
+      <h2 id="proj-h"><span lang="en">Follow the project</span><span lang="ar">تابع المشروع</span></h2>
+      <p class="features-note" style="margin-block-end:0" lang="en">Qalaa is developed in public. Contributions are welcome under the DCO.</p>
+      <p class="features-note" style="margin-block-end:0" lang="ar">تُطوَّر Qalaa علناً، والمساهمات مرحّب بها بنظام DCO.</p>
+      <ul class="links">
+        <li><a class="btn btn-primary" href="https://github.com/robustusforeal/qalaa"><span lang="en">Source on GitHub</span><span lang="ar">الشيفرة على GitHub</span></a></li>
+        <li><a class="btn btn-ghost" href="https://github.com/robustusforeal/qalaa/blob/main/CONTRIBUTING.md"><span lang="en">Contributing</span><span lang="ar">طريقة المساهمة</span></a></li>
+        <li><a class="btn btn-ghost" href="https://github.com/robustusforeal/qalaa/blob/main/LICENSE"><span lang="en">License: AGPL-3.0</span><span lang="ar">الترخيص: AGPL-3.0</span></a></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <svg class="mark" viewBox="0 6 84 74" aria-hidden="true" focusable="false"><use href="#qalaa-mark"/></svg>
+    <span lang="en">Qalaa is free software under the AGPL-3.0 license.</span>
+    <span lang="ar">Qalaa برنامج حر بترخيص AGPL-3.0.</span>
+  </div>
+</footer>
+
+<script>
+document.getElementById("lang-toggle").addEventListener("click", function () {
+  setQalaaLang(document.documentElement.lang === "ar" ? "en" : "ar");
+});
+</script>
+</body>
+</html>
