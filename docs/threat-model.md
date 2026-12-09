@@ -1,6 +1,6 @@
 # Threat model (first version)
 
-Status: phase 0. To be reviewed before every major release.
+Status: phase 1a (authentication and server onboarding). To be reviewed before every major release.
 
 ## Assets
 
@@ -25,13 +25,20 @@ Browser to panel (HTTPS). Panel to Postgres. Panel to managed server (SSH). Pane
 
 ## Threats and mitigations
 
-| Threat | Mitigation | Phase 0 status |
+| Threat | Mitigation | Status |
 |--------|------------|----------------|
-| Man in the middle on SSH, or a server replaced by an attacker | Host key fingerprint is pinned when the server is added. Unknown or changed key is refused. No trust on first use. An empty pin is refused. | Implemented, unit tested |
+| Man in the middle on SSH, or a server replaced by an attacker | Host key fingerprint is shown to the operator, confirmed and re-checked, then pinned when the server is added. Unknown or changed key is refused. No trust on first use. An empty pin is refused. | Implemented, unit tested (including the connect handler) |
 | Tampering with or deleting audit rows | Database trigger rejects UPDATE, DELETE and TRUNCATE. The application role must also lack those privileges. Export to an immutable archive after one year. | Trigger implemented, tested against Postgres in CI |
 | Secret leakage through logs, argv or error messages | `Secret` type redacts itself. Secrets come from environment or files, never argv. Redaction filter for logs. | Type implemented, filter planned |
-| Account takeover | Mandatory 2FA for every role, session timeouts, rate limits, CSRF protection. | Planned (phase 1). The phase 0 page has no login and listens on loopback only. |
-| Privilege escalation between roles | Server-side permission check in every handler, not in the UI. Fetch by id is scoped, answers 404 otherwise. | Role model implemented, enforcement planned |
+| Account takeover by guessing | Argon2id password hashes (12 to 256 characters). Failed logins are limited per account and per client IP (5 and 20 per 15 minutes) and fail closed. A wrong password, an unknown user and a wrong second factor all show the same message, and an unknown user still pays the hashing cost. | Implemented, unit and database tested |
+| Account takeover with a stolen password | Two-factor (TOTP) is mandatory for every role. A session that passed only the password can reach nothing but the enrol or verify page. A TOTP time step is accepted once (atomic replay guard). Ten one-time recovery codes are stored as SHA-256 of 80-bit random values. | Implemented, tested |
+| TOTP secret theft from the database | The secret is encrypted with AES-256-GCM, random nonce, the user id bound as associated data. The key comes from `QALAA_SECRET_KEY` or `QALAA_SECRET_KEY_FILE`, never argv. Losing the key means users must re-enrol. | Implemented, unit tested |
+| Session theft or fixation | Server-side sessions. The id is 256 random bits, only its SHA-256 is stored. Cookie is HttpOnly, SameSite=Strict and Secure (off only when the bind address is loopback, enforced at startup). Idle timeout 30 minutes, absolute timeout 12 hours. A new id is issued at every privilege change, logout deletes the row, a role change ends that user's sessions. | Implemented, tested |
+| CSRF | One middleware checks every state-changing request: a per-session token (double-submit cookie before login), a same-origin check on `Origin` and `Sec-Fetch-Site`, and a body size cap. No token means 403. Pages are sent with `no-store`, a strict CSP and `frame-ancestors none`. | Implemented, tested |
+| Hijacking first-run setup | `/setup` needs a one-time token printed to the server log at startup and stored only as a hash. It is deleted when the Owner is created, and `/setup` answers 404 once any user exists. Creation is serialized by a table lock and a unique index allows one Owner only. | Implemented, database tested |
+| Invite abuse | Invite links are 256-bit random, stored as a hash, expire (72 hours) and are consumed in the same transaction that creates the user. Unknown, expired and used links give one identical answer. Failures are limited per IP. Only the Owner can invite, and only Admin or Viewer. | Implemented, database tested |
+| Privilege escalation between roles | Every handler checks the session and then `policy::require`, deny by default. Viewer is read-only, only Owner manages users, Admin and Owner manage servers. Refusals are audited. Fetch by id answers 404 when absent. | Implemented, tested (database-free tests included) |
+| SSRF or a wrong host through the add-server form | The panel only connects to a host that an Owner or Admin typed. Host, port, user and key path are validated. The fingerprint is shown, the operator confirms, and it is re-checked at save time. No data is sent before the key is pinned. | Implemented, tested |
 | Abuse of the container terminal | Owner only. Every session is written to the audit log. | Planned (phase 2) |
 | SSRF through user-supplied URLs (Git, webhooks) | https only, resolve DNS and refuse private, loopback, link-local and metadata ranges, manual redirects with re-checks, size and time caps. | Planned |
 | Forged webhooks | HMAC signature verified before any action. | Planned |
@@ -45,4 +52,9 @@ Browser to panel (HTTPS). Panel to Postgres. Panel to managed server (SSH). Pane
 - The SSH account used by Qalaa can run Docker, which is close to root on that server. A compromised panel therefore means compromised servers. Mitigations: one key per server, least privilege, audit, 2FA.
 - A compromised Owner can do serious damage. Defenses are 2FA, an external audit archive and least privilege, not a promise of absolute safety.
 - Without an agent, monitoring is pull based over SSH and slower than push.
+- The login limiter lives in memory: a restart resets the counters, and a second panel instance would not share them. Move it to the database before running more than one instance.
+- The one-time setup token is the single secret written to the log on purpose. Anyone who can read the server log during first run can create the Owner, so create it right after the first start.
+- A failed audit write is logged but does not undo a completed action. Audit rows for refused or failed requests are written best effort.
+- The invite link is shown to the Owner and travels outside Qalaa (no email yet). Treat it like a password until it is used.
+- SSH private keys are referenced by a file path on the panel host and are not stored in the database. Passphrase-protected keys are not supported yet.
 - The audit trigger can be dropped by a database superuser. The external archive is the second copy that covers this.

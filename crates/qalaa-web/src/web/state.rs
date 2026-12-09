@@ -1,0 +1,103 @@
+//! Shared application state and configuration.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::auth::ratelimit::FailureLimiter;
+use sqlx::PgPool;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// `Secure` flag on cookies. May only be off when listening on loopback.
+    pub cookie_secure: bool,
+    /// Take the client IP from the right-most `X-Forwarded-For` entry (one proxy).
+    pub trust_proxy: bool,
+    pub idle_timeout: Duration,
+    pub absolute_timeout: Duration,
+    pub invite_ttl: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            cookie_secure: true,
+            trust_proxy: false,
+            idle_timeout: Duration::from_secs(30 * 60),
+            absolute_timeout: Duration::from_secs(12 * 3600),
+            invite_ttl: Duration::from_secs(72 * 3600),
+        }
+    }
+}
+
+fn env_bool(name: &str, default: bool) -> bool {
+    match std::env::var(name).ok().as_deref() {
+        Some("1" | "true" | "yes") => true,
+        Some("0" | "false" | "no") => false,
+        _ => default,
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        Self {
+            cookie_secure: env_bool("QALAA_COOKIE_SECURE", true),
+            trust_proxy: env_bool("QALAA_TRUST_PROXY", false),
+            ..Self::default()
+        }
+    }
+
+    /// Insecure cookies are a localhost development convenience only.
+    pub fn validate(&self, bind: SocketAddr) -> Result<(), String> {
+        if !self.cookie_secure && !bind.ip().is_loopback() {
+            return Err(
+                "QALAA_COOKIE_SECURE=false is only allowed when QALAA_BIND is a loopback address"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub vault: Arc<SecretBox>,
+    pub account_limiter: Arc<FailureLimiter>,
+    pub ip_limiter: Arc<FailureLimiter>,
+    pub cfg: Arc<Config>,
+}
+
+impl AppState {
+    pub fn new(pool: PgPool, vault: SecretBox, cfg: Config) -> Self {
+        let window = Duration::from_secs(15 * 60);
+        Self {
+            pool,
+            vault: Arc::new(vault),
+            account_limiter: Arc::new(FailureLimiter::new(5, window)),
+            ip_limiter: Arc::new(FailureLimiter::new(20, window)),
+            cfg: Arc::new(cfg),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insecure_cookies_only_on_loopback() {
+        let c = Config {
+            cookie_secure: false,
+            ..Config::default()
+        };
+        assert!(c.validate("127.0.0.1:3000".parse().unwrap()).is_ok());
+        assert!(c.validate("0.0.0.0:3000".parse().unwrap()).is_err());
+        assert!(
+            Config::default()
+                .validate("0.0.0.0:3000".parse().unwrap())
+                .is_ok()
+        );
+    }
+}

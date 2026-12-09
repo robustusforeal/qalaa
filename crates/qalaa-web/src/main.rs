@@ -2,65 +2,49 @@
 
 #[cfg(feature = "ssr")]
 mod server {
-    use axum::body::Body;
-    use axum::extract::{FromRef, State};
-    use axum::http::Request;
-    use axum::response::IntoResponse;
-    use axum::routing::post;
+    use std::net::SocketAddr;
+
     use leptos::prelude::*;
-    use leptos_axum::{LeptosRoutes, generate_route_list, handle_server_fns_with_context};
+    use qalaa_core::auth::crypto::SecretBox;
     use qalaa_core::secret::Secret;
-    use qalaa_web::{App, shell};
-
-    #[derive(Clone)]
-    struct AppState {
-        leptos: LeptosOptions,
-        pool: sqlx::PgPool,
-    }
-
-    impl FromRef<AppState> for LeptosOptions {
-        fn from_ref(s: &AppState) -> Self {
-            s.leptos.clone()
-        }
-    }
-
-    async fn server_fns(State(state): State<AppState>, req: Request<Body>) -> impl IntoResponse {
-        let pool = state.pool.clone();
-        handle_server_fns_with_context(move || provide_context(pool.clone()), req).await
-    }
+    use qalaa_web::shell;
+    use qalaa_web::web::{self, AppState, Config};
 
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::fmt::init();
 
         let url = Secret::load("QALAA_DATABASE_URL")?;
+        // 32 random bytes, base64. From the environment or QALAA_SECRET_KEY_FILE, never argv.
+        let vault = SecretBox::from_secret(&Secret::load("QALAA_SECRET_KEY")?)?;
         let pool = qalaa_core::db::connect(&url).await?;
         qalaa_core::db::migrate(&pool).await?;
 
-        // Loopback by default: phase 0 has no login yet, so it must not face a network.
-        let addr = std::env::var("QALAA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
-        let conf = get_configuration(None).ok();
-        let mut leptos = conf
-            .map(|c| c.leptos_options)
-            .unwrap_or_else(|| LeptosOptions::builder().output_name("qalaa-web").build());
-        leptos.site_addr = addr.parse()?;
+        // Loopback by default: put a TLS proxy in front before exposing the panel.
+        let bind = std::env::var("QALAA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
+        let addr: SocketAddr = bind.parse()?;
+        let cfg = Config::from_env();
+        cfg.validate(addr)?;
 
-        let routes = generate_route_list(App);
-        let state = AppState {
-            leptos: leptos.clone(),
-            pool: pool.clone(),
-        };
-        let app = axum::Router::new()
-            .route("/api/{*fn_name}", post(server_fns))
-            .leptos_routes_with_context(&state, routes, move || provide_context(pool.clone()), {
-                let o = leptos.clone();
-                move || shell(o.clone())
-            })
-            .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
-            .with_state(state);
+        web::announce_setup_token(&pool, &bind).await?;
 
-        tracing::info!("listening on {}", leptos.site_addr);
-        let listener = tokio::net::TcpListener::bind(leptos.site_addr).await?;
-        axum::serve(listener, app).await?;
+        let leptos = LeptosOptions::builder()
+            .output_name("qalaa-web")
+            .site_addr(addr)
+            .build();
+        let not_found = axum::Router::new()
+            .fallback(leptos_axum::file_and_error_handler::<LeptosOptions, _>(
+                shell,
+            ))
+            .with_state(leptos);
+        let app = web::app(AppState::new(pool, vault, cfg)).fallback_service(not_found);
+
+        tracing::info!("listening on {addr}");
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await?;
         Ok(())
     }
 }
