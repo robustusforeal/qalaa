@@ -1,0 +1,132 @@
+# Install
+
+> **Status: pre-alpha.** The release pipeline exists but has not been run on a real tag yet, so no signed release is published. Until the first release, the one-line installer stops with a message saying it found no release, and the only way to run Qalaa is to build from source (see the README). Everything below describes what the first release will do.
+
+## Requirements
+
+For the panel host:
+
+- Linux, x86_64 or aarch64, with systemd. glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer).
+- Postgres 14 or newer that the panel host can reach. The panel creates its tables itself at start.
+- `curl`, `tar`, `sha256sum` and `base64` (present on every common distribution).
+- `libssl3` if you run `qalaa-proxy` from the tarball. The panel itself does not need it. The container image has it.
+- A TLS reverse proxy in front of the panel, or an SSH tunnel. The panel listens on `127.0.0.1:3000` by default and sets `Secure` cookies.
+- Optional: [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) so the installer can verify the signature, not only the checksum.
+
+The servers you deploy to need Docker and an SSH account that can run it. Qalaa installs no agent on them. See [DESIGN.md](DESIGN.md).
+
+## One-line install
+
+```
+curl -fsSL https://raw.githubusercontent.com/robustusforeal/qalaa/main/install.sh | sudo sh
+```
+
+To read the script first, or to pin a version of the installer itself:
+
+```
+curl -fsSLO https://raw.githubusercontent.com/robustusforeal/qalaa/v0.1.0/install.sh
+less install.sh
+sudo QALAA_VERSION=v0.1.0 sh install.sh
+```
+
+The installer:
+
+1. Finds the latest release (or `QALAA_VERSION`) and downloads the tarball for your CPU, `SHA256SUMS` and the signature bundle.
+2. Verifies the checksum. If `cosign` is installed it also verifies the signature of `SHA256SUMS` against this repository's release workflow, and refuses to continue on a mismatch. Without `cosign` it says so clearly and checks the checksum only. Set `QALAA_REQUIRE_COSIGN=1` to make a missing `cosign` an error.
+3. Installs `qalaa-web` and `qalaa-proxy` into `/usr/local/bin` (`QALAA_INSTALL_DIR` changes it).
+4. Creates the `qalaa` system user, `/var/lib/qalaa` and `/etc/qalaa`.
+5. Creates `/etc/qalaa/qalaa.env` with mode 600 and a fresh `QALAA_SECRET_KEY` taken from `/dev/urandom`. The key is written straight to the file and never printed. If the file already has a key, it is **never overwritten**.
+6. Installs and enables the `qalaa.service` unit. It does not start it, because the database URL is not set yet.
+
+Running it again is safe: it upgrades the binaries, rewrites the unit file, restarts the service if it was running, and leaves the env file, the key and your data alone.
+
+Then finish the setup:
+
+1. Create a Postgres database and a user for it.
+2. Edit `/etc/qalaa/qalaa.env` and set `QALAA_DATABASE_URL` (or point `QALAA_DATABASE_URL_FILE` at a file). Every variable is described in [configuration.md](configuration.md).
+3. **Back up the key** (see below).
+4. `sudo systemctl start qalaa`, then `journalctl -u qalaa -f`.
+5. On the first start the log prints a one-time setup token. Open `/setup` on the panel and enter it to create the Owner account. Reach the panel through your TLS reverse proxy, or with an SSH tunnel: `ssh -L 3000:127.0.0.1:3000 you@server`, then open `http://127.0.0.1:3000/setup`.
+
+If you put a reverse proxy in front, add `QALAA_TRUST_PROXY=true` to the env file only when that proxy always sets `X-Forwarded-For`.
+
+## Manual install
+
+Use this when you do not want a script on your server. Replace the version and the CPU (`x86_64` or `aarch64`).
+
+```
+V=0.1.0
+A=x86_64
+B=https://github.com/robustusforeal/qalaa/releases/download/v$V
+curl -fsSLO $B/qalaa-$V-linux-$A.tar.gz
+curl -fsSLO $B/SHA256SUMS
+curl -fsSLO $B/SHA256SUMS.sigstore.json
+```
+
+Verify as described in [release.md](release.md), then:
+
+```
+tar -xzf qalaa-$V-linux-$A.tar.gz
+sudo install -m 0755 qalaa-$V-linux-$A/qalaa-web /usr/local/bin/qalaa-web
+sudo useradd --system --home-dir /var/lib/qalaa --no-create-home --shell /usr/sbin/nologin qalaa
+sudo install -d -m 0750 -o qalaa -g qalaa /var/lib/qalaa
+sudo install -d -m 0750 -o root -g qalaa /etc/qalaa
+sudo sh -c 'umask 077; printf "QALAA_SECRET_KEY=%s\n" "$(head -c 32 /dev/urandom | base64)" > /etc/qalaa/qalaa.env'
+```
+
+Add `QALAA_DATABASE_URL` to `/etc/qalaa/qalaa.env`, then create a systemd unit. Use the one `install.sh` writes as a model (read the heredoc in the script): it runs `qalaa-web` as the `qalaa` user with `EnvironmentFile=/etc/qalaa/qalaa.env` and a read-only file system except `/var/lib/qalaa`.
+
+## Docker
+
+The image `ghcr.io/robustusforeal/qalaa` holds both binaries, runs as a non-root user (uid 65532) and has no shell. It carries no secret: give it the database URL and the key at run time, from files.
+
+```
+sudo install -d -m 0750 -o 65532 /etc/qalaa/secrets
+printf '%s' 'postgres://qalaa:PASSWORD@DB_HOST:5432/qalaa' | sudo tee /etc/qalaa/secrets/database_url >/dev/null
+head -c 32 /dev/urandom | base64 | sudo tee /etc/qalaa/secrets/secret_key >/dev/null
+sudo chown 65532 /etc/qalaa/secrets/*
+sudo chmod 400 /etc/qalaa/secrets/*
+
+docker run -d --name qalaa --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 \
+  -v /etc/qalaa/secrets:/run/secrets:ro \
+  -e QALAA_DATABASE_URL_FILE=/run/secrets/database_url \
+  -e QALAA_SECRET_KEY_FILE=/run/secrets/secret_key \
+  ghcr.io/robustusforeal/qalaa:0.1.0
+```
+
+`DB_HOST` must be reachable from inside the container. Inside the image the panel listens on `0.0.0.0:3000`, so publish the port on loopback only, as above, and put the TLS reverse proxy in front. Use a version tag, not `latest`. Pull the setup token from `docker logs qalaa`.
+
+The proxy runs from the same image: `docker run --entrypoint /usr/local/bin/qalaa-proxy ...`. Its variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md).
+
+## Upgrade
+
+- Script install: run the installer again (`sudo QALAA_VERSION=v0.2.0 sh install.sh`, or without the variable for the latest release). The panel restarts. Migrations run at start and only move forward, so **take a database backup first** and read the release notes.
+- Docker: pull the new tag, stop and remove the container, run it again with the same secret files.
+
+There is no automatic downgrade. To go back, restore the database backup and install the older version.
+
+## Uninstall
+
+```
+sudo systemctl disable --now qalaa
+sudo rm /etc/systemd/system/qalaa.service /usr/local/bin/qalaa-web /usr/local/bin/qalaa-proxy
+sudo systemctl daemon-reload
+```
+
+This keeps your data. To remove the rest, only after you are sure you do not need it:
+
+```
+sudo rm -r /etc/qalaa /var/lib/qalaa
+sudo userdel qalaa
+```
+
+Deleting `/etc/qalaa` deletes the secret key. The panel database is not touched by any of this: drop it in Postgres yourself if you want it gone. Apps already deployed on your servers keep running, because they do not depend on the panel while serving requests.
+
+## Back up the key
+
+`QALAA_SECRET_KEY` seals every secret the panel stores: SSH keys, registry and S3 credentials, webhook secrets. Your database backups hold those secrets only in sealed form. **Without the key a database backup cannot be read, and the key cannot be recovered or regenerated.** A new key does not open the old data.
+
+- Copy the line from `/etc/qalaa/qalaa.env` into a password manager or another safe place that is not the panel server.
+- Keep it apart from the database backups. Anyone who holds both can read the secrets.
+- Test your recovery path once: restore a backup on a scratch machine with the saved key. The panel has restore drills for this, see [backups.md](backups.md).

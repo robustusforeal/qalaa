@@ -1,0 +1,366 @@
+name: Release
+
+# Runs only for a pushed tag such as v0.1.0, or by hand (workflow_dispatch) as a dry run
+# that builds everything but publishes nothing: no image push, no signature, no release.
+# How to cut a release and how to verify one: docs/release.md.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# Nothing by default. Every job asks for exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/robustusforeal/qalaa
+
+jobs:
+  prepare:
+    name: Check the tag and fix the version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          cargo_version="$(awk '/^\[workspace\.package\]/{f=1;next} f && $1=="version"{gsub(/"/,"",$3);print $3;exit}' Cargo.toml)"
+          [ -n "$cargo_version" ] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          if [ "$EVENT" = "push" ]; then
+            printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+              || { echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH[-pre]"; exit 1; }
+            [ "${TAG#v}" = "$cargo_version" ] \
+              || { echo "::error::tag $TAG does not match the Cargo.toml version $cargo_version"; exit 1; }
+            version="$cargo_version"
+          else
+            version="$cargo_version-dryrun"
+          fi
+          case "$version" in *-*) pre=true ;; *) pre=false ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+
+      - name: Tag commit is on main and CI is green
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::the tagged commit is not on main"; exit 1; }
+          for name in check secret-scan; do
+            n="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" \
+              --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
+            [ "$n" -ge 1 ] || { echo "::error::CI job '$name' has no green run for this commit"; exit 1; }
+          done
+
+  build:
+    name: Binaries (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Ubuntu 22.04 keeps the glibc requirement low (2.35). The proxy links libssl3
+          # dynamically (Pingora with OpenSSL), so a fully static musl build is not possible.
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and system libraries
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config cmake
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Build
+        run: cargo build --release --locked -p qalaa-web -p qalaa-proxy
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          name="qalaa-$VERSION-linux-$ARCH"
+          mkdir -p "dist/$name"
+          strip target/release/qalaa-web target/release/qalaa-proxy
+          cp target/release/qalaa-web target/release/qalaa-proxy LICENSE README.md "dist/$name/"
+          ldd "dist/$name/qalaa-web" "dist/$name/qalaa-proxy"
+          # Fixed owner, order and time, and no gzip timestamp, so the archive does not
+          # change with the machine that packed it.
+          epoch="$(git log -1 --format=%ct)"
+          tar -C dist --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
+            -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
+          ls -l dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  sbom:
+    name: SBOM for the Rust workspace
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: cargo-cyclonedx
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -eu
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          cargo cyclonedx --format json --spec-version 1.5
+          mkdir sbom
+          for f in crates/qalaa-web/qalaa-web.cdx.json crates/qalaa-proxy/qalaa-proxy.cdx.json; do
+            cp "$f" "sbom/$(basename "$f" .cdx.json)-$VERSION.cdx.json"
+          done
+          ls -l sbom
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-cargo
+          path: sbom/*.cdx.json
+          if-no-files-found: error
+
+  image:
+    name: Image (${{ matrix.platform }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            pair: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            pair: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Each architecture is built on a native runner and pushed by digest only. The
+      # image-merge job joins them into one multi-arch tag. A dry run builds and discards.
+      - name: Build
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' }}
+
+      - name: Keep the digest
+        if: github.event_name == 'push'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.pair }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+
+  image-merge:
+    name: Image tag, SBOM and signature
+    if: github.event_name == 'push'
+    needs: [prepare, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Create the multi-arch tags
+        id: tags
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -eu
+          tag_args="-t $IMAGE:$VERSION"
+          # "latest" only follows stable releases.
+          [ "$PRERELEASE" = "true" ] || tag_args="$tag_args -t $IMAGE:latest"
+          sources=""
+          for d in *; do sources="$sources $IMAGE@sha256:$d"; done
+          # Both lists are built from our own values and hex digests: no user input.
+          # shellcheck disable=SC2086
+          docker buildx imagetools create $tag_args $sources
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
+          case "$digest" in sha256:*) ;; *) echo "::error::no digest for $IMAGE:$VERSION"; exit 1 ;; esac
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the image (keyless)
+        env:
+          DIGEST: ${{ steps.tags.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+
+      - name: Image SBOM (syft)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.tags.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ github.token }}
+          format: cyclonedx-json
+          output-file: qalaa-image-${{ needs.prepare.outputs.version }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Build provenance for the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.tags.outputs.digest }}
+          push-to-registry: true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-image
+          path: qalaa-image-*.cdx.json
+          if-no-files-found: error
+
+  release:
+    name: Checksums, signature and GitHub release
+    needs: [prepare, build, sbom, image-merge]
+    # image-merge is skipped on a dry run. Anything failed or cancelled stops the release.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sbom.result == 'success' && (needs.image-merge.result == 'success' || needs.image-merge.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          pattern: dist-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          pattern: sbom-*
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: release
+        run: |
+          set -eu
+          sums="$(find . -maxdepth 1 -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum)"
+          printf '%s\n' "$sums" > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Dry run stops here
+        if: github.event_name != 'push'
+        run: echo "Dry run - checksums verified, nothing signed or published."
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: github.event_name == 'push'
+
+      - name: Sign SHA256SUMS (keyless)
+        if: github.event_name == 'push'
+        run: cosign sign-blob --yes --bundle release/SHA256SUMS.sigstore.json release/SHA256SUMS
+
+      - name: Build provenance for the release files
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+
+      - name: Publish the GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -eu
+          flag=""
+          [ "$PRERELEASE" = "true" ] && flag="--prerelease"
+          # shellcheck disable=SC2086
+          gh release create "$TAG" release/* $flag \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Qalaa $TAG" --generate-notes \
+            --notes "Image: ${IMAGE}:${TAG#v}. Verify the downloads with docs/release.md."
