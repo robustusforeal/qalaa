@@ -75,6 +75,20 @@ More in [docs/DESIGN.md](docs/DESIGN.md) (Arabic) and [docs/threat-model.md](doc
 | 3 | Hardening: long real-world trial on a dedicated server, external security review |
 | 4 | Public announcement, one-line install, signed releases |
 
+## Install
+
+> No signed release is published yet: the release pipeline is written but has not run on a real tag. These steps describe the first release.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/robustusforeal/qalaa/main/install.sh | sudo sh
+```
+
+The installer verifies the SHA-256 checksum and, when `cosign` is present, the Sigstore signature. It creates a `qalaa` user, a systemd unit and `/etc/qalaa/qalaa.env` with a fresh `QALAA_SECRET_KEY`. Back that key up: without it the stored secrets and backups cannot be read.
+
+- [docs/install.md](docs/install.md): requirements, manual install, Docker (`ghcr.io/robustusforeal/qalaa`), upgrade, uninstall, backing up the key
+- [docs/configuration.md](docs/configuration.md): every environment variable
+- [docs/release.md](docs/release.md): how a release is cut, and how to verify signatures and the SBOM
+
 ## Quick start (dev)
 
 Requirements: Rust (stable), Postgres 14 or newer.
@@ -89,6 +103,8 @@ export QALAA_DATABASE_URL_FILE=$PWD/.qalaa-db-url
 
 cargo leptos watch -p qalaa-web     # http://127.0.0.1:3000 (English at /en)
 ```
+
+All environment variables are listed in [docs/configuration.md](docs/configuration.md).
 
 Optional email alert (one mail when a deploy or rollback fails, at most one per app per 10 minutes). These are environment variables only, never set in the UI:
 
