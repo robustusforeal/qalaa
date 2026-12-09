@@ -14,6 +14,8 @@
 
 <p align="center"><a href="README.ar.md">العربية</a></p>
 
+<p align="center"><a href="https://qalaa.cloud">qalaa.cloud</a></p>
+
 > **Status: pre-alpha.** Phase 0 is a skeleton. Do not run it on a server you care about yet.
 
 ## Why Qalaa
