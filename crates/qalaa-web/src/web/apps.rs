@@ -5,6 +5,7 @@ use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use qalaa_core::app_env;
 use qalaa_core::apps::{self, AppRecord, CreateOutcome, DeployStatus, NewApp};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::{self, Action};
@@ -23,7 +24,7 @@ use super::state::AppState;
 
 const HISTORY: i64 = 10;
 
-fn short(digest: &str) -> &str {
+pub(super) fn short(digest: &str) -> &str {
     digest.get(..19).unwrap_or(digest)
 }
 
@@ -290,6 +291,9 @@ pub async fn new_post(
                 }),
             )
             .await;
+            if let Err(e) = app_env::record_names(&st.pool, id, &keys).await {
+                tracing::error!("env names of app {id} not recorded: {e}");
+            }
             redirect(&format!("/apps/{id}"))
         }
         Ok(CreateOutcome::DuplicateName) => again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
@@ -304,16 +308,6 @@ pub async fn new_post(
 }
 
 // ---- detail ----------------------------------------------------------------
-
-fn env_names(st: &AppState, app: &AppRecord) -> Vec<String> {
-    match apps::open_env(&st.vault, app.id, &app.env_enc) {
-        Ok(env) => env.into_iter().map(|(k, _)| k).collect(),
-        Err(e) => {
-            tracing::error!("cannot open the env of app {}: {e}", app.id);
-            Vec::new()
-        }
-    }
-}
 
 pub fn deploy_form(cx: &Ctx, app: &AppRecord) -> String {
     let l = cx.locale;
@@ -363,15 +357,9 @@ pub async fn detail_get(
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);
-    let names = env_names(&st, &app);
-    let env = if names.is_empty() {
-        "-".to_owned()
-    } else {
-        names.iter().map(|n| esc(n)).collect::<Vec<_>>().join(", ")
-    };
     let row = |k: &str, v: String| format!("<tr><th>{}</th><td>{v}</td></tr>", esc(&t(l, k)));
     let info = format!(
-        "<table>{}{}{}{}{}{}</table>",
+        "<table>{}{}{}{}{}</table>",
         row("apps.col.server", esc(&app.server_name)),
         row(
             "apps.col.image",
@@ -386,7 +374,6 @@ pub async fn detail_get(
             "apps.field.health",
             format!("<span class=\"mono\">{}</span>", esc(&app.health_path))
         ),
-        row("apps.detail.env_keys", env),
     );
     let deploy = if can_manage {
         format!(
@@ -414,8 +401,13 @@ pub async fn detail_get(
                     .as_deref()
                     .map_or_else(|| "-".to_owned(), esc),
             };
+            let badge = if d.rollback_of.is_some() {
+                format!(" ({})", esc(&t(l, "rollback.badge")))
+            } else {
+                String::new()
+            };
             format!(
-                "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{why}</td></tr>",
+                "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}{badge}</td><td>{why}</td></tr>",
                 esc(&d.created_at),
                 esc(short(&d.digest)),
                 status_label(l, d.status),
@@ -434,8 +426,10 @@ pub async fn detail_get(
         )
     };
     let domains = super::domains::section(&st, &cx, &app, can_manage).await;
+    let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
+    let rollback = super::rollback::section(&st, &cx, &app, can_manage).await;
     let body = format!(
-        "<h3>{}</h3>{info}{deploy}{domains}<h3>{}</h3>{hist}",
+        "<h3>{}</h3>{info}{deploy}{rollback}{secrets}{domains}<h3>{}</h3>{hist}",
         esc(&app.name),
         esc(&t(l, "apps.detail.history")),
     );

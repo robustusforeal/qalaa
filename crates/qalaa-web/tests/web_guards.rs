@@ -125,6 +125,19 @@ async fn viewer_gets_403_on_every_write() {
         ("/users/invite".to_owned(), "role=viewer".to_owned()),
         (format!("/users/{id}/role"), "role=admin".to_owned()),
         (
+            format!("/apps/{id}/rollback"),
+            format!("deployment={id}&key=abcdefgh"),
+        ),
+        (
+            format!("/apps/{id}/secrets"),
+            "name=DB_PASSWORD&value=x".to_owned(),
+        ),
+        (
+            format!("/apps/{id}/secrets/delete"),
+            "name=DB_PASSWORD".to_owned(),
+        ),
+        ("/alerts/test".to_owned(), String::new()),
+        (
             format!("/apps/{id}/domains"),
             "host=app.example.com".to_owned(),
         ),
@@ -167,6 +180,58 @@ async fn only_the_owner_reaches_user_management() {
         status(as_role(Role::Admin), post("/users/invite", "role=viewer")).await,
         StatusCode::FORBIDDEN
     );
+}
+
+#[tokio::test]
+async fn admin_changes_secrets_but_only_the_owner_reaches_the_alert_test() {
+    let id = Uuid::new_v4();
+    // Admin is allowed past the gate on a secret change and rollback, so these reach the
+    // lazy pool and fail with 500. A 403 here would mean the role was refused.
+    for (path, body) in [
+        (
+            format!("/apps/{id}/secrets"),
+            "name=DB_PASSWORD&value=x".to_owned(),
+        ),
+        (
+            format!("/apps/{id}/secrets/delete"),
+            "name=DB_PASSWORD".to_owned(),
+        ),
+        (
+            format!("/apps/{id}/rollback"),
+            format!("deployment={id}&key=abcdefgh"),
+        ),
+    ] {
+        assert_ne!(
+            status(as_role(Role::Admin), post(&path, &body)).await,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+    for role in [Role::Admin, Role::Viewer] {
+        assert_eq!(
+            status(as_role(role), post("/alerts/test", "")).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(
+                as_role(role),
+                Request::get("/alerts").body(Body::empty()).unwrap()
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let get = Request::get("/alerts").body(Body::empty()).unwrap();
+    assert_eq!(status(as_role(Role::Owner), get).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_test_alert_is_refused_when_mail_is_not_configured() {
+    let resp = as_role(Role::Owner)
+        .oneshot(post("/alerts/test", ""))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
 }
 
 #[tokio::test]

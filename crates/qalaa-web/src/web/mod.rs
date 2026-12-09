@@ -1,6 +1,8 @@
 //! Authenticated panel routes (server side only).
 
 mod actions;
+mod alerts;
+mod alerts_page;
 mod apps;
 mod auth;
 mod common;
@@ -8,6 +10,8 @@ mod ctx;
 mod deploy;
 mod domains;
 mod html;
+mod rollback;
+mod secrets;
 mod servers;
 mod state;
 mod users;
@@ -16,6 +20,7 @@ use axum::Router;
 use axum::middleware;
 use axum::routing::{get, post};
 
+pub use alerts::Alerts;
 pub use ctx::{Authed, Ctx, cookie, origin_ok, pick_ip};
 pub use state::{AppState, Config};
 
@@ -38,6 +43,11 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
+        .route("/apps/{id}/rollback", post(rollback::rollback_post))
+        .route("/apps/{id}/secrets", post(secrets::set_post))
+        .route("/apps/{id}/secrets/delete", post(secrets::delete_post))
+        .route("/alerts", get(alerts_page::get))
+        .route("/alerts/test", post(alerts_page::test_post))
         .route("/apps/{id}/domains", post(domains::add_post))
         .route(
             "/apps/{id}/domains/{did}/verify",

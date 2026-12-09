@@ -456,6 +456,28 @@ mod tests {
         assert!(pos(&calls, "logs new") < pos(&calls, "remove new"));
     }
 
+    /// A rollback is this same flow with an older digest in the plan: pull it, start it,
+    /// check health, switch the proxy, stop the one it replaces. No other step exists.
+    #[tokio::test]
+    async fn a_rollback_runs_the_deploy_flow_with_the_saved_digest() {
+        let rt = Fake::new(vec![Health::NotReady("starting".into()), Health::Healthy]);
+        let mut p = plan();
+        p.spec.image = "r@sha256:saved-earlier".into();
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        let calls = rt.calls();
+        assert_eq!(&calls[..2], ["pull r@sha256:saved-earlier", "start new"]);
+        assert_eq!(
+            &calls[calls.len() - 3..],
+            ["switch new", "stop old", "remove old"]
+        );
+        assert!(calls.iter().all(|c| {
+            ["pull", "start", "health", "switch", "stop", "remove"]
+                .iter()
+                .any(|step| c.starts_with(step))
+        }));
+    }
+
     #[tokio::test]
     async fn first_deploy_has_no_old_container() {
         let rt = Fake::new(vec![Health::Healthy]);

@@ -1,0 +1,317 @@
+//! An app's env vars and secrets. Owner and Admin can add, replace or delete them. After
+//! saving, the page shows only the name, a "set" marker and the time of the last change:
+//! no value is ever rendered, logged or written to the audit log. A change does not
+//! redeploy by itself; it is read at the next deploy.
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::app_env::{self, Change, Edited};
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::i18n::t;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, not_found, who};
+use super::ctx::Ctx;
+use super::deploy::refused;
+use super::html::{alert, esc, field, form, hidden, redirect, submit};
+use super::state::AppState;
+
+#[derive(Deserialize)]
+pub struct SetForm {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+pub struct DeleteForm {
+    name: String,
+}
+
+/// The names the app has, with when each was last changed. Values stay sealed.
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+    let l = cx.locale;
+    let title = esc(&t(l, "secrets.title"));
+    let names: Vec<String> = match apps::open_env(&st.vault, app.id, &app.env_enc) {
+        Ok(env) => env.into_iter().map(|(k, _)| k).collect(),
+        Err(e) => {
+            tracing::error!("cannot open the env of app {}: {e}", app.id);
+            return format!("<h3>{title}</h3>{}", alert(l, "secrets.error"));
+        }
+    };
+    let changed = app_env::changed_at(&st.pool, app.id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("env change times of app {} unavailable: {e}", app.id);
+            Default::default()
+        });
+    let rows: String = names
+        .iter()
+        .map(|n| {
+            let del = if can_manage {
+                form(
+                    &format!("/apps/{}/secrets/delete", app.id),
+                    &cx.csrf,
+                    &format!("{}{}", hidden("name", n), submit(l, "secrets.delete")),
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{del}</td></tr>",
+                esc(n),
+                esc(&t(l, "secrets.set")),
+                esc(changed.get(n).map_or("-", String::as_str)),
+            )
+        })
+        .collect();
+    let list = if names.is_empty() {
+        format!("<p>{}</p>", esc(&t(l, "secrets.empty")))
+    } else {
+        format!(
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead>\
+             <tbody>{rows}</tbody></table>",
+            esc(&t(l, "secrets.col.name")),
+            esc(&t(l, "secrets.col.state")),
+            esc(&t(l, "secrets.col.changed")),
+        )
+    };
+    let add = if can_manage {
+        let inner = format!(
+            "{}{}{}",
+            field(
+                l,
+                "secrets.field.name",
+                "name",
+                "text",
+                "",
+                "required maxlength=\"128\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
+            ),
+            field(
+                l,
+                "secrets.field.value",
+                "value",
+                "password",
+                "",
+                "maxlength=\"4096\" dir=\"ltr\" autocomplete=\"new-password\" spellcheck=\"false\""
+            ),
+            submit(l, "secrets.save"),
+        );
+        form(&format!("/apps/{}/secrets", app.id), &cx.csrf, &inner)
+    } else {
+        String::new()
+    };
+    format!(
+        "<h3>{title}</h3><p>{} {}</p>{list}{add}",
+        esc(&t(l, "secrets.intro")),
+        esc(&t(l, "secrets.next_deploy")),
+    )
+}
+
+pub async fn set_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<SetForm>,
+) -> Response {
+    let name = f.name.trim().to_owned();
+    apply(
+        st,
+        cx,
+        id,
+        actions::SECRET_SET,
+        Change::Set {
+            name,
+            value: f.value,
+        },
+    )
+    .await
+}
+
+pub async fn delete_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<DeleteForm>,
+) -> Response {
+    let name = f.name.trim().to_owned();
+    apply(st, cx, id, actions::SECRET_DELETE, Change::Delete { name }).await
+}
+
+async fn apply(st: AppState, cx: Ctx, id: Uuid, action: &str, change: Change) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let name = match &change {
+        Change::Set { name, .. } | Change::Delete { name } => name.clone(),
+    };
+    match app_env::change_env(&st.pool, &st.vault, id, &change).await {
+        Ok(Edited::Done) => {
+            // The name only. The value is never part of an audit row.
+            audit(
+                &st,
+                who(a),
+                action,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "name": name }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(Edited::Refused(key)) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, key),
+        Ok(Edited::NoVar) => refused(&cx, StatusCode::NOT_FOUND, "secrets.no_var"),
+        Ok(Edited::NoApp) => not_found(cx.locale),
+        Err(e) => {
+            // The error type holds no value, so it is safe to log.
+            tracing::error!("changing the env of app {id} failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use qalaa_core::auth::crypto::SecretBox;
+    use qalaa_core::i18n::Locale;
+    use qalaa_core::role::Role;
+    use qalaa_core::store::{SessionInfo, Stage};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    use super::super::ctx::Authed;
+    use super::super::state::Config;
+    use super::*;
+
+    const VALUE: &str = "Sup3r-secret-value-8431";
+
+    fn random_key() -> Vec<u8> {
+        [Uuid::new_v4(), Uuid::new_v4()]
+            .iter()
+            .flat_map(|u| u.as_bytes().to_vec())
+            .collect()
+    }
+
+    /// The pool points nowhere: any query fails, which is what the log test needs.
+    fn state() -> AppState {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://nobody:none@127.0.0.1:1/none")
+            .unwrap();
+        AppState::new(
+            pool,
+            SecretBox::from_key_bytes(&random_key()).unwrap(),
+            Config::default(),
+        )
+    }
+
+    fn owner() -> Ctx {
+        Ctx {
+            locale: Locale::En,
+            csrf: "t".into(),
+            ip: "203.0.113.9".into(),
+            session: Some(Authed {
+                id_hash: [0; 32],
+                info: SessionInfo {
+                    user_id: Uuid::new_v4(),
+                    username: "someone".into(),
+                    role: Role::Owner,
+                    stage: Stage::Full,
+                    csrf_token: "t".into(),
+                    totp_enrolled: true,
+                },
+            }),
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Logs {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Logs {
+        type Writer = Logs;
+        fn make_writer(&self) -> Logs {
+            self.clone()
+        }
+    }
+
+    async fn text(r: Response) -> (StatusCode, String) {
+        let status = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn the_page_shows_the_name_and_a_set_marker_but_never_the_value() {
+        let st = state();
+        let id = Uuid::new_v4();
+        let env = vec![("DB_PASSWORD".to_owned(), VALUE.to_owned())];
+        let app = AppRecord {
+            id,
+            name: "web".into(),
+            server_id: Uuid::new_v4(),
+            server_name: "srv".into(),
+            image_repo: "ghcr.io/acme/web".into(),
+            pinned_digest: "sha256:x".into(),
+            internal_port: 80,
+            health_path: "/".into(),
+            env_enc: apps::seal_env(&st.vault, id, &env).unwrap(),
+            current_container: None,
+        };
+        for can_manage in [true, false] {
+            let html = section(&st, &owner(), &app, can_manage).await;
+            assert!(html.contains("DB_PASSWORD") && html.contains(">Set<"));
+            assert!(html.contains("takes effect on the next deploy"));
+            assert!(!html.contains(VALUE), "no value in the HTML");
+            assert_eq!(html.contains("name=\"value\""), can_manage);
+            // The only value attribute on the add form is empty.
+            assert!(!html.contains("value=\"Sup3r"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_leaks_the_value_neither_to_the_log_nor_to_the_page() {
+        let logs = Logs::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let r = set_post(
+            State(state()),
+            Extension(owner()),
+            Path(Uuid::new_v4()),
+            Form(SetForm {
+                name: "DB_PASSWORD".into(),
+                value: VALUE.into(),
+            }),
+        )
+        .await;
+        let (status, page) = text(r).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let logged = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+        assert!(logged.contains("changing the env"), "the failure is logged");
+        assert!(!logged.contains(VALUE) && !page.contains(VALUE));
+    }
+}

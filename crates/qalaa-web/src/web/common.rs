@@ -188,6 +188,14 @@ pub fn nav(cx: &Ctx) -> String {
     } else {
         String::new()
     };
+    let users = if policy::allowed(a.info.role, Action::ManageAlerts) {
+        format!(
+            "{users}<a href=\"/alerts\">{}</a> ",
+            esc(&t(l, "nav.alerts"))
+        )
+    } else {
+        users
+    };
     format!(
         "<nav><a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
          <form method=\"post\" action=\"/logout\" style=\"display:inline\">\

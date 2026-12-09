@@ -1,0 +1,473 @@
+//! One email alert when a deploy or rollback fails. The SMTP settings come only from
+//! environment variables, never from the database or the UI. Sending runs in its own task:
+//! a mail failure is logged and audited, and never fails or delays a deploy.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use lettre::message::{Mailbox, header::ContentType};
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use qalaa_core::audit::Outcome;
+use qalaa_core::deploy_flow::redact;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::secret::Secret;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::audit;
+use super::state::AppState;
+
+/// At most one alert mail per app in this window.
+pub const MIN_GAP: Duration = Duration::from_secs(10 * 60);
+const MAX_ERROR_CHARS: usize = 300;
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Deploy,
+    Rollback,
+    Test,
+}
+
+impl Kind {
+    fn subject_key(self) -> &'static str {
+        match self {
+            Kind::Deploy => "mail.subject.deploy_failed",
+            Kind::Rollback => "mail.subject.rollback_failed",
+            Kind::Test => "mail.subject.test",
+        }
+    }
+}
+
+/// What the mail says. Owned, so it can move into the sending task.
+#[derive(Debug, Clone)]
+pub struct FailureAlert {
+    pub kind: Kind,
+    pub app_id: Uuid,
+    pub app: String,
+    pub server: String,
+    pub digest: String,
+    pub code: String,
+    pub error: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mail {
+    pub subject: String,
+    pub body: String,
+}
+
+/// One mail per app per `MIN_GAP`. In memory: Qalaa runs as a single instance, and
+/// losing the record on restart only allows one extra mail.
+#[derive(Default)]
+pub struct RateLimiter {
+    last: Mutex<HashMap<Uuid, Instant>>,
+}
+
+impl RateLimiter {
+    /// True, and records the send, if the app has had no mail within `MIN_GAP`.
+    pub fn allow(&self, app: Uuid, now: Instant) -> bool {
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match last.get(&app) {
+            Some(prev) if now.saturating_duration_since(*prev) < MIN_GAP => false,
+            _ => {
+                last.insert(app, now);
+                true
+            }
+        }
+    }
+}
+
+fn one_line(s: &str, max_chars: usize) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > max_chars {
+        let cut: String = flat.chars().take(max_chars).collect();
+        format!("{cut}...")
+    } else {
+        flat
+    }
+}
+
+fn section(l: Locale, a: &FailureAlert, link: &str, safe_error: &str) -> String {
+    let line = |k: &str, v: &str| format!("{}: {v}\n", t(l, k));
+    if a.kind == Kind::Test {
+        return format!("{}\n", t(l, "mail.test_body"));
+    }
+    format!(
+        "{}{}{}{}{}{}",
+        line("mail.field.app", &a.app),
+        line("mail.field.server", &a.server),
+        line("mail.field.digest", &a.digest),
+        line("mail.field.code", &a.code),
+        line("mail.field.error", safe_error),
+        line("mail.field.link", link),
+    )
+}
+
+/// Subject and body, in Arabic and then English. The error summary is the deploy error
+/// with every env value replaced, cut to one short line. Logs are never included.
+pub fn compose(a: &FailureAlert, public_url: Option<&str>, env: &[(String, String)]) -> Mail {
+    let link = format!(
+        "{}/apps/{}",
+        public_url.unwrap_or("").trim_end_matches('/'),
+        a.app_id
+    );
+    let safe_error = one_line(&redact(&a.error, env), MAX_ERROR_CHARS);
+    let key = a.kind.subject_key();
+    Mail {
+        subject: format!("[Qalaa] {} / {}", t(Locale::En, key), t(Locale::Ar, key)),
+        body: format!(
+            "{}\n{}\n{}",
+            section(Locale::Ar, a, &link, &safe_error),
+            "-----",
+            section(Locale::En, a, &link, &safe_error)
+        ),
+    }
+}
+
+struct Smtp {
+    transport: AsyncSmtpTransport<Tokio1Executor>,
+    from: Mailbox,
+    to: Vec<Mailbox>,
+}
+
+pub struct Alerts {
+    smtp: Option<Smtp>,
+    public_url: Option<String>,
+    limiter: RateLimiter,
+}
+
+/// Why the settings were refused. Never carries the SMTP URL.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    SmtpUrl,
+    Recipient,
+    Sender,
+    PublicUrl,
+}
+
+impl Alerts {
+    pub fn disabled() -> Self {
+        Self {
+            smtp: None,
+            public_url: None,
+            limiter: RateLimiter::default(),
+        }
+    }
+
+    /// Builds from the settings. `Ok` with alerts off when the URL or the recipients are
+    /// absent. The transport does not connect here.
+    pub fn configure(
+        smtp_url: Option<&str>,
+        to: Option<&str>,
+        from: Option<&str>,
+        public_url: Option<&str>,
+    ) -> Result<Self, ConfigError> {
+        let public_url = match public_url.map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) if u.starts_with("https://") || u.starts_with("http://") => {
+                Some(u.trim_end_matches('/').to_owned())
+            }
+            Some(_) => return Err(ConfigError::PublicUrl),
+            None => None,
+        };
+        let (Some(url), Some(to)) = (
+            smtp_url.map(str::trim).filter(|u| !u.is_empty()),
+            to.map(str::trim).filter(|u| !u.is_empty()),
+        ) else {
+            return Ok(Self {
+                public_url,
+                ..Self::disabled()
+            });
+        };
+        let to: Vec<Mailbox> = to
+            .split(',')
+            .map(|a| a.trim().parse::<Mailbox>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| ConfigError::Recipient)?;
+        let from = match from.map(str::trim).filter(|f| !f.is_empty()) {
+            Some(f) => f.parse::<Mailbox>().map_err(|_| ConfigError::Sender)?,
+            None => to.first().cloned().ok_or(ConfigError::Recipient)?,
+        };
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
+            .map_err(|_| ConfigError::SmtpUrl)?
+            .timeout(Some(SEND_TIMEOUT))
+            .build();
+        Ok(Self {
+            smtp: Some(Smtp {
+                transport,
+                from,
+                to,
+            }),
+            public_url,
+            limiter: RateLimiter::default(),
+        })
+    }
+
+    /// Reads `QALAA_SMTP_URL` (or `_FILE`), `QALAA_ALERT_TO`, `QALAA_ALERT_FROM` and
+    /// `QALAA_PUBLIC_URL`, and logs one line saying whether alerts are on.
+    pub fn from_env() -> Self {
+        let url = Secret::load("QALAA_SMTP_URL").ok();
+        let var = |n: &str| std::env::var(n).ok();
+        match Self::configure(
+            url.as_ref().map(Secret::expose),
+            var("QALAA_ALERT_TO").as_deref(),
+            var("QALAA_ALERT_FROM").as_deref(),
+            var("QALAA_PUBLIC_URL").as_deref(),
+        ) {
+            Ok(a) if a.enabled() => {
+                tracing::info!("email alerts are on");
+                a
+            }
+            Ok(a) => {
+                tracing::info!("email alerts are off: QALAA_SMTP_URL or QALAA_ALERT_TO is not set");
+                a
+            }
+            Err(e) => {
+                tracing::warn!("email alerts are off: invalid alert settings ({e:?})");
+                Self::disabled()
+            }
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.smtp.is_some()
+    }
+
+    /// The mail to send for a failure, or `None` when alerts are off or this app already
+    /// had one in the last ten minutes. Recording the send is part of asking.
+    pub fn prepare(
+        &self,
+        a: &FailureAlert,
+        env: &[(String, String)],
+        now: Instant,
+    ) -> Option<Mail> {
+        self.smtp.as_ref()?;
+        if !self.limiter.allow(a.app_id, now) {
+            return None;
+        }
+        Some(compose(a, self.public_url.as_deref(), env))
+    }
+
+    /// For the Owner's test button: no rate limit.
+    pub fn prepare_test(&self, a: &FailureAlert) -> Option<Mail> {
+        self.smtp.as_ref()?;
+        Some(compose(a, self.public_url.as_deref(), &[]))
+    }
+
+    pub async fn send(&self, mail: &Mail) -> Result<(), String> {
+        let smtp = self.smtp.as_ref().ok_or("alerts are off")?;
+        let mut b = Message::builder()
+            .from(smtp.from.clone())
+            .subject(mail.subject.clone())
+            .header(ContentType::TEXT_PLAIN);
+        for to in &smtp.to {
+            b = b.to(to.clone());
+        }
+        let msg = b.body(mail.body.clone()).map_err(|e| e.to_string())?;
+        smtp.transport
+            .send(msg)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Sends the failure mail in the background. Returns at once.
+pub fn spawn_failure(st: &AppState, alert: FailureAlert, env: Vec<(String, String)>) {
+    let Some(mail) = st.alerts.prepare(&alert, &env, Instant::now()) else {
+        return;
+    };
+    spawn_send(st, alert, mail);
+}
+
+pub fn spawn_send(st: &AppState, alert: FailureAlert, mail: Mail) {
+    let st = st.clone();
+    tokio::spawn(async move {
+        let resource = if alert.kind == Kind::Test {
+            "alerts".to_owned()
+        } else {
+            format!("app:{}", alert.app_id)
+        };
+        let (action, outcome, detail) = match st.alerts.send(&mail).await {
+            Ok(()) => (
+                actions::ALERT_SENT,
+                Outcome::Success,
+                serde_json::json!({ "kind": format!("{:?}", alert.kind), "code": alert.code }),
+            ),
+            Err(e) => {
+                tracing::error!("alert mail for app {} failed: {e}", alert.app_id);
+                (
+                    actions::ALERT_FAILED,
+                    Outcome::Failure,
+                    serde_json::json!({
+                        "kind": format!("{:?}", alert.kind),
+                        "reason": one_line(&e, 200),
+                    }),
+                )
+            }
+        };
+        audit(&st, None, action, &resource, outcome, detail).await;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alert() -> FailureAlert {
+        FailureAlert {
+            kind: Kind::Deploy,
+            app_id: Uuid::new_v4(),
+            app: "web".into(),
+            server: "srv-1".into(),
+            digest: "sha256:abc".into(),
+            code: "health_timeout".into(),
+            error: "not healthy: DB_PASSWORD=hunter2hunter2 refused\nsecond line".into(),
+        }
+    }
+
+    fn env() -> Vec<(String, String)> {
+        vec![
+            ("DB_PASSWORD".into(), "hunter2hunter2".into()),
+            ("TOKEN".into(), "tok-9f8e7d6c".into()),
+        ]
+    }
+
+    #[test]
+    fn the_limiter_allows_one_mail_per_app_per_ten_minutes() {
+        let l = RateLimiter::default();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let t0 = Instant::now();
+        assert!(l.allow(a, t0));
+        assert!(!l.allow(a, t0 + Duration::from_secs(1)));
+        assert!(!l.allow(a, t0 + MIN_GAP - Duration::from_secs(1)));
+        assert!(
+            l.allow(b, t0 + Duration::from_secs(1)),
+            "other app is separate"
+        );
+        assert!(l.allow(a, t0 + MIN_GAP), "window over");
+        assert!(
+            !l.allow(a, t0 + MIN_GAP + Duration::from_secs(5)),
+            "window restarts"
+        );
+    }
+
+    #[test]
+    fn the_mail_has_no_secret_and_names_the_failure() {
+        let m = compose(&alert(), Some("https://panel.example.com/"), &env());
+        let all = format!("{}\n{}", m.subject, m.body);
+        assert!(!all.contains("hunter2") && !all.contains("tok-9f8e"));
+        assert!(all.contains("[redacted]"));
+        for want in [
+            "web",
+            "srv-1",
+            "sha256:abc",
+            "health_timeout",
+            "https://panel.example.com/apps/",
+        ] {
+            assert!(all.contains(want), "{want}");
+        }
+        assert!(
+            m.body.contains("refused second line"),
+            "the summary is one line"
+        );
+        assert!(m.subject.starts_with("[Qalaa] "));
+    }
+
+    #[test]
+    fn a_long_error_is_cut_and_the_link_is_relative_without_a_public_url() {
+        let mut a = alert();
+        a.error = "x".repeat(5000);
+        let m = compose(&a, None, &[]);
+        assert!(m.body.len() < 2000);
+        assert!(m.body.contains(&format!(": /apps/{}", a.app_id)));
+    }
+
+    #[test]
+    fn the_test_mail_carries_no_app_data() {
+        let mut a = alert();
+        a.kind = Kind::Test;
+        let m = compose(&a, None, &[]);
+        assert!(!m.body.contains("srv-1") && !m.body.contains("sha256"));
+    }
+
+    #[test]
+    fn without_smtp_settings_nothing_is_prepared() {
+        let off = Alerts::disabled();
+        assert!(!off.enabled());
+        assert!(off.prepare(&alert(), &[], Instant::now()).is_none());
+        let none = Alerts::configure(None, Some("ops@example.com"), None, None).unwrap();
+        assert!(!none.enabled());
+        let none = Alerts::configure(Some("smtps://u:p@h:465"), None, None, None).unwrap();
+        assert!(!none.enabled());
+    }
+
+    #[test]
+    fn configured_alerts_prepare_once_per_window() {
+        let on = Alerts::configure(
+            Some("smtps://user:pass@smtp.example.com:465"),
+            Some("ops@example.com, dev@example.com"),
+            None,
+            Some("https://panel.example.com"),
+        )
+        .unwrap();
+        assert!(on.enabled());
+        let a = alert();
+        let now = Instant::now();
+        assert!(on.prepare(&a, &env(), now).is_some());
+        assert!(on.prepare(&a, &env(), now).is_none());
+        assert!(
+            on.prepare_test(&a).is_some(),
+            "the test button is not limited"
+        );
+    }
+
+    #[test]
+    fn bad_settings_are_refused_without_echoing_the_url() {
+        let url = Some("smtps://user:pass@smtp.example.com:465");
+        assert_eq!(
+            Alerts::configure(url, Some("not-an-address"), None, None).err(),
+            Some(ConfigError::Recipient)
+        );
+        assert_eq!(
+            Alerts::configure(url, Some("a@example.com"), Some("nope"), None).err(),
+            Some(ConfigError::Sender)
+        );
+        assert_eq!(
+            Alerts::configure(Some("not a url"), Some("a@example.com"), None, None).err(),
+            Some(ConfigError::SmtpUrl)
+        );
+        assert_eq!(
+            Alerts::configure(url, Some("a@example.com"), None, Some("ftp://x")).err(),
+            Some(ConfigError::PublicUrl)
+        );
+    }
+
+    #[test]
+    fn every_mail_key_is_translated() {
+        use qalaa_core::i18n::{AR_JSON, EN_JSON, parse};
+        let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
+        for k in [
+            "mail.subject.deploy_failed",
+            "mail.subject.rollback_failed",
+            "mail.subject.test",
+            "mail.test_body",
+            "mail.field.app",
+            "mail.field.server",
+            "mail.field.digest",
+            "mail.field.code",
+            "mail.field.error",
+            "mail.field.link",
+        ] {
+            assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
+        }
+    }
+}

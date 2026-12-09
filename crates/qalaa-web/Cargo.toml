@@ -16,6 +16,7 @@ ssr = [
   "leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr",
   "dep:leptos_axum", "dep:axum", "dep:tokio", "dep:sqlx", "dep:tracing-subscriber", "dep:tracing",
   "qalaa-core/db", "dep:serde_urlencoded", "dep:serde_json", "dep:uuid", "dep:qalaa-ssh",
+  "dep:lettre",
 ]
 
 [dependencies]
@@ -36,6 +37,8 @@ uuid = { workspace = true, optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 console_error_panic_hook = { version = "0.1", optional = true }
 serde_urlencoded = { version = "0.7.1", optional = true }
+# SMTP over rustls (ring, as sqlx already uses). Native TLS and connection pooling are off.
+lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"], optional = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
