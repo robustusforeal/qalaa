@@ -20,6 +20,13 @@ use uuid::Uuid;
 const VALUE: &str = "Sup3r-secret-value-8431";
 const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+fn random_key() -> Vec<u8> {
+    [Uuid::new_v4(), Uuid::new_v4()]
+        .iter()
+        .flat_map(|u| u.as_bytes().to_vec())
+        .collect()
+}
+
 fn ctx(role: Role) -> Ctx {
     Ctx {
         locale: Locale::En,
@@ -46,7 +53,7 @@ async fn setup() -> (AppState, Uuid) {
     db::migrate(&pool).await.expect("migrate");
     let st = AppState::new(
         pool.clone(),
-        SecretBox::from_key_bytes(&[4u8; 32]).unwrap(),
+        SecretBox::from_key_bytes(&random_key()).unwrap(),
         Config::default(),
     );
     let tag = Uuid::new_v4().simple().to_string();

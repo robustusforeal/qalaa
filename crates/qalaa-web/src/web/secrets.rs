@@ -195,6 +195,13 @@ mod tests {
 
     const VALUE: &str = "Sup3r-secret-value-8431";
 
+    fn random_key() -> Vec<u8> {
+        [Uuid::new_v4(), Uuid::new_v4()]
+            .iter()
+            .flat_map(|u| u.as_bytes().to_vec())
+            .collect()
+    }
+
     /// The pool points nowhere: any query fails, which is what the log test needs.
     fn state() -> AppState {
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -203,7 +210,7 @@ mod tests {
             .unwrap();
         AppState::new(
             pool,
-            SecretBox::from_key_bytes(&[3u8; 32]).unwrap(),
+            SecretBox::from_key_bytes(&random_key()).unwrap(),
             Config::default(),
         )
     }
