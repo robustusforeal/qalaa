@@ -1,5 +1,6 @@
 //! Shared application state and configuration.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +8,7 @@ use std::time::Duration;
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::auth::ratelimit::FailureLimiter;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -60,6 +62,25 @@ impl Config {
     }
 }
 
+/// One lock per server: proxy config changes for a server run one at a time, so two
+/// changes never build their config from the same stale state. Qalaa runs as a single
+/// instance, so an in-process lock is enough.
+#[derive(Default)]
+pub struct ProxyLocks(std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>);
+
+impl ProxyLocks {
+    pub async fn lock(&self, server: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let m = {
+            let mut map = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.entry(server).or_default().clone()
+        };
+        m.lock_owned().await
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
@@ -67,6 +88,7 @@ pub struct AppState {
     pub account_limiter: Arc<FailureLimiter>,
     pub ip_limiter: Arc<FailureLimiter>,
     pub cfg: Arc<Config>,
+    pub proxy_locks: Arc<ProxyLocks>,
 }
 
 impl AppState {
@@ -78,6 +100,7 @@ impl AppState {
             account_limiter: Arc::new(FailureLimiter::new(5, window)),
             ip_limiter: Arc::new(FailureLimiter::new(20, window)),
             cfg: Arc::new(cfg),
+            proxy_locks: Arc::new(ProxyLocks::default()),
         }
     }
 }

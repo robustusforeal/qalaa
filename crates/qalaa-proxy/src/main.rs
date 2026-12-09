@@ -1,8 +1,93 @@
+//! Environment:
+//! - `QALAA_PROXY_DIR`    volume directory with routes.json, certs and the ACME account
+//!   (default /var/lib/qalaa-proxy)
+//! - `QALAA_PROXY_HTTP`   HTTP listener (default 0.0.0.0:80)
+//! - `QALAA_PROXY_HTTPS`  HTTPS listener (default 0.0.0.0:443)
+//! - `QALAA_ACME_EMAIL`, `QALAA_ACME_DIRECTORY`, `QALAA_ACME_TOS_AGREED=1`
+
 #[cfg(unix)]
 fn main() {
-    let addr = std::env::var("QALAA_PROXY_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
-    if let Err(e) = qalaa_proxy::run(&addr) {
-        eprintln!("fatal: {e}");
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use qalaa_proxy::acme::{self, AcmeConfig, Challenges};
+    use qalaa_proxy::certs::CertDir;
+    use qalaa_proxy::routes::{Reload, RouteStore};
+    use qalaa_proxy::service::{Settings, run};
+    use qalaa_proxy::tls::SniCerts;
+
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
+    let dir = CertDir::new(env("QALAA_PROXY_DIR", "/var/lib/qalaa-proxy"));
+    let https = env("QALAA_PROXY_HTTPS", "0.0.0.0:443");
+    let https_port = https
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(443);
+    let settings = Settings {
+        http: env("QALAA_PROXY_HTTP", "0.0.0.0:80"),
+        https,
+        https_port,
+    };
+
+    let store = Arc::new(RouteStore::new());
+    let challenges = Arc::new(Challenges::default());
+    let certs = SniCerts::new(dir.clone(), store.clone());
+
+    let first = store.reload(&dir.config_file());
+    tracing::info!(?first, "route file loaded at start");
+    certs.reload_all();
+
+    // Hot reload: poll the file, validate, swap. An invalid file is logged and ignored.
+    {
+        let (store, dir, certs) = (store.clone(), dir.clone(), certs.clone());
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                match store.reload(&dir.config_file()) {
+                    Reload::Swapped { version } => {
+                        tracing::info!(version, "route config swapped");
+                        certs.reload_all();
+                    }
+                    Reload::Rejected(why) => {
+                        tracing::error!(%why, "route file rejected, keeping the active config");
+                    }
+                    Reload::Unchanged | Reload::Missing => {}
+                }
+            }
+        });
+    }
+
+    // ACME on its own runtime, so a slow CA never stalls request handling.
+    {
+        let (store, challenges, dir, certs) = (
+            store.clone(),
+            challenges.clone(),
+            dir.clone(),
+            certs.clone(),
+        );
+        std::thread::spawn(move || {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(acme::run(
+                    store,
+                    challenges,
+                    dir,
+                    AcmeConfig::from_env(),
+                    move |host| certs.reload(host),
+                )),
+                Err(e) => tracing::error!("acme runtime not started: {e}"),
+            }
+        });
+    }
+
+    if let Err(e) = run(&settings, store, challenges, certs) {
+        tracing::error!("fatal: {e}");
         std::process::exit(1);
     }
 }

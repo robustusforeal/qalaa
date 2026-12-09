@@ -89,12 +89,56 @@ pub fn start(spec: &ContainerSpec) -> Result<Start, RuntimeError> {
         stdin.extend_from_slice(format!("{k}={v}\n").as_bytes());
     }
     let file = quote(&format!("/dev/shm/qalaa-{}.env", spec.name));
+    // The shared network lets the proxy reach the container by name.
     let script = format!(
         "f={file}; umask 077; cat > \"$f\" && \
-         docker run -d --name {name} --restart unless-stopped --label qalaa.managed=true \
-         --env-file \"$f\" {img}; rc=$?; rm -f \"$f\"; exit $rc"
+         {{ docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null; }} && \
+         docker run -d --name {name} --network {NETWORK} --restart unless-stopped \
+         --label qalaa.managed=true --env-file \"$f\" {img}; rc=$?; rm -f \"$f\"; exit $rc"
     );
     Ok(Start { script, stdin })
+}
+
+/// The Docker network every managed container and the proxy share.
+pub const NETWORK: &str = "qalaa";
+
+/// A relative path made of plain segments only: no absolute path, no `..`, nothing the
+/// shell would treat specially. The paths used today are constants, this is defence in depth.
+fn rel_path(p: &str) -> Result<String, RuntimeError> {
+    let ok = (1..=128).contains(&p.len())
+        && !p.starts_with('/')
+        && p.split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        });
+    if ok { Ok(quote(p)) } else { Err(bad("path")) }
+}
+
+/// Writes stdin to `path` through a temp file in the same directory and an atomic
+/// rename. The temp file is removed if anything fails.
+pub fn write_file(path: &str, content: &[u8]) -> Result<Start, RuntimeError> {
+    let p = rel_path(path)?;
+    let script = format!(
+        "p={p}; mkdir -p \"$(dirname \"$p\")\" && umask 022 && cat > \"$p.tmp\" && \
+         mv -f \"$p.tmp\" \"$p\" || {{ rm -f \"$p.tmp\"; exit 1; }}"
+    );
+    Ok(Start {
+        script,
+        stdin: content.to_vec(),
+    })
+}
+
+/// Exit status of `read_file` when the file does not exist.
+pub const EXIT_MISSING: u32 = 3;
+
+pub fn read_file(path: &str) -> Result<String, RuntimeError> {
+    let p = rel_path(path)?;
+    Ok(format!(
+        "p={p}; if [ -f \"$p\" ]; then cat \"$p\"; else exit {EXIT_MISSING}; fi"
+    ))
 }
 
 /// Reads the container address from Docker and probes it from the host with curl.
@@ -261,6 +305,70 @@ mod tests {
         assert!(s.script.contains("/dev/shm/"));
         assert!(!s.script.contains("-e "), "no -e flags: env never in argv");
         assert!(s.script.contains(&format!("'ghcr.io/a/b@{DIGEST}'")));
+    }
+
+    #[test]
+    fn containers_join_the_shared_network() {
+        let s = start(&spec(vec![])).unwrap();
+        assert!(s.script.contains("docker network create qalaa"));
+        assert!(s.script.contains("--network qalaa"));
+        let net = s.script.find("docker network").unwrap();
+        let run = s.script.find("docker run").unwrap();
+        assert!(net < run);
+    }
+
+    #[test]
+    fn file_paths_are_plain_relative_segments() {
+        for ok in ["a", ".qalaa/proxy/routes.json", "a-b_c/d.e"] {
+            assert!(
+                read_file(ok).is_ok() && write_file(ok, b"x").is_ok(),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "a/../b",
+            "a//b",
+            "a/",
+            "./a",
+            "a b",
+            "a;b",
+            "a$(id)",
+            "a`id`",
+            "a'b",
+            "a\nb",
+        ] {
+            assert!(
+                read_file(bad).is_err() && write_file(bad, b"x").is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_is_atomic_and_content_goes_to_stdin() {
+        let w = write_file(".qalaa/proxy/routes.json", b"{\"version\":1}").unwrap();
+        assert_eq!(w.stdin, b"{\"version\":1}");
+        assert!(
+            !w.script.contains("version"),
+            "content never enters the command"
+        );
+        let tmp = w.script.find("cat > \"$p.tmp\"").unwrap();
+        let mv = w.script.find("mv -f \"$p.tmp\" \"$p\"").unwrap();
+        assert!(tmp < mv);
+        assert!(
+            w.script.contains("rm -f \"$p.tmp\""),
+            "temp file cleaned on failure"
+        );
+    }
+
+    #[test]
+    fn read_uses_a_distinct_status_for_a_missing_file() {
+        let r = read_file(".qalaa/proxy/routes.json").unwrap();
+        assert!(r.contains(&format!("exit {EXIT_MISSING}")));
+        assert_ne!(EXIT_MISSING, EXIT_GONE);
     }
 
     #[test]

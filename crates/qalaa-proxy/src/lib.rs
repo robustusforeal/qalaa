@@ -1,70 +1,28 @@
-//! Qalaa reverse proxy, phase 0 stub: it answers `/healthz` and has no routes yet.
-//! Pingora does not build on Windows, so the proxy code is Unix only.
+//! Qalaa reverse proxy. It reads one versioned route file (`routes.json`), hot-reloads it
+//! after validating, redirects HTTP to HTTPS, terminates TLS with SNI and gets its
+//! certificates through ACME HTTP-01. Everything it keeps is on one volume directory.
+//!
+//! Only the Pingora layer (`service`, `tls`) is Unix only. Pingora does not build on
+//! Windows; the rest is plain Rust and is tested everywhere.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
-pub const HEALTH_PATH: &str = "/healthz";
+pub mod acme;
+pub mod certs;
+pub mod files;
+pub mod router;
+pub mod routes;
 
-/// True for the health route. Kept outside the Pingora code so it is testable everywhere.
+#[cfg(unix)]
+pub mod service;
+#[cfg(unix)]
+pub mod tls;
+
+pub use router::HEALTH_PATH;
+
+/// True for the health route. Kept for callers that only need the path check.
 pub fn is_health_path(path: &str) -> bool {
     path == HEALTH_PATH
 }
-
-#[cfg(unix)]
-mod service {
-    use async_trait::async_trait;
-    use bytes::Bytes;
-    use pingora::http::ResponseHeader;
-    use pingora::prelude::*;
-
-    pub struct QalaaProxy;
-
-    #[async_trait]
-    impl ProxyHttp for QalaaProxy {
-        type CTX = ();
-
-        fn new_ctx(&self) -> Self::CTX {}
-
-        async fn request_filter(
-            &self,
-            session: &mut Session,
-            _ctx: &mut Self::CTX,
-        ) -> Result<bool> {
-            if !crate::is_health_path(session.req_header().uri.path()) {
-                return Ok(false);
-            }
-            let header = ResponseHeader::build(200, None)?;
-            session
-                .write_response_header(Box::new(header), false)
-                .await?;
-            session
-                .write_response_body(Some(Bytes::from_static(b"ok")), true)
-                .await?;
-            Ok(true)
-        }
-
-        async fn upstream_peer(
-            &self,
-            _session: &mut Session,
-            _ctx: &mut Self::CTX,
-        ) -> Result<Box<HttpPeer>> {
-            // No routes exist in phase 0: anything other than the health route is a 404.
-            Error::e_explain(HTTPStatus(404), "no routes configured")
-        }
-    }
-
-    /// Starts the proxy and blocks. Binds loopback only by default.
-    pub fn run(addr: &str) -> Result<()> {
-        let mut server = Server::new(None)?;
-        server.bootstrap();
-        let mut svc = pingora::proxy::http_proxy_service(&server.configuration, QalaaProxy);
-        svc.add_tcp(addr);
-        server.add_service(svc);
-        server.run_forever()
-    }
-}
-
-#[cfg(unix)]
-pub use service::{QalaaProxy, run};
 
 #[cfg(test)]
 mod tests {

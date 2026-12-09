@@ -6,6 +6,7 @@ mod auth;
 mod common;
 mod ctx;
 mod deploy;
+mod domains;
 mod html;
 mod servers;
 mod state;
@@ -37,6 +38,16 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
+        .route("/apps/{id}/domains", post(domains::add_post))
+        .route(
+            "/apps/{id}/domains/{did}/verify",
+            post(domains::verify_post),
+        )
+        .route(
+            "/apps/{id}/domains/{did}/remove",
+            post(domains::remove_post),
+        )
+        .route("/apps/{id}/proxy/apply", post(domains::apply_post))
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))

@@ -1,6 +1,9 @@
 //! The deploy button. The handler only records the deployment and answers; the work
 //! runs in a background task, so no request is held open on a slow image pull.
 
+use std::collections::HashMap;
+use std::time::Duration;
+
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -9,9 +12,11 @@ use qalaa_core::apps::{self, AppRecord, Begin, Finish};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo};
-use qalaa_core::deploy_flow::{self, Plan, Timing};
+use qalaa_core::deploy_flow::{self, Plan, Switch, Timing};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
+use qalaa_core::{proxy_apply, proxy_store};
+use qalaa_ssh::SshDocker;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -21,6 +26,9 @@ use super::ctx::Ctx;
 use super::html::{alert, page, redirect};
 use super::servers::docker_of;
 use super::state::AppState;
+
+/// Longest the proxy step may take: one write and one read over SSH.
+const PROXY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 pub struct DeployForm {
@@ -169,6 +177,63 @@ async fn run_job(st: AppState, job: Job) {
     .await;
 }
 
+/// Moves the app's routes to the new container once it is healthy. Apps without a
+/// verified domain have no routes, so this does nothing for them.
+struct ProxySwitch<'a> {
+    st: &'a AppState,
+    job: &'a Job,
+    docker: &'a SshDocker,
+}
+
+impl Switch for ProxySwitch<'_> {
+    async fn switch_to(&self, container: &str) -> Result<(), String> {
+        let app = &self.job.app;
+        let _one_at_a_time = self.st.proxy_locks.lock(app.server_id).await;
+        let overrides = HashMap::from([(app.id, container.to_owned())]);
+        let done = tokio::time::timeout(
+            PROXY_TIMEOUT,
+            proxy_apply::apply(&self.st.pool, self.docker, app.server_id, &overrides),
+        )
+        .await;
+        let resource = format!("app:{}", app.id);
+        let applied = match done {
+            Ok(Ok(a)) => a,
+            Ok(Err(e)) => {
+                self.audit_apply(&resource, Outcome::Failure, "failed")
+                    .await;
+                return Err(e.to_string());
+            }
+            Err(_) => {
+                self.audit_apply(&resource, Outcome::Failure, "timeout")
+                    .await;
+                return Err("timed out".into());
+            }
+        };
+        // Recorded now, not only when the deploy finishes, so a proxy change made by
+        // another app on this server a moment later already sees the new container.
+        if let Err(e) = proxy_store::set_current_container(&self.st.pool, app.id, container).await {
+            tracing::error!("current container of app {} not recorded: {e}", app.id);
+        }
+        self.audit_apply(&resource, Outcome::Success, &format!("{applied:?}"))
+            .await;
+        Ok(())
+    }
+}
+
+impl ProxySwitch<'_> {
+    async fn audit_apply(&self, resource: &str, outcome: Outcome, result: &str) {
+        audit(
+            self.st,
+            self.job.actor,
+            actions::PROXY_APPLY,
+            resource,
+            outcome,
+            serde_json::json!({ "deployment": self.job.dep, "result": result }),
+        )
+        .await;
+    }
+}
+
 async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) {
     let app = &job.app;
     let Ok(repo) = ImageRepo::parse(&app.image_repo) else {
@@ -199,7 +264,13 @@ async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) 
         },
         old_container: app.current_container.clone(),
     };
-    let out = deploy_flow::run(&docker_of(&job.server), &plan, &Timing::default()).await;
+    let docker = docker_of(&job.server);
+    let switch = ProxySwitch {
+        st,
+        job,
+        docker: &docker,
+    };
+    let out = deploy_flow::run_with_switch(&docker, &plan, &Timing::default(), &switch).await;
     match out.result {
         Ok(()) => (
             true,

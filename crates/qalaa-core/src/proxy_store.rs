@@ -1,0 +1,227 @@
+//! Persistence for domains and the versioned proxy config. All queries use placeholders.
+
+use std::collections::HashMap;
+
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::proxy_config::RouteEntry;
+
+#[derive(Debug, Clone)]
+pub struct DomainRow {
+    pub id: Uuid,
+    pub hostname: String,
+    pub verified: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AddDomain {
+    Added,
+    /// The hostname already belongs to an app (this one or another).
+    Duplicate,
+}
+
+/// Inserts an unverified domain. The UNIQUE constraint decides a race, not a prior SELECT.
+pub async fn add_domain(
+    pool: &PgPool,
+    id: Uuid,
+    app: Uuid,
+    hostname: &str,
+) -> Result<AddDomain, sqlx::Error> {
+    let n = sqlx::query(
+        "INSERT INTO domains (id, app_id, hostname) VALUES ($1, $2, $3)
+         ON CONFLICT (hostname) DO NOTHING",
+    )
+    .bind(id)
+    .bind(app)
+    .bind(hostname)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(if n == 1 {
+        AddDomain::Added
+    } else {
+        AddDomain::Duplicate
+    })
+}
+
+/// Removes a domain only if it belongs to `app`. Removing twice is a no-op.
+pub async fn remove_domain(pool: &PgPool, app: Uuid, id: Uuid) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM domains WHERE id = $1 AND app_id = $2")
+            .bind(id)
+            .bind(app)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            == 1,
+    )
+}
+
+pub async fn set_verified(pool: &PgPool, app: Uuid, id: Uuid) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE domains SET verified = true, verified_at = COALESCE(verified_at, now())
+         WHERE id = $1 AND app_id = $2",
+    )
+    .bind(id)
+    .bind(app)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+pub async fn get_domain(
+    pool: &PgPool,
+    app: Uuid,
+    id: Uuid,
+) -> Result<Option<DomainRow>, sqlx::Error> {
+    sqlx::query("SELECT id, hostname, verified FROM domains WHERE id = $1 AND app_id = $2")
+        .bind(id)
+        .bind(app)
+        .fetch_optional(pool)
+        .await?
+        .map(|r| domain_of(&r))
+        .transpose()
+}
+
+pub async fn list_domains(pool: &PgPool, app: Uuid) -> Result<Vec<DomainRow>, sqlx::Error> {
+    sqlx::query("SELECT id, hostname, verified FROM domains WHERE app_id = $1 ORDER BY hostname")
+        .bind(app)
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(domain_of)
+        .collect()
+}
+
+fn domain_of(r: &sqlx::postgres::PgRow) -> Result<DomainRow, sqlx::Error> {
+    Ok(DomainRow {
+        id: r.try_get("id")?,
+        hostname: r.try_get("hostname")?,
+        verified: r.try_get("verified")?,
+    })
+}
+
+/// The routes of every verified domain on `server`. An app is routed to its current
+/// container, or to the one in `overrides` (the container a deploy is switching to).
+/// An app with neither is left out: there is nothing to route to yet.
+pub async fn server_routes(
+    pool: &PgPool,
+    server: Uuid,
+    overrides: &HashMap<Uuid, String>,
+) -> Result<Vec<RouteEntry>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT a.id AS app_id, a.internal_port, a.current_container, d.hostname
+         FROM domains d JOIN apps a ON a.id = d.app_id
+         WHERE a.server_id = $1 AND d.verified ORDER BY d.hostname",
+    )
+    .bind(server)
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let app: Uuid = r.try_get("app_id")?;
+        let current: Option<String> = r.try_get("current_container")?;
+        let Some(container) = overrides.get(&app).cloned().or(current) else {
+            continue;
+        };
+        let port: i32 = r.try_get("internal_port")?;
+        out.push(RouteEntry {
+            host: r.try_get("hostname")?,
+            container,
+            port: u16::try_from(port).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+        });
+    }
+    Ok(out)
+}
+
+/// Records the container that now serves traffic, right after the proxy switched to it.
+pub async fn set_current_container(
+    pool: &PgPool,
+    app: Uuid,
+    container: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE apps SET current_container = $2 WHERE id = $1")
+        .bind(app)
+        .bind(container)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigRow {
+    pub version: u64,
+    pub json: String,
+    pub sha256: String,
+}
+
+fn config_of(r: &sqlx::postgres::PgRow) -> Result<ConfigRow, sqlx::Error> {
+    let v: i64 = r.try_get("version")?;
+    Ok(ConfigRow {
+        version: u64::try_from(v).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+        json: r.try_get("json")?,
+        sha256: r.try_get("sha256")?,
+    })
+}
+
+/// The highest version ever generated for the server, applied or not, so a failed
+/// attempt never has its version number reused.
+pub async fn max_version(pool: &PgPool, server: Uuid) -> Result<u64, sqlx::Error> {
+    let v: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(version), 0) FROM proxy_configs WHERE server_id = $1",
+    )
+    .bind(server)
+    .fetch_one(pool)
+    .await?;
+    u64::try_from(v).map_err(|e| sqlx::Error::Decode(Box::new(e)))
+}
+
+pub async fn record_config(
+    pool: &PgPool,
+    server: Uuid,
+    version: u64,
+    json: &str,
+    sha256: &str,
+) -> Result<(), sqlx::Error> {
+    let v = i64::try_from(version).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    sqlx::query(
+        "INSERT INTO proxy_configs (server_id, version, json, sha256) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(server)
+    .bind(v)
+    .bind(json)
+    .bind(sha256)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// False if the version does not exist. Marking twice keeps the first time.
+pub async fn mark_applied(pool: &PgPool, server: Uuid, version: u64) -> Result<bool, sqlx::Error> {
+    let v = i64::try_from(version).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    Ok(sqlx::query(
+        "UPDATE proxy_configs SET applied_at = COALESCE(applied_at, now())
+         WHERE server_id = $1 AND version = $2",
+    )
+    .bind(server)
+    .bind(v)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// The newest config that was confirmed on the server: what the drift check compares to.
+pub async fn latest_applied(pool: &PgPool, server: Uuid) -> Result<Option<ConfigRow>, sqlx::Error> {
+    sqlx::query(
+        "SELECT version, json, sha256 FROM proxy_configs
+         WHERE server_id = $1 AND applied_at IS NOT NULL ORDER BY version DESC LIMIT 1",
+    )
+    .bind(server)
+    .fetch_optional(pool)
+    .await?
+    .map(|r| config_of(&r))
+    .transpose()
+}

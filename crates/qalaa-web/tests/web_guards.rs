@@ -124,6 +124,13 @@ async fn viewer_gets_403_on_every_write() {
         ),
         ("/users/invite".to_owned(), "role=viewer".to_owned()),
         (format!("/users/{id}/role"), "role=admin".to_owned()),
+        (
+            format!("/apps/{id}/domains"),
+            "host=app.example.com".to_owned(),
+        ),
+        (format!("/apps/{id}/domains/{id}/verify"), String::new()),
+        (format!("/apps/{id}/domains/{id}/remove"), String::new()),
+        (format!("/apps/{id}/proxy/apply"), String::new()),
     ];
     for (path, body) in writes {
         assert_eq!(

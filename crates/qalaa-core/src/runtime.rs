@@ -53,4 +53,19 @@ pub trait Runtime: Send + Sync {
 
     /// Removes a container, running or not. Volumes are never touched.
     fn remove(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Writes `content` to a path relative to the SSH user's home, through a temporary
+    /// file and an atomic rename, so a reader sees the old or the new file, never half.
+    fn write_file(
+        &self,
+        rel_path: &str,
+        content: &[u8],
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// The exact content of a file relative to the SSH user's home, or `None` if it
+    /// does not exist.
+    fn read_file(
+        &self,
+        rel_path: &str,
+    ) -> impl Future<Output = Result<Option<String>, RuntimeError>> + Send;
 }
