@@ -1,0 +1,112 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Qalaa" width="300">
+</p>
+
+<p align="center"><b>A modern, open-source, self-hosted PaaS written 100% in Rust.</b></p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL_3.0-blue"></a>
+  <a href="https://github.com/robustusforeal/qalaa/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/robustusforeal/qalaa/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/rust-2024_edition-orange?logo=rust">
+  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre_alpha-red">
+  <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-brightgreen"></a>
+</p>
+
+<p align="center"><a href="README.ar.md">العربية</a></p>
+
+> **Status: pre-alpha.** Phase 0 is a skeleton. Do not run it on a server you care about yet.
+
+## Why Qalaa
+
+- **One language, one binary story.** Panel, SSH client and proxy are all Rust. No Node services to patch.
+- **No agent on your servers.** Qalaa drives Docker over plain SSH, with the host key pinned when you add a server. An unknown or changed key is refused.
+- **Safe by default.** Two-factor authentication for every role, an append-only audit log, secrets never in argv or logs.
+- **Arabic and English from day one**, with real RTL layout and a CI check that fails on a missing translation key.
+- **Open for good.** AGPL-3.0, developed in public, contributions by DCO.
+
+## Features
+
+Done (phase 0):
+
+- [x] Cargo workspace: `qalaa-core`, `qalaa-ssh`, `qalaa-web`, `qalaa-proxy`
+- [x] Postgres schema with an append-only `audit_log` enforced by a trigger
+- [x] SSH client that runs `docker version` and refuses unknown or changed host keys
+- [x] Leptos SSR panel page that lists servers from the database, Arabic (RTL) and English
+- [x] Translation key parity check in CI
+- [x] Pingora proxy stub with a health route (Unix only)
+
+Planned:
+
+- [ ] Login with mandatory 2FA, roles Owner, Admin and Viewer
+- [ ] Add and manage servers from the UI
+- [ ] Deploy by image digest, health checks, zero-downtime switch and rollback
+- [ ] Managed reverse proxy with versioned config and drift detection
+- [ ] Encrypted secrets
+- [ ] Daily pg_dump to local disk and S3-compatible storage, with restore drills
+- [ ] Monitoring and alerts
+- [ ] Owner-only container terminal with every session audited
+- [ ] Service templates on top of Docker Compose
+
+## Architecture
+
+```
+  Browser (ar / en)
+       |  HTTPS + session + 2FA
+       v
+  qalaa-web  (Leptos SSR on Axum)
+  qalaa-core (types, audit log, Runtime trait)      <-> Postgres
+  qalaa-ssh  (russh, pinned host keys)
+       |  SSH
+       v
+  Your servers: Docker + qalaa-proxy (Pingora)
+```
+
+More in [docs/DESIGN.md](docs/DESIGN.md) (Arabic) and [docs/threat-model.md](docs/threat-model.md).
+
+## Roadmap
+
+| Phase | Goal |
+|-------|------|
+| 0 | Repository, skeleton, CI, audit log, SSH host key pinning (this repo today) |
+| 1 | Minimal usable panel: login with 2FA, add a server, deploy by digest, rollback |
+| 2 | Core completion: builds and registry, backups with restore drills, monitoring |
+| 3 | Hardening: long real-world trial on a dedicated server, external security review |
+| 4 | Public announcement, one-line install, signed releases |
+
+## Quick start (dev)
+
+Requirements: Rust (stable), Postgres 14 or newer.
+
+```bash
+cargo install cargo-leptos
+rustup target add wasm32-unknown-unknown
+
+# the database URL is a secret: put it in a file, not on the command line
+echo 'postgres://USER:PASSWORD@localhost/qalaa' > .qalaa-db-url   # git-ignored
+export QALAA_DATABASE_URL_FILE=$PWD/.qalaa-db-url
+
+cargo leptos watch -p qalaa-web     # http://127.0.0.1:3000 (English at /en)
+```
+
+Checks used by CI:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --exclude qalaa-proxy -- -D warnings
+cargo test --workspace --exclude qalaa-proxy
+```
+
+The audit-log test needs a real Postgres: set `QALAA_TEST_DATABASE_URL` and add `-- --ignored`.
+`qalaa-proxy` builds on Linux only (Pingora does not support Windows).
+
+## Contributing
+
+Contributions are welcome. Every commit needs a `Signed-off-by` line (DCO): use `git commit -s`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Security
+
+Please report vulnerabilities privately, not in public issues. See [SECURITY.md](SECURITY.md).
+
+## License
+
+[AGPL-3.0](LICENSE). The license covers Qalaa itself; it does not impose a license on the apps you deploy with it.

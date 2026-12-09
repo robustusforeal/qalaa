@@ -1,0 +1,17 @@
+[package]
+name = "qalaa-proxy"
+description = "Qalaa reverse proxy (Pingora). Phase 0 stub: health route only. Unix only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+pingora = { version = "0.9", default-features = false, features = ["proxy"] }
+async-trait = "0.1"
+bytes = "1"
+
+[lints]
+workspace = true

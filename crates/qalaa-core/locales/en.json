@@ -1,0 +1,12 @@
+{
+  "app.name": "Qalaa",
+  "app.tagline": "An open-source deployment panel that runs on your own servers",
+  "nav.language": "العربية",
+  "servers.title": "Servers",
+  "servers.empty": "No servers yet",
+  "servers.col.name": "Name",
+  "servers.col.host": "Host",
+  "servers.col.port": "Port",
+  "servers.error": "Could not load the server list",
+  "footer.status": "Status: pre-alpha"
+}

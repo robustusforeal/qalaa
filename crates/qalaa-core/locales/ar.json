@@ -1,0 +1,12 @@
+{
+  "app.name": "قلعة",
+  "app.tagline": "لوحة نشر مفتوحة المصدر تعمل على خوادمك",
+  "nav.language": "English",
+  "servers.title": "الخوادم",
+  "servers.empty": "لا توجد خوادم بعد",
+  "servers.col.name": "الاسم",
+  "servers.col.host": "العنوان",
+  "servers.col.port": "المنفذ",
+  "servers.error": "تعذر تحميل قائمة الخوادم",
+  "footer.status": "الحالة: نسخة تجريبية مبكرة"
+}

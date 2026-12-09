@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qalaa
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: qalaa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qalaa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      QALAA_TEST_DATABASE_URL: postgres://qalaa:ci-only-password@localhost:5432/qalaa_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test (includes the Postgres audit-log test)
+        run: cargo test --workspace -- --include-ignored
+
+      - name: Missing translation keys
+        run: |
+          cargo test -p qalaa-core i18n
+          cargo test -p qalaa-web --test i18n_keys
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

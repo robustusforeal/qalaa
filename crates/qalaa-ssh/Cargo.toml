@@ -1,0 +1,17 @@
+[package]
+name = "qalaa-ssh"
+description = "Plain SSH client used to drive Docker on managed servers, with host key pinning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qalaa-core = { workspace = true }
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
