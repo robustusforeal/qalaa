@@ -1,0 +1,412 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! The webhook and the build settings through the real routes against a real Postgres.
+//! Set QALAA_TEST_DATABASE_URL and run `cargo test -p qalaa-web -- --ignored`. CI does
+//! this with a service container.
+
+use axum::body::Body;
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use qalaa_core::apps::{self, CreateOutcome, NewApp};
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::builds::{self, BuildFinish, Enqueued};
+use qalaa_core::hook::signature_header;
+use qalaa_core::i18n::Locale;
+use qalaa_core::role::Role;
+use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
+use qalaa_core::{db, secret::Secret};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, hook_routes, routes};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Random per test, so no key or secret is written in the source.
+fn random_text() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn random_key() -> Vec<u8> {
+    [Uuid::new_v4(), Uuid::new_v4()]
+        .iter()
+        .flat_map(|u| u.as_bytes().to_vec())
+        .collect()
+}
+
+fn ctx(role: Role) -> Ctx {
+    Ctx {
+        locale: Locale::En,
+        csrf: "t".into(),
+        ip: "203.0.113.9".into(),
+        session: Some(Authed {
+            id_hash: [0; 32],
+            info: SessionInfo {
+                user_id: Uuid::new_v4(),
+                username: "someone".into(),
+                role,
+                stage: Stage::Full,
+                csrf_token: "t".into(),
+                totp_enrolled: true,
+            },
+        }),
+    }
+}
+
+struct Fixture {
+    st: AppState,
+    pool: PgPool,
+    app: Uuid,
+    name: String,
+    server: Uuid,
+    secret: String,
+}
+
+async fn setup() -> Fixture {
+    let url =
+        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
+    let pool = db::connect(&Secret::new(url)).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let st = AppState::new(
+        pool.clone(),
+        SecretBox::from_key_bytes(&random_key()).unwrap(),
+        Config::default(),
+    );
+    let tag = Uuid::new_v4().simple().to_string();
+    let rec = ServerRecord {
+        id: Uuid::nil(),
+        name: format!("srv-{tag}"),
+        host: "203.0.113.7".into(),
+        port: 22,
+        ssh_user: "deploy".into(),
+        ssh_key_path: "/k".into(),
+        host_key_fingerprint: "SHA256:test".into(),
+    };
+    assert!(store::add_server(&pool, &rec).await.unwrap());
+    let server = store::list_server_records(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == rec.name)
+        .unwrap()
+        .id;
+    assert!(builds::set_builder(&pool, server, true).await.unwrap());
+    let app = Uuid::new_v4();
+    let name = format!("app-{}", &tag[..12]);
+    let sealed = apps::seal_env(&st.vault, app, &[]).unwrap();
+    let out = apps::create_app(
+        &pool,
+        &NewApp {
+            id: app,
+            name: &name,
+            server_id: server,
+            image_repo: "registry.example/web",
+            digest: DIGEST,
+            port: 8080,
+            health_path: "/",
+            env_enc: &sealed,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, CreateOutcome::Created);
+    Fixture {
+        st,
+        pool,
+        app,
+        name,
+        server,
+        secret: random_text(),
+    }
+}
+
+impl Fixture {
+    /// Saves build settings straight through the store, as the form would.
+    async fn configure(&self, branch: &str) {
+        let sealed = builds::seal_hook_secret(&self.st.vault, self.app, &self.secret).unwrap();
+        let input = builds::ConfigInput {
+            app: self.app,
+            repo_url: "git@github.com:acme/web.git",
+            branch,
+            builder: Some(self.server),
+            hook_secret: Some(&sealed),
+            deploy_key: builds::KeyChange::Keep,
+            checks: &["npm test".to_owned()],
+            check_timeout_secs: 600,
+            migration_cmd: None,
+            migration_db_image: "postgres:16-alpine",
+            auto_deploy: false,
+        };
+        assert_eq!(
+            builds::save_config(&self.pool, &input).await.unwrap(),
+            builds::Saved::Saved
+        );
+    }
+
+    async fn hook(
+        &self,
+        event: &str,
+        delivery: &str,
+        body: &str,
+        sign_with: Option<&str>,
+    ) -> StatusCode {
+        let mut req = Request::post(format!("/hooks/git/{}", self.name))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-github-event", event)
+            .header("x-github-delivery", delivery);
+        if let Some(secret) = sign_with {
+            req = req.header(
+                "x-hub-signature-256",
+                signature_header(secret.as_bytes(), body.as_bytes()),
+            );
+        }
+        let router = hook_routes().with_state(self.st.clone());
+        router
+            .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn build_count(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM builds WHERE app_id = $1")
+            .bind(self.app)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+fn push(branch: &str, sha: &str) -> String {
+    format!(r#"{{"ref":"refs/heads/{branch}","after":"{sha}"}}"#)
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_signed_push_to_the_branch_queues_one_build_and_a_replay_queues_none() {
+    let f = setup().await;
+    f.configure("main").await;
+    let body = push("main", SHA);
+    let id = Uuid::new_v4().to_string();
+
+    let s = f.hook("push", &id, &body, Some(&f.secret)).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    assert_eq!(f.build_count().await, 1);
+
+    let again = f.hook("push", &id, &body, Some(&f.secret)).await;
+    assert_eq!(again, StatusCode::OK, "a replay is acknowledged");
+    assert_eq!(f.build_count().await, 1, "and queues nothing");
+
+    let other = f
+        .hook("push", &Uuid::new_v4().to_string(), &body, Some(&f.secret))
+        .await;
+    assert_eq!(
+        other,
+        StatusCode::ACCEPTED,
+        "a new delivery id is a new build"
+    );
+    assert_eq!(f.build_count().await, 2);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn bad_signatures_never_queue_anything() {
+    let f = setup().await;
+    f.configure("main").await;
+    let body = push("main", SHA);
+    let id = Uuid::new_v4().to_string();
+
+    assert_eq!(
+        f.hook("push", &id, &body, None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong = random_text();
+    assert_eq!(
+        f.hook("push", &id, &body, Some(&wrong)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Signed for one body, sent with another.
+    let signed_for_other = signature_header(
+        f.secret.as_bytes(),
+        push("main", &"b".repeat(40)).as_bytes(),
+    );
+    let req = Request::post(format!("/hooks/git/{}", f.name))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-github-event", "push")
+        .header("x-github-delivery", &id)
+        .header("x-hub-signature-256", signed_for_other)
+        .body(Body::from(body))
+        .unwrap();
+    let router = hook_routes().with_state(f.st.clone());
+    assert_eq!(
+        router.oneshot(req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(f.build_count().await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn other_branches_pings_and_unknown_apps_are_answered_without_a_build() {
+    let f = setup().await;
+    f.configure("main").await;
+    let id = || Uuid::new_v4().to_string();
+
+    let dev = push("dev", SHA);
+    assert_eq!(
+        f.hook("push", &id(), &dev, Some(&f.secret)).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        f.hook("ping", &id(), "{}", Some(&f.secret)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.hook("issues", &id(), "{}", Some(&f.secret)).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(f.build_count().await, 0);
+
+    let router = hook_routes().with_state(f.st.clone());
+    let unknown = Request::post("/hooks/git/no-such-app-here")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(unknown).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_queue_runs_one_build_per_app_and_is_capped() {
+    let f = setup().await;
+    f.configure("main").await;
+    let enqueue = |n: usize| {
+        let pool = f.pool.clone();
+        let app = f.app;
+        async move {
+            builds::enqueue(&pool, app, SHA, "manual", &format!("manual-{n:08}"), None)
+                .await
+                .unwrap()
+        }
+    };
+
+    let first = match enqueue(1).await {
+        Enqueued::Queued(id) => id,
+        other => panic!("expected Queued, got {other:?}"),
+    };
+    assert_eq!(enqueue(1).await, Enqueued::Replay(first));
+    for n in 2..=builds::MAX_QUEUED_PER_APP as usize {
+        assert!(matches!(enqueue(n).await, Enqueued::Queued(_)));
+    }
+    assert_eq!(enqueue(99).await, Enqueued::Full, "the queue is capped");
+
+    // Take builds until none of this app's is claimable: only one may run at a time.
+    let mut claimed = Vec::new();
+    while let Some(row) = builds::claim_next(&f.pool).await.unwrap() {
+        if row.app_id == f.app {
+            claimed.push(row.id);
+        } else {
+            // Another test's app: give it back by finishing it so it does not stay running.
+            let done = BuildFinish {
+                id: row.id,
+                succeeded: false,
+                image_digest: None,
+                migration_result: None,
+                deploy_result: None,
+                error_code: Some("interrupted"),
+                logs: None,
+            };
+            builds::finish(&f.pool, &done).await.unwrap();
+        }
+    }
+    assert_eq!(claimed, [first], "the oldest runs, the others wait");
+
+    let done = BuildFinish {
+        id: first,
+        succeeded: true,
+        image_digest: Some(DIGEST),
+        migration_result: Some("skipped"),
+        deploy_result: Some("not_requested"),
+        error_code: None,
+        logs: Some("ok"),
+    };
+    assert!(builds::finish(&f.pool, &done).await.unwrap());
+    assert!(
+        !builds::finish(&f.pool, &done).await.unwrap(),
+        "a build is finished once"
+    );
+    let next = builds::claim_next(&f.pool).await.unwrap().unwrap();
+    assert_ne!(next.id, first);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn saved_secrets_are_never_shown_and_a_viewer_cannot_change_settings() {
+    let f = setup().await;
+    let secret = random_text();
+    let body = format!(
+        "repo=git%40github.com%3Aacme%2Fweb.git&branch=main&builder={}&hook_secret={secret}&checks=npm+test&timeout=600&db_image=",
+        f.server
+    );
+    let send = |role: Role, req: Request<Body>| {
+        let router = routes()
+            .layer(Extension(ctx(role)))
+            .with_state(f.st.clone());
+        async move {
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let text = resp.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&text).into_owned())
+        }
+    };
+    let post = |path: &str, body: &str| {
+        Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let path = format!("/apps/{}/builds/settings", f.app);
+
+    let (s, _) = send(Role::Viewer, post(&path, &body)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(builds::get_config(&f.pool, f.app).await.unwrap().is_none());
+
+    let (s, _) = send(Role::Admin, post(&path, &body)).await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    let cfg = builds::get_config(&f.pool, f.app).await.unwrap().unwrap();
+    assert_eq!(cfg.branch, "main");
+    assert!(
+        !cfg.hook_secret_enc
+            .windows(secret.len())
+            .any(|w| w == secret.as_bytes())
+    );
+
+    let page = |role| {
+        send(
+            role,
+            Request::get(format!("/apps/{}/builds", f.app))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    for role in [Role::Owner, Role::Admin, Role::Viewer] {
+        let (s, html) = page(role).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!html.contains(&secret), "the secret must never be rendered");
+    }
+
+    // A later save with no secret keeps the stored one.
+    let keep = body.replace(&format!("hook_secret={secret}"), "hook_secret=");
+    let (s, _) = send(Role::Admin, post(&path, &keep)).await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    let after = builds::get_config(&f.pool, f.app).await.unwrap().unwrap();
+    assert_eq!(after.hook_secret_enc, cfg.hook_secret_enc);
+
+    // A build that is not marked as a builder is refused.
+    let other = body.replace(&f.server.to_string(), &Uuid::new_v4().to_string());
+    let (s, _) = send(Role::Admin, post(&path, &other)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}

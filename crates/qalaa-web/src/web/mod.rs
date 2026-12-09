@@ -5,11 +5,15 @@ mod alerts;
 mod alerts_page;
 mod apps;
 mod auth;
+mod build_worker;
+mod builds;
 mod common;
 mod ctx;
 mod deploy;
 mod domains;
+mod hooks;
 mod html;
+mod registries;
 mod rollback;
 mod secrets;
 mod servers;
@@ -39,6 +43,15 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/servers/confirm", post(servers::confirm_post))
         .route("/servers/{id}/remove", post(servers::remove_post))
+        .route("/servers/{id}/builder", post(servers::builder_post))
+        .route(
+            "/registries",
+            get(registries::list_get).post(registries::add_post),
+        )
+        .route("/registries/{id}/delete", post(registries::delete_post))
+        .route("/apps/{id}/builds", get(builds::get))
+        .route("/apps/{id}/builds/settings", post(builds::settings_post))
+        .route("/apps/{id}/builds/run", post(builds::run_post))
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/{id}", get(apps::detail_get))
@@ -67,11 +80,24 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-/// The panel with session, CSRF and security headers applied to every route.
+/// The push webhook. It sits outside the session and CSRF middleware on purpose: a git
+/// host has no cookie, and the HMAC signature is checked by the handler itself.
+pub fn hook_routes() -> Router<AppState> {
+    Router::new().route("/hooks/git/{app}", post(hooks::git_post))
+}
+
+/// The panel with session, CSRF and security headers applied to every route, plus the
+/// webhook route, which has its own signature check.
 pub fn app(state: AppState) -> Router {
     routes()
         .layer(middleware::from_fn_with_state(state.clone(), ctx::ctx_mw))
+        .merge(hook_routes())
         .with_state(state)
+}
+
+/// Starts the build worker. Call once, after migrations.
+pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
+    build_worker::start(state).await
 }
 
 /// Prints the one-time setup token while no user exists. The token is stored only as

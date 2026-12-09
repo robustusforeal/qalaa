@@ -429,8 +429,10 @@ pub async fn detail_get(
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
     let rollback = super::rollback::section(&st, &cx, &app, can_manage).await;
     let body = format!(
-        "<h3>{}</h3>{info}{deploy}{rollback}{secrets}{domains}<h3>{}</h3>{hist}",
+        "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a></p>{info}{deploy}{rollback}{secrets}{domains}<h3>{}</h3>{hist}",
         esc(&app.name),
+        app.id,
+        esc(&t(l, "builds.title")),
         esc(&t(l, "apps.detail.history")),
     );
     page(l, StatusCode::OK, "apps.title", &nav(&cx), &body)

@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::builds;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::runtime::{Runtime, RuntimeError};
 use qalaa_core::store::{self, ServerRecord};
@@ -88,6 +89,10 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageServers);
+    let builder_ids = builds::builder_ids(&st.pool).await.unwrap_or_else(|e| {
+        tracing::error!("list builders failed: {e}");
+        Vec::new()
+    });
     let tasks: Vec<_> = records
         .iter()
         .cloned()
@@ -96,17 +101,40 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let mut rows = String::new();
     for (rec, task) in records.iter().zip(tasks) {
         let status = task.await.unwrap_or(Status::Unreachable);
+        let is_builder = builder_ids.contains(&rec.id);
         let remove = if can_manage {
-            form(
+            let toggle = form(
+                &format!("/servers/{}/builder", rec.id),
+                &cx.csrf,
+                &format!(
+                    "{}{}",
+                    hidden("on", if is_builder { "0" } else { "1" }),
+                    submit(
+                        l,
+                        if is_builder {
+                            "servers.builder_off"
+                        } else {
+                            "servers.builder_on"
+                        }
+                    )
+                ),
+            );
+            let remove = form(
                 &format!("/servers/{}/remove", rec.id),
                 &cx.csrf,
                 &submit(l, "servers.remove"),
-            )
+            );
+            format!("{toggle}{remove}")
+        } else {
+            String::new()
+        };
+        let badge = if is_builder {
+            format!(" ({})", esc(&t(l, "servers.builder_badge")))
         } else {
             String::new()
         };
         rows.push_str(&format!(
-            "<tr><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{remove}</td></tr>",
+            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,
@@ -413,6 +441,47 @@ pub async fn remove_post(
         }
         Err(e) => {
             tracing::error!("remove server failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BuilderForm {
+    /// `1` marks the server as a builder, anything else removes the mark.
+    on: String,
+}
+
+/// Marks or unmarks a server as a builder, the one that may run builds.
+pub async fn builder_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<BuilderForm>,
+) -> Response {
+    let resource = format!("server:{id}");
+    let a = match authorize(&st, &cx, Action::ManageServers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let on = f.on.trim() == "1";
+    match builds::set_builder(&st.pool, id, on).await {
+        // False only when the server does not exist.
+        Ok(false) => not_found(cx.locale),
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::SERVER_BUILDER,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "builder": on }),
+            )
+            .await;
+            redirect("/")
+        }
+        Err(e) => {
+            tracing::error!("set builder failed: {e}");
             internal(cx.locale)
         }
     }

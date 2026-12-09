@@ -1,0 +1,714 @@
+//! The build page of an app: settings (repository, branch, deploy key, webhook secret,
+//! check steps, migration command, auto-deploy), the manual "build now" button and the
+//! list of builds with their logs. Owner and Admin write, Viewer reads. The webhook secret
+//! and the deploy key are write-only: they are sealed on save and never shown again.
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::auth::token::new_token;
+use qalaa_core::build::{
+    Branch, CommitSha, DEFAULT_DB_IMAGE, DEFAULT_TIMEOUT, RepoUrl, normalize_deploy_key,
+    parse_checks, parse_db_image, parse_timeout, validate_command, validate_hook_secret,
+};
+use qalaa_core::builds::{self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, Saved};
+use qalaa_core::i18n::t;
+use qalaa_core::store::{self, ServerRecord};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::ctx::Ctx;
+use super::deploy::refused;
+use super::html::{alert, esc, field, form, hidden, page, redirect, submit, textarea};
+use super::state::AppState;
+
+const LIST: i64 = 20;
+
+#[derive(Deserialize)]
+pub struct SettingsForm {
+    repo: String,
+    branch: String,
+    builder: String,
+    #[serde(default)]
+    hook_secret: String,
+    #[serde(default)]
+    deploy_key: String,
+    /// Present (any value) when the stored deploy key should be removed.
+    clear_key: Option<String>,
+    #[serde(default)]
+    checks: String,
+    timeout: String,
+    #[serde(default)]
+    migration: String,
+    #[serde(default)]
+    db_image: String,
+    /// A checkbox: present only when ticked.
+    auto_deploy: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RunForm {
+    commit: String,
+    key: String,
+}
+
+struct Valid {
+    repo: RepoUrl,
+    branch: Branch,
+    builder: Uuid,
+    hook_secret: Option<String>,
+    key: Key,
+    checks: Vec<String>,
+    timeout: u32,
+    migration: Option<String>,
+    db_image: String,
+    auto_deploy: bool,
+}
+
+enum Key {
+    Keep,
+    Set(String),
+    Clear,
+}
+
+/// Validated settings. `has_config` says whether a first save, which needs a secret.
+fn validate(f: &SettingsForm, has_config: bool, builders: &[Uuid]) -> Result<Valid, &'static str> {
+    let builder = Uuid::parse_str(f.builder.trim())
+        .ok()
+        .filter(|b| builders.contains(b))
+        .ok_or("builds.invalid.builder")?;
+    let secret = f.hook_secret.trim();
+    let hook_secret = if secret.is_empty() {
+        if has_config {
+            None
+        } else {
+            return Err("builds.invalid.secret");
+        }
+    } else {
+        validate_hook_secret(secret)?;
+        Some(secret.to_owned())
+    };
+    let key = if f.deploy_key.trim().is_empty() {
+        if f.clear_key.is_some() {
+            Key::Clear
+        } else {
+            Key::Keep
+        }
+    } else {
+        Key::Set(normalize_deploy_key(&f.deploy_key)?)
+    };
+    let migration = match f.migration.trim() {
+        "" => None,
+        m => Some(validate_command(m, "builds.invalid.migration")?),
+    };
+    let db_image = match f.db_image.trim() {
+        "" => DEFAULT_DB_IMAGE.to_owned(),
+        i => parse_db_image(i)?,
+    };
+    Ok(Valid {
+        repo: RepoUrl::parse(f.repo.trim())?,
+        branch: Branch::parse(f.branch.trim())?,
+        builder,
+        hook_secret,
+        key,
+        checks: parse_checks(&f.checks)?,
+        timeout: parse_timeout(&f.timeout)?,
+        migration,
+        db_image,
+        auto_deploy: f.auto_deploy.is_some(),
+    })
+}
+
+fn status_label(l: qalaa_core::i18n::Locale, s: &str) -> String {
+    esc(&t(l, &format!("builds.status.{s}")))
+}
+
+fn builds_table(cx: &Ctx, rows: &[BuildRow], can_manage: bool) -> String {
+    let l = cx.locale;
+    if rows.is_empty() {
+        return format!("<p>{}</p>", esc(&t(l, "builds.none")));
+    }
+    let body: String = rows
+        .iter()
+        .map(|b| {
+            let result = match &b.error_code {
+                Some(code) => esc(&t(l, &format!("builds.code.{code}"))),
+                None => "-".to_owned(),
+            };
+            let logs = match (&b.logs, can_manage) {
+                (Some(text), true) => format!(
+                    "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
+                    esc(&t(l, "builds.logs")),
+                    esc(text)
+                ),
+                _ => String::new(),
+            };
+            let mig = b.migration_result.as_deref().map_or_else(
+                || "-".to_owned(),
+                |m| esc(&t(l, &format!("builds.migration.{m}"))),
+            );
+            let dep = b.deploy_result.as_deref().map_or_else(
+                || "-".to_owned(),
+                |d| esc(&t(l, &format!("builds.deploy.{d}"))),
+            );
+            let digest = b
+                .image_digest
+                .as_deref()
+                .map_or_else(|| "-".to_owned(), |d| esc(super::apps::short(d)));
+            format!(
+                "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td>\
+                 <td class=\"mono\">{}</td><td>{result}{logs}</td></tr>",
+                esc(&b.created_at),
+                esc(b.commit_sha.get(..12).unwrap_or(&b.commit_sha)),
+                status_label(l, b.status.as_str()),
+                mig,
+                dep,
+                digest,
+            )
+        })
+        .collect();
+    format!(
+        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+        esc(&t(l, "apps.col.time")),
+        esc(&t(l, "builds.col.commit")),
+        esc(&t(l, "apps.col.status")),
+        esc(&t(l, "builds.col.migration")),
+        esc(&t(l, "builds.col.deploy")),
+        esc(&t(l, "apps.col.digest")),
+        esc(&t(l, "apps.col.result")),
+    )
+}
+
+/// Form values to show again after a refusal, or the stored settings.
+struct Shown {
+    repo: String,
+    branch: String,
+    builder: String,
+    checks: String,
+    timeout: String,
+    migration: String,
+    db_image: String,
+    auto_deploy: bool,
+}
+
+impl Shown {
+    fn stored(c: Option<&BuildConfig>) -> Self {
+        match c {
+            Some(c) => Self {
+                repo: c.repo_url.clone(),
+                branch: c.branch.clone(),
+                builder: c
+                    .builder_server_id
+                    .map(|b| b.to_string())
+                    .unwrap_or_default(),
+                checks: c.checks.join("\n"),
+                timeout: c.check_timeout_secs.to_string(),
+                migration: c.migration_cmd.clone().unwrap_or_default(),
+                db_image: c.migration_db_image.clone(),
+                auto_deploy: c.auto_deploy,
+            },
+            None => Self {
+                repo: String::new(),
+                branch: "main".into(),
+                builder: String::new(),
+                checks: String::new(),
+                timeout: DEFAULT_TIMEOUT.to_string(),
+                migration: String::new(),
+                db_image: DEFAULT_DB_IMAGE.into(),
+                auto_deploy: false,
+            },
+        }
+    }
+
+    fn from_form(f: &SettingsForm) -> Self {
+        Self {
+            repo: f.repo.clone(),
+            branch: f.branch.clone(),
+            builder: f.builder.clone(),
+            checks: f.checks.clone(),
+            timeout: f.timeout.clone(),
+            migration: f.migration.clone(),
+            db_image: f.db_image.clone(),
+            auto_deploy: f.auto_deploy.is_some(),
+        }
+    }
+}
+
+fn settings_form(
+    cx: &Ctx,
+    app: &AppRecord,
+    cfg: Option<&BuildConfig>,
+    builders: &[ServerRecord],
+    v: &Shown,
+) -> String {
+    let l = cx.locale;
+    let options: String = builders
+        .iter()
+        .map(|s| {
+            let sel = if s.id.to_string() == v.builder {
+                " selected"
+            } else {
+                ""
+            };
+            format!("<option value=\"{}\"{sel}>{}</option>", s.id, esc(&s.name))
+        })
+        .collect();
+    let select = format!(
+        "<p><label>{}<br><select name=\"builder\" required>{options}</select></label></p>",
+        esc(&t(l, "builds.field.builder"))
+    );
+    let set = |has: bool| {
+        esc(&t(
+            l,
+            if has {
+                "builds.secret_set"
+            } else {
+                "builds.secret_unset"
+            },
+        ))
+    };
+    let hint_secret = format!(
+        "<p>{}: {}</p>",
+        esc(&t(l, "builds.field.hook_secret")),
+        set(cfg.is_some())
+    );
+    let hint_key = format!(
+        "<p>{}: {}</p>",
+        esc(&t(l, "builds.field.deploy_key")),
+        set(cfg.is_some_and(|c| c.deploy_key_enc.is_some()))
+    );
+    let inner = format!(
+        "{}{}{}{hint_secret}{}{hint_key}{}<p><label><input type=\"checkbox\" name=\"clear_key\" value=\"1\"> {}</label></p>{}{}{}{}<p><label><input type=\"checkbox\" name=\"auto_deploy\" value=\"1\"{}> {}</label></p>{}",
+        field(
+            l,
+            "builds.field.repo",
+            "repo",
+            "text",
+            &v.repo,
+            "required maxlength=\"300\" dir=\"ltr\""
+        ),
+        field(
+            l,
+            "builds.field.branch",
+            "branch",
+            "text",
+            &v.branch,
+            "required maxlength=\"200\" dir=\"ltr\""
+        ),
+        select,
+        field(
+            l,
+            "builds.field.hook_secret_new",
+            "hook_secret",
+            "password",
+            "",
+            "maxlength=\"256\" dir=\"ltr\" autocomplete=\"new-password\""
+        ),
+        textarea(
+            l,
+            "builds.field.deploy_key_new",
+            "deploy_key",
+            "",
+            "dir=\"ltr\" spellcheck=\"false\" autocomplete=\"off\""
+        ),
+        esc(&t(l, "builds.field.clear_key")),
+        textarea(
+            l,
+            "builds.field.checks",
+            "checks",
+            &v.checks,
+            "dir=\"ltr\" spellcheck=\"false\""
+        ),
+        field(
+            l,
+            "builds.field.timeout",
+            "timeout",
+            "number",
+            &v.timeout,
+            "required min=\"10\" max=\"3600\""
+        ),
+        field(
+            l,
+            "builds.field.migration",
+            "migration",
+            "text",
+            &v.migration,
+            "maxlength=\"500\" dir=\"ltr\""
+        ),
+        field(
+            l,
+            "builds.field.db_image",
+            "db_image",
+            "text",
+            &v.db_image,
+            "maxlength=\"200\" dir=\"ltr\""
+        ),
+        if v.auto_deploy { " checked" } else { "" },
+        esc(&t(l, "builds.field.auto_deploy")),
+        submit(l, "builds.save"),
+    );
+    form(
+        &format!("/apps/{}/builds/settings", app.id),
+        &cx.csrf,
+        &inner,
+    )
+}
+
+fn run_form(cx: &Ctx, app: &AppRecord, last: Option<&BuildRow>) -> String {
+    let l = cx.locale;
+    // A fresh key per page view: a double click replays it and queues one build only.
+    let key = new_token().unwrap_or_default();
+    let inner = format!(
+        "{}{}{}",
+        field(
+            l,
+            "builds.field.commit",
+            "commit",
+            "text",
+            last.map_or("", |b| b.commit_sha.as_str()),
+            "required maxlength=\"64\" dir=\"ltr\""
+        ),
+        hidden("key", &key),
+        submit(l, "builds.run"),
+    );
+    form(&format!("/apps/{}/builds/run", app.id), &cx.csrf, &inner)
+}
+
+/// The whole page. `error_key` and `shown` redisplay a refused form.
+async fn render(
+    st: &AppState,
+    cx: &Ctx,
+    app: &AppRecord,
+    can_manage: bool,
+    status: StatusCode,
+    error_key: Option<&str>,
+    shown: Option<&SettingsForm>,
+) -> Response {
+    let l = cx.locale;
+    let loaded = tokio::try_join!(
+        builds::get_config(&st.pool, app.id),
+        builds::list_builds(&st.pool, app.id, LIST),
+        store::list_server_records(&st.pool),
+        builds::builder_ids(&st.pool),
+    );
+    let (cfg, rows, servers, builder_ids) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("build page of app {} failed: {e}", app.id);
+            return internal(l);
+        }
+    };
+    let builders: Vec<ServerRecord> = servers
+        .into_iter()
+        .filter(|s| builder_ids.contains(&s.id))
+        .collect();
+    let mut body = format!("<h3>{}</h3>", esc(&app.name));
+    if let Some(k) = error_key {
+        body.push_str(&alert(l, k));
+    }
+    body.push_str(&format!(
+        "<p>{} <span class=\"mono\" dir=\"ltr\">/hooks/git/{}</span></p>",
+        esc(&t(l, "builds.hook_path")),
+        esc(&app.name)
+    ));
+    if can_manage {
+        if builders.is_empty() {
+            body.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.no_builder"))));
+        } else {
+            let v = shown.map_or_else(|| Shown::stored(cfg.as_ref()), Shown::from_form);
+            body.push_str(&settings_form(cx, app, cfg.as_ref(), &builders, &v));
+        }
+        if cfg.is_some() {
+            body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "builds.run_title"))));
+            body.push_str(&run_form(cx, app, rows.first()));
+        }
+    } else if let Some(c) = &cfg {
+        body.push_str(&format!(
+            "<table><tr><th>{}</th><td class=\"mono\">{}</td></tr><tr><th>{}</th><td class=\"mono\">{}</td></tr></table>",
+            esc(&t(l, "builds.field.repo")),
+            esc(&c.repo_url),
+            esc(&t(l, "builds.field.branch")),
+            esc(&c.branch),
+        ));
+    }
+    body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "builds.title"))));
+    body.push_str(&builds_table(cx, &rows, can_manage));
+    page(l, status, "builds.title", &nav(cx), &body)
+}
+
+async fn load_app(st: &AppState, cx: &Ctx, id: Uuid) -> Result<AppRecord, Response> {
+    match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => Ok(app),
+        Ok(None) => Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("get app failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+pub async fn get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ViewApps, &format!("app:{id}")).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let app = match load_app(&st, &cx, id).await {
+        Ok(app) => app,
+        Err(r) => return r,
+    };
+    let can_manage = policy::allowed(a.info.role, Action::ManageApps);
+    render(&st, &cx, &app, can_manage, StatusCode::OK, None, None).await
+}
+
+pub async fn settings_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<SettingsForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let app = match load_app(&st, &cx, id).await {
+        Ok(app) => app,
+        Err(r) => return r,
+    };
+    let (has_config, builders) = match tokio::try_join!(
+        builds::get_config(&st.pool, id),
+        builds::builder_ids(&st.pool)
+    ) {
+        Ok((c, b)) => (c.is_some(), b),
+        Err(e) => {
+            tracing::error!("load build settings failed: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let v = match validate(&f, has_config, &builders) {
+        Ok(v) => v,
+        Err(k) => {
+            return render(
+                &st,
+                &cx,
+                &app,
+                true,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(k),
+                Some(&f),
+            )
+            .await;
+        }
+    };
+    let sealed = match v
+        .hook_secret
+        .as_deref()
+        .map(|s| builds::seal_hook_secret(&st.vault, id, s))
+    {
+        Some(Err(_)) => return internal(cx.locale),
+        Some(Ok(b)) => Some(b),
+        None => None,
+    };
+    let key_bytes = match &v.key {
+        Key::Set(k) => match builds::seal_deploy_key(&st.vault, id, k) {
+            Ok(b) => Some(b),
+            Err(_) => return internal(cx.locale),
+        },
+        Key::Keep | Key::Clear => None,
+    };
+    let key_change = match (&v.key, &key_bytes) {
+        (Key::Set(_), Some(b)) => KeyChange::Set(b),
+        (Key::Clear, _) => KeyChange::Clear,
+        _ => KeyChange::Keep,
+    };
+    let input = ConfigInput {
+        app: id,
+        repo_url: v.repo.as_str(),
+        branch: v.branch.as_str(),
+        builder: Some(v.builder),
+        hook_secret: sealed.as_deref(),
+        deploy_key: key_change,
+        checks: &v.checks,
+        check_timeout_secs: v.timeout,
+        migration_cmd: v.migration.as_deref(),
+        migration_db_image: &v.db_image,
+        auto_deploy: v.auto_deploy,
+    };
+    match builds::save_config(&st.pool, &input).await {
+        Ok(Saved::Saved) => {
+            audit(
+                &st,
+                who(a),
+                actions::BUILD_CONFIG,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({
+                    "repo": v.repo.as_str(), "branch": v.branch.as_str(), "builder": v.builder,
+                    "checks": v.checks.len(), "migration": v.migration.is_some(),
+                    "auto_deploy": v.auto_deploy,
+                    "secret_changed": v.hook_secret.is_some(),
+                    "key": match v.key { Key::Keep => "kept", Key::Set(_) => "set", Key::Clear => "cleared" },
+                }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}/builds"))
+        }
+        Ok(Saved::NoApp) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("save build settings failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+pub async fn run_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<RunForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(sha) = CommitSha::parse(f.commit.trim()) else {
+        return refused(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "builds.invalid.commit",
+        );
+    };
+    let key = f.key.trim();
+    if !(8..=128).contains(&key.len())
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "deploy.bad_key");
+    }
+    match builds::get_config(&st.pool, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("load build settings failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    let delivery = format!("manual-{key}");
+    let user = a.info.user_id;
+    match builds::enqueue(&st.pool, id, sha.as_str(), "manual", &delivery, Some(user)).await {
+        Ok(Enqueued::Queued(build)) => {
+            audit(
+                &st,
+                who(a),
+                actions::BUILD_RUN,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "build": build, "commit": sha.as_str() }),
+            )
+            .await;
+            st.build_wake.notify_one();
+            redirect(&format!("/apps/{id}/builds"))
+        }
+        Ok(Enqueued::Replay(_)) => redirect(&format!("/apps/{id}/builds")),
+        Ok(Enqueued::Full) => refused(&cx, StatusCode::TOO_MANY_REQUESTS, "builds.queue_full"),
+        Err(e) => {
+            tracing::error!("enqueue failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input() -> SettingsForm {
+        SettingsForm {
+            repo: "git@github.com:acme/web.git".into(),
+            branch: "main".into(),
+            builder: Uuid::nil().to_string(),
+            hook_secret: "a-long-enough-secret".into(),
+            deploy_key: String::new(),
+            clear_key: None,
+            checks: "npm test\n\ncargo test".into(),
+            timeout: "600".into(),
+            migration: String::new(),
+            db_image: String::new(),
+            auto_deploy: None,
+        }
+    }
+
+    fn ok(f: &SettingsForm, has: bool) -> Result<Valid, &'static str> {
+        validate(f, has, &[Uuid::nil()])
+    }
+
+    #[test]
+    fn a_normal_form_is_accepted_and_defaults_fill_in() {
+        let v = ok(&input(), false).ok().unwrap();
+        assert_eq!(v.checks, ["npm test", "cargo test"]);
+        assert_eq!(v.db_image, DEFAULT_DB_IMAGE);
+        assert!(v.migration.is_none() && !v.auto_deploy);
+        assert!(matches!(v.key, Key::Keep));
+    }
+
+    #[test]
+    fn the_first_save_needs_a_secret_later_ones_may_keep_it() {
+        let mut f = input();
+        f.hook_secret = String::new();
+        assert_eq!(ok(&f, false).err(), Some("builds.invalid.secret"));
+        assert!(ok(&f, true).ok().unwrap().hook_secret.is_none());
+        f.hook_secret = "short".into();
+        assert_eq!(ok(&f, true).err(), Some("builds.invalid.secret"));
+    }
+
+    #[test]
+    fn the_builder_must_be_a_marked_server() {
+        let mut f = input();
+        f.builder = Uuid::new_v4().to_string();
+        assert_eq!(ok(&f, false).err(), Some("builds.invalid.builder"));
+        f.builder = "x".into();
+        assert_eq!(ok(&f, false).err(), Some("builds.invalid.builder"));
+    }
+
+    #[test]
+    fn bad_fields_name_their_error() {
+        type Edit = fn(&mut SettingsForm);
+        let cases: [(Edit, &str); 6] = [
+            (|f| f.repo = "http://x/y".into(), "builds.invalid.repo"),
+            (|f| f.branch = "a b".into(), "builds.invalid.branch"),
+            (|f| f.timeout = "5".into(), "builds.invalid.timeout"),
+            (|f| f.checks = "a\u{0}b".into(), "builds.invalid.checks"),
+            (|f| f.migration = "a\nb".into(), "builds.invalid.migration"),
+            (|f| f.db_image = "a b".into(), "builds.invalid.dbimage"),
+        ];
+        for (edit, key) in cases {
+            let mut f = input();
+            edit(&mut f);
+            assert_eq!(ok(&f, false).err(), Some(key));
+        }
+    }
+
+    #[test]
+    fn the_key_can_be_kept_replaced_or_cleared() {
+        let mut f = input();
+        f.clear_key = Some("1".into());
+        assert!(matches!(ok(&f, true).ok().unwrap().key, Key::Clear));
+        f.deploy_key = "not a key".into();
+        assert_eq!(ok(&f, true).err(), Some("builds.invalid.key"));
+        f.deploy_key =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nQUJD\n-----END OPENSSH PRIVATE KEY-----".into();
+        assert!(matches!(ok(&f, true).ok().unwrap().key, Key::Set(_)));
+    }
+}

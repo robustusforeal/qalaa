@@ -1,6 +1,8 @@
 //! Qalaa core: domain types, audit log, secrets and the runtime trait.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
+pub mod build;
+pub mod build_flow;
 pub mod deploy;
 pub mod i18n;
 pub mod proxy_config;
@@ -18,9 +20,13 @@ pub mod audit;
 #[cfg(feature = "db")]
 pub mod auth;
 #[cfg(feature = "db")]
+pub mod builds;
+#[cfg(feature = "db")]
 pub mod db;
 #[cfg(feature = "db")]
 pub mod deploy_flow;
+#[cfg(feature = "db")]
+pub mod hook;
 #[cfg(feature = "db")]
 pub mod proxy_apply;
 #[cfg(feature = "db")]
