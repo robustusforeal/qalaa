@@ -426,7 +426,7 @@ async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment(
     let mut c = Client::new(&e.state);
     let r = c.login("pending1", PW).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert!(r.body.contains(&t(Locale::Ar, "login.error")));
+    assert!(r.body.contains(&t(Locale::Ar, "login.not_enrolled")));
     assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
     let n: i64 = sqlx::query_scalar(

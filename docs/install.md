@@ -99,6 +99,24 @@ docker run -d --name qalaa --restart unless-stopped \
 
 The proxy runs from the same image: `docker run --entrypoint /usr/local/bin/qalaa-proxy ...`. Its variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md).
 
+## Put the panel behind HTTPS
+
+The panel speaks plain HTTP on `127.0.0.1:3000`. Put a TLS reverse proxy in front of it. With Caddy, which gets the certificate by itself, `/etc/caddy/Caddyfile` is:
+
+```
+your.domain {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+Then set these in `/etc/qalaa/qalaa.env` and restart the panel:
+
+```
+QALAA_TRUST_PROXY=true
+QALAA_PUBLIC_URL=https://your.domain
+```
+
+`qalaa-proxy` on a managed server needs ports 80 and 443 on that machine. So the panel server and an app server are normally different machines, unless the panel's own TLS proxy is moved elsewhere.
 ## Upgrade
 
 - Script install: run the installer again (`sudo QALAA_VERSION=v0.2.0 sh install.sh`, or without the variable for the latest release). The panel restarts. Migrations run at start and only move forward, so **take a database backup first** and read the release notes.

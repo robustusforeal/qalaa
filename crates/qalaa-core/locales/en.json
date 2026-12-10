@@ -16,6 +16,7 @@
   "login.password": "Password",
   "login.submit": "Log in",
   "login.error": "The login details are not correct",
+  "login.not_enrolled": "This account has not finished setting up two-factor sign-in. Ask an Owner or Admin for a new invitation.",
   "login.too_many": "Too many attempts, wait a while and try again",
   "password.confirm": "Confirm password",
   "password.mismatch": "The two passwords do not match",
