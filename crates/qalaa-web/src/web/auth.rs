@@ -344,7 +344,8 @@ pub async fn login_post(
             serde_json::json!({ "account": account, "stage": "not_enrolled" }),
         )
         .await;
-        return login_page(&cx, StatusCode::UNAUTHORIZED, Some("login.error"));
+        // Reached only after the password verified, so naming the real cause leaks nothing.
+        return login_page(&cx, StatusCode::UNAUTHORIZED, Some("login.not_enrolled"));
     }
     refund(&st, &ik, &uk);
     match start_session(&st, u.id, Stage::PasswordOk, cx.session.as_ref()).await {
@@ -470,6 +471,14 @@ pub(super) async fn check_second_factor(st: &AppState, user: Uuid, code: &str) -
 
 // ---- second factor: enrol --------------------------------------------------
 
+/// Inline SVG QR of the otpauth URL (no image request, so the CSP stays `default-src 'none'`).
+fn qr_svg(url: &str) -> String {
+    use qrcode::render::svg;
+    qrcode::QrCode::new(url.as_bytes())
+        .map(|c| c.render::<svg::Color>().min_dimensions(200, 200).build())
+        .unwrap_or_default()
+}
+
 fn enrol_page(
     cx: &Ctx,
     status: StatusCode,
@@ -479,12 +488,13 @@ fn enrol_page(
 ) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
+        "<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><div dir=\"ltr\" style=\"max-width:14rem;background:#fff;padding:.5rem\">{qr}</div><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
         intro = esc(&t(l, "enrol.intro")),
         sl = esc(&t(l, "enrol.secret")),
         secret = esc(secret_b32),
         ul = esc(&t(l, "enrol.url")),
         url = esc(url),
+        qr = qr_svg(url),
         err = error_key.map(|k| alert(l, k)).unwrap_or_default(),
         code = field(
             l,
