@@ -40,6 +40,11 @@ mod server {
 
         web::announce_setup_token(&pool, &bind).await?;
 
+        // file_and_error_handler renders Leptos without leptos_axum's route-list step,
+        // which is what normally sets the executor. Without it every 404 render panics.
+        any_spawner::Executor::init_tokio()
+            .map_err(|e| format!("cannot set the Leptos executor: {e:?}"))?;
+
         let leptos = LeptosOptions::builder()
             .output_name("qalaa-web")
             .site_addr(addr)
