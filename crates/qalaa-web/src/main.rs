@@ -11,7 +11,13 @@ mod server {
     use qalaa_web::web::{self, AppState, Config};
 
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-        tracing_subscriber::fmt::init();
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            )
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+            .init();
 
         let url = Secret::load("QALAA_DATABASE_URL")?;
         // 32 random bytes, base64. From the environment or QALAA_SECRET_KEY_FILE, never argv.
