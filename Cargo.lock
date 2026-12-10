@@ -3329,6 +3329,7 @@ dependencies = [
 name = "qalaa-web"
 version = "0.0.0"
 dependencies = [
+ "any_spawner",
  "axum",
  "console_error_panic_hook",
  "futures-util",

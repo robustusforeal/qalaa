@@ -78,6 +78,10 @@ pub fn origin_ok(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
+    // A browser hiding its origin (privacy-sensitive context) still proves same-origin here.
+    if origin == "null" {
+        return headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin");
+    }
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -144,7 +148,8 @@ fn harden(resp: &mut Response) {
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        // not no-referrer: Chromium then sends `Origin: null` on same-origin form POSTs.
+        HeaderValue::from_static("same-origin"),
     );
     // A page may bring a policy of its own (the terminal needs one script). Otherwise
     // no script and no connection is allowed at all.
@@ -309,6 +314,20 @@ mod tests {
         );
         assert!(!origin_ok(&h));
         h.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!origin_ok(&h));
+    }
+
+    #[test]
+    fn null_origin_needs_same_origin_fetch_metadata() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("panel.example:443"));
+        h.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!origin_ok(&h));
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(origin_ok(&h));
+        h.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!origin_ok(&h));
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
         assert!(!origin_ok(&h));
     }
 
