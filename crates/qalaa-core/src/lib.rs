@@ -5,6 +5,7 @@ pub mod appearance;
 pub mod backup;
 pub mod build;
 pub mod build_flow;
+pub mod database;
 pub mod deploy;
 pub mod i18n;
 pub mod monitor;
@@ -27,6 +28,8 @@ pub mod auth;
 pub mod backups;
 #[cfg(feature = "db")]
 pub mod builds;
+#[cfg(feature = "db")]
+pub mod database_store;
 #[cfg(feature = "db")]
 pub mod db;
 #[cfg(feature = "db")]

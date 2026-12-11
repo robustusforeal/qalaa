@@ -13,6 +13,7 @@ mod build_worker;
 mod builds;
 mod common;
 mod ctx;
+mod databases;
 mod deploy;
 mod domains;
 mod hooks;
@@ -84,6 +85,16 @@ pub fn routes() -> Router<AppState> {
         .route("/backups/restores/{id}", get(restore::status_get))
         .route("/backups/audit", get(backups::audit_get))
         .route("/backups/audit/run", post(backups::audit_run_post))
+        .route("/databases", get(databases::list_get))
+        .route(
+            "/databases/new",
+            get(databases::new_get).post(databases::new_post),
+        )
+        .route("/databases/{id}/backup", post(databases::backup_post))
+        .route(
+            "/databases/{id}/delete",
+            get(databases::delete_get).post(databases::delete_post),
+        )
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/templates", get(templates::list_get))

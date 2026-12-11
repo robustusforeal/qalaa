@@ -43,7 +43,7 @@ fn container(name: &str) -> Result<String, RuntimeError> {
     }
 }
 
-fn image(reference: &str) -> Result<String, RuntimeError> {
+pub(crate) fn image(reference: &str) -> Result<String, RuntimeError> {
     let (repo, digest) = reference.split_once('@').ok_or_else(|| bad("image"))?;
     ImageRepo::parse(repo).map_err(|_| bad("image"))?;
     Digest::parse(digest).map_err(|_| bad("image"))?;

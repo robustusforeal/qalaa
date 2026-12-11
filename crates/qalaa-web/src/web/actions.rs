@@ -64,3 +64,6 @@ pub const TERMINAL_END: &str = "terminal.end";
 pub const TERMINAL_REPLAY: &str = "terminal.replay";
 pub const LOGS_VIEW: &str = "logs.view";
 pub const LOGS_FOLLOW: &str = "logs.follow";
+pub const DATABASE_CREATE: &str = "database.create";
+pub const DATABASE_CREATE_FINISH: &str = "database.create_finish";
+pub const DATABASE_DELETE: &str = "database.delete";

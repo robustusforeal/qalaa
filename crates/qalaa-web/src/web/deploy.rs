@@ -66,6 +66,14 @@ pub async fn deploy_post(
     if !(8..=128).contains(&key.len()) {
         return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "deploy.bad_key");
     }
+    match qalaa_core::database_store::is_database(&st.pool, id).await {
+        Ok(false) => {}
+        Ok(true) => return redirect("/databases"),
+        Err(e) => {
+            tracing::error!("database check failed: {e}");
+            return internal(cx.locale);
+        }
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return not_found(cx.locale),
