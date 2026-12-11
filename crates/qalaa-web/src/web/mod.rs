@@ -27,6 +27,7 @@ mod secrets;
 mod servers;
 mod sparkline;
 mod state;
+mod templates;
 mod terminal;
 mod users;
 
@@ -51,6 +52,7 @@ pub fn routes() -> Router<AppState> {
             "/servers/new",
             get(servers::new_get).post(servers::new_post),
         )
+        .route("/servers/key", get(servers::key_get))
         .route("/servers/confirm", post(servers::confirm_post))
         .route("/servers/{id}/remove", post(servers::remove_post))
         .route("/servers/{id}/builder", post(servers::builder_post))
@@ -81,6 +83,7 @@ pub fn routes() -> Router<AppState> {
         .route("/backups/audit/run", post(backups::audit_run_post))
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
+        .route("/apps/templates", get(templates::list_get))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
         .route("/apps/{id}/rollback", post(rollback::rollback_post))

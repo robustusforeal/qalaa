@@ -12,6 +12,7 @@ pub mod role;
 pub mod runtime;
 pub mod secret;
 pub mod server;
+pub mod templates;
 
 #[cfg(feature = "db")]
 pub mod app_env;

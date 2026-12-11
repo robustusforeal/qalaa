@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+getrandom = "0.4.4"
 qalaa-core = { workspace = true, features = ["runtime"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2"] }
 thiserror.workspace = true

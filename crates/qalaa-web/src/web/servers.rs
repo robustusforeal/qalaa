@@ -134,11 +134,12 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             String::new()
         };
         rows.push_str(&format!(
-            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{remove}</td></tr>",
+            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td>{remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,
             status_cell(l, &status),
+            esc(&rec.host_key_fingerprint),
         ));
     }
     let add = if can_manage {
@@ -153,11 +154,12 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         format!("<p>{}</p>{add}", esc(&t(l, "servers.empty")))
     } else {
         format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>{add}",
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>{add}",
             esc(&t(l, "servers.col.name")),
             esc(&t(l, "servers.col.host")),
             esc(&t(l, "servers.col.port")),
             esc(&t(l, "servers.col.status")),
+            esc(&t(l, "servers.col.fingerprint")),
         )
     };
     page(l, StatusCode::OK, "servers.title", &nav(&cx), &body)
@@ -230,12 +232,14 @@ fn new_form(
     status: StatusCode,
     error_key: Option<&str>,
     v: Option<&NewServer>,
+    default_key: &str,
 ) -> Response {
     let l = cx.locale;
     let g = |f: fn(&NewServer) -> &str| v.map_or("", f);
     let inner = format!(
-        "<p>{}</p>{}{}{}{}{}{}{}",
+        "<p>{}</p><p><a href=\"/servers/key\">{}</a></p>{}{}{}{}{}{}{}",
         esc(&t(l, "servers.add_intro")),
+        esc(&t(l, "servers.key_link")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field(
             l,
@@ -274,7 +278,11 @@ fn new_form(
             "servers.field.key_path",
             "key_path",
             "text",
-            g(|n| &n.key_path),
+            if v.is_some() {
+                g(|n| &n.key_path)
+            } else {
+                default_key
+            },
             "required maxlength=\"512\" dir=\"ltr\""
         ),
         submit(l, "servers.connect"),
@@ -290,7 +298,13 @@ fn new_form(
 
 pub async fn new_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
     match authorize(&st, &cx, Action::ManageServers, "servers").await {
-        Ok(_) => new_form(&cx, StatusCode::OK, None, None),
+        Ok(_) => new_form(
+            &cx,
+            StatusCode::OK,
+            None,
+            None,
+            &st.cfg.ssh_key_path.to_string_lossy(),
+        ),
         Err(r) => r,
     }
 }
@@ -306,7 +320,7 @@ pub async fn new_post(
     }
     let rec = match validate(&f) {
         Ok(r) => r,
-        Err(k) => return new_form(&cx, StatusCode::UNPROCESSABLE_ENTITY, Some(k), Some(&f)),
+        Err(k) => return new_form(&cx, StatusCode::UNPROCESSABLE_ENTITY, Some(k), Some(&f), ""),
     };
     let fp = match fetch_host_key_fingerprint(&rec.host, rec.port).await {
         Ok(fp) => fp,
@@ -317,6 +331,7 @@ pub async fn new_post(
                 StatusCode::BAD_GATEWAY,
                 Some("servers.unreachable"),
                 Some(&f),
+                "",
             );
         }
     };
@@ -362,9 +377,10 @@ pub async fn confirm_post(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("error.bad_request"),
                 Some(&f),
+                "",
             );
         }
-        Err(k) => return new_form(&cx, StatusCode::UNPROCESSABLE_ENTITY, Some(k), Some(&f)),
+        Err(k) => return new_form(&cx, StatusCode::UNPROCESSABLE_ENTITY, Some(k), Some(&f), ""),
     };
     let resource = format!("server:{}", rec.name);
     let now = fetch_host_key_fingerprint(&rec.host, rec.port).await;
@@ -383,6 +399,7 @@ pub async fn confirm_post(
             StatusCode::CONFLICT,
             Some("servers.key_changed"),
             Some(&f),
+            "",
         );
     }
     match store::add_server(&st.pool, &rec).await {
@@ -395,12 +412,64 @@ pub async fn confirm_post(
             StatusCode::CONFLICT,
             Some("servers.invalid.duplicate"),
             Some(&f),
+            "",
         ),
         Err(e) => {
             tracing::error!("add server failed: {e}");
             internal(cx.locale)
         }
     }
+}
+
+/// One shell line that authorizes `public_line` for the login user. The line holds only
+/// base64, `-` and the fixed comment, so single quotes are safe.
+pub fn authorize_command(public_line: &str) -> String {
+    format!(
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{public_line}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+    )
+}
+
+/// The panel's public SSH key with the command that authorizes it on a server. The key
+/// pair is created here the first time. The private key is never read into the page.
+pub async fn key_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageServers, "servers").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let path = st.cfg.ssh_key_path.clone();
+    let made = tokio::task::spawn_blocking(move || qalaa_ssh::ensure_panel_key(&path)).await;
+    let key = match made {
+        Ok(Ok(k)) => k,
+        Ok(Err(e)) => {
+            tracing::error!("panel ssh key unavailable: {e}");
+            return internal(l);
+        }
+        Err(e) => {
+            tracing::error!("panel ssh key task failed: {e}");
+            return internal(l);
+        }
+    };
+    if key.generated {
+        audit(
+            &st,
+            who(a),
+            actions::SSH_KEY_GENERATE,
+            "ssh_key",
+            Outcome::Success,
+            serde_json::json!({}),
+        )
+        .await;
+    }
+    let body = format!(
+        "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><pre dir=\"ltr\"><code>{}</code></pre><p><a href=\"/servers/new\">{}</a></p>",
+        esc(&t(l, "servers.key_intro")),
+        esc(&key.public_line),
+        esc(&t(l, "servers.key_command")),
+        esc(&authorize_command(&key.public_line)),
+        esc(&t(l, "servers.add")),
+    );
+    page(l, StatusCode::OK, "servers.key_title", &nav(&cx), &body)
 }
 
 pub async fn remove_post(
@@ -500,6 +569,13 @@ mod tests {
             key_path: "/etc/qalaa/keys/prod".into(),
             fingerprint: String::new(),
         }
+    }
+
+    #[test]
+    fn authorize_command_appends_the_line_quoted() {
+        let c = authorize_command("ssh-ed25519 AAAA qalaa-panel");
+        assert!(c.contains(">> ~/.ssh/authorized_keys"));
+        assert!(c.contains("echo 'ssh-ed25519 AAAA qalaa-panel'"));
     }
 
     #[test]
