@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::prelude::*;
+use pingora::server::configuration::ServerConf;
 use qalaa_core::proxy_config::Upstream;
 
 use crate::acme::Challenges;
@@ -139,6 +140,10 @@ pub struct Settings {
     pub http: String,
     pub https: String,
     pub https_port: u16,
+    /// Unix socket the old process hands its listeners over on during an upgrade.
+    pub upgrade_sock: String,
+    /// Take the listeners from a running old process instead of binding them.
+    pub upgrade: bool,
 }
 
 /// Starts both listeners and blocks. Never returns on success.
@@ -148,7 +153,18 @@ pub fn run(
     challenges: Arc<Challenges>,
     certs: SniCerts,
 ) -> Result<()> {
-    let mut server = Server::new(None)?;
+    // Short grace periods keep SIGTERM well under docker's 10 s stop timeout.
+    let conf = ServerConf {
+        upgrade_sock: settings.upgrade_sock.clone(),
+        grace_period_seconds: Some(5),
+        graceful_shutdown_timeout_seconds: Some(2),
+        ..ServerConf::default()
+    };
+    let opt = Opt {
+        upgrade: settings.upgrade,
+        ..Opt::default()
+    };
+    let mut server = Server::new_with_opt_and_conf(opt, conf);
     server.bootstrap();
 
     let mut http = pingora::proxy::http_proxy_service(

@@ -112,16 +112,14 @@ docker run -d --name qalaa --restart unless-stopped \
 The proxy has its own image, `ghcr.io/robustusforeal/qalaa-proxy:0.1.0` (the panel image also carries the binary, but use this one on app servers). Run it on each managed server, on the Docker network `qalaa`, as the user that owns `~/.qalaa/proxy` (the panel writes `routes.json` there over SSH, and the proxy stores its certificates there):
 
 ```
-docker network create qalaa
-mkdir -p ~/.qalaa/proxy
-docker run -d --name qalaa-proxy --restart unless-stopped --network qalaa \
-  --user "$(id -u):$(id -g)" -p 80:80 -p 443:443 \
-  -v "$HOME/.qalaa/proxy:/var/lib/qalaa-proxy" \
-  -e QALAA_ACME_EMAIL=you@example.com -e QALAA_ACME_TOS_AGREED=1 \
-  ghcr.io/robustusforeal/qalaa-proxy:0.1.0
+sh scripts/proxy-update.sh ghcr.io/robustusforeal/qalaa-proxy:0.1.0
 ```
 
-The image runs as a non-root user (uid 65532) by default; Docker lets it bind ports 80 and 443. If your runtime does not, add `--sysctl net.ipv4.ip_unprivileged_port_start=0`. With a Docker named volume instead of the directory above, no `--user` is needed. `QALAA_ACME_TOS_AGREED=1` means you accept the certificate authority's terms. The variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md). The panel does not start this container for you.
+The script creates the network `qalaa` and `~/.qalaa/proxy` if they are missing and runs the proxy as your user. Put the ACME settings in `~/.qalaa/proxy.env` (one `NAME=value` per line, for example `QALAA_ACME_EMAIL=you@example.com` and `QALAA_ACME_TOS_AGREED=1`); the script passes the file to the container. A small holder container, `qalaa-proxy-net`, owns the ports 80 and 443 and the network; the proxy container `qalaa-proxy` joins it.
+
+To update, run the same command with the new image tag. The new proxy takes over the listening sockets from the old one, so no connection is refused during an update. The very first run, or a move from an older single-container setup, is the only one that cuts for a few seconds.
+
+The proxy binds ports 80 and 443 without root because the holder sets `net.ipv4.ip_unprivileged_port_start=0`. `QALAA_ACME_TOS_AGREED=1` means you accept the certificate authority's terms. The variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md). The panel does not start this container for you.
 
 ## Put the panel behind HTTPS
 
