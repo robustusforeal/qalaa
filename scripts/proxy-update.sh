@@ -1,13 +1,14 @@
 #!/bin/sh
 # Update (or first start) qalaa-proxy on an app server without refusing connections.
 # Run it as the user that owns ~/.qalaa/proxy:  sh scripts/proxy-update.sh <image>
+# Restart both containers in order (never restart qalaa-proxy-net alone):  sh scripts/proxy-update.sh --restart
 #
 # A holder container (qalaa-proxy-net) owns the network namespace and the published ports 80/443.
 # The proxy joins it, so a new proxy can take the listening sockets over from the old one
 # (Pingora SIGQUIT upgrade) while the ports never close.
 set -eu
 
-IMAGE="${1:?usage: proxy-update.sh <image>}"
+ARG="${1:?usage: proxy-update.sh <image> | --restart}"
 DIR="$HOME/.qalaa/proxy"
 ENV_FILE="$HOME/.qalaa/proxy.env"
 # distroless proxy images have no sleep, so the holder is a pause image
@@ -25,6 +26,22 @@ wait_running() {
   return 1
 }
 
+# pulls only an image that is not present locally (a local-only image must not fail the run)
+ensure_image() { docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"; }
+
+# The proxy joins the holder's network namespace, so restarting the holder alone leaves the proxy
+# attached to a dead namespace. Restart them together, holder first.
+if [ "$ARG" = "--restart" ]; then
+  exists qalaa-proxy-net && exists qalaa-proxy || { echo "qalaa-proxy-net or qalaa-proxy is missing, nothing to restart" >&2; exit 1; }
+  docker restart qalaa-proxy-net >/dev/null
+  wait_running qalaa-proxy-net true || { echo "holder did not start" >&2; exit 1; }
+  docker restart qalaa-proxy >/dev/null
+  wait_running qalaa-proxy true || { echo "proxy did not start, check: docker logs qalaa-proxy" >&2; exit 1; }
+  echo "Restarted qalaa-proxy-net and qalaa-proxy."
+  exit 0
+fi
+IMAGE="$ARG"
+
 start_proxy() { # $@ = extra docker run args
   if [ -f "$ENV_FILE" ]; then set -- --env-file "$ENV_FILE" "$@"; fi
   docker run -d --name qalaa-proxy --restart unless-stopped \
@@ -34,7 +51,7 @@ start_proxy() { # $@ = extra docker run args
 
 mkdir -p "$DIR"
 docker network inspect qalaa >/dev/null 2>&1 || docker network create qalaa >/dev/null
-docker pull "$IMAGE"
+ensure_image "$IMAGE"
 
 if ! exists qalaa-proxy-net; then
   echo "First run: the old proxy is replaced once, expect a cut of a few seconds."
@@ -43,6 +60,7 @@ if ! exists qalaa-proxy-net; then
     docker kill -s INT qalaa-proxy-old >/dev/null
     wait_running qalaa-proxy-old false || { echo "old proxy did not stop" >&2; exit 1; }
   fi
+  ensure_image "$HOLDER_IMAGE"
   docker run -d --name qalaa-proxy-net --restart unless-stopped --network qalaa \
     -p 80:80 -p 443:443 --sysctl net.ipv4.ip_unprivileged_port_start=0 "$HOLDER_IMAGE" >/dev/null
   start_proxy >/dev/null
