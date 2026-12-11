@@ -40,7 +40,11 @@ fn main() {
         http: env("QALAA_PROXY_HTTP", "0.0.0.0:80"),
         https,
         https_port,
-        upgrade_sock: dir.root().join("upgrade.sock").to_string_lossy().into_owned(),
+        upgrade_sock: dir
+            .root()
+            .join("upgrade.sock")
+            .to_string_lossy()
+            .into_owned(),
         // Consuming the marker makes the flag one-shot: a restart after the switch must bind
         // normally, because bootstrap exits when no old process answers.
         upgrade: env("QALAA_PROXY_UPGRADE", "") == "1"
