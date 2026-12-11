@@ -59,6 +59,17 @@ async fn post(url: &str, secret: &[u8], ev: &AlertEvent<'_>) -> Result<(), Strin
     post_json(url, &headers, body).await
 }
 
+/// The trimmed address, only when it is an https one. This is the single gate every alert
+/// send passes (`.github/codeql/extensions/qalaa-barriers` names it as a request-url barrier).
+fn https_only(url: &str) -> Result<&str, String> {
+    let u = url.trim();
+    if u.len() > 8 && u[..8].eq_ignore_ascii_case("https://") {
+        Ok(u)
+    } else {
+        Err("the address must start with https://".to_owned())
+    }
+}
+
 /// One JSON POST to a public address: the address is checked now and the connection goes
 /// to the addresses that check approved. No redirects, no proxy, short timeouts.
 async fn post_json(url: &str, headers: &[(&str, String)], body: String) -> Result<(), String> {
@@ -68,6 +79,7 @@ async fn post_json(url: &str, headers: &[(&str, String)], body: String) -> Resul
     let mut b = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
+        .https_only(true)
         .timeout(HOOK_TIMEOUT)
         .connect_timeout(Duration::from_secs(5))
         .user_agent("qalaa-alerts");
@@ -77,8 +89,9 @@ async fn post_json(url: &str, headers: &[(&str, String)], body: String) -> Resul
     let client = b
         .build()
         .map_err(|_| "client could not be built".to_owned())?;
+    let target = https_only(url)?;
     let mut req = client
-        .post(url.trim())
+        .post(target)
         .header("content-type", "application/json");
     for (k, v) in headers {
         req = req.header(*k, v);
@@ -359,6 +372,17 @@ pub fn new_secret_hex() -> Result<String, qalaa_core::auth::AuthError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn https_only_gate() {
+        assert!(https_only("http://example.com/h").is_err());
+        assert!(https_only("ftp://example.com").is_err());
+        assert!(https_only("https://").is_err());
+        assert_eq!(
+            https_only("  https://example.com/h ").unwrap(),
+            "https://example.com/h"
+        );
+    }
+
     use super::*;
 
     #[test]
