@@ -362,6 +362,7 @@
   "restore.title": "Restore a backup",
   "restore.intro": "This replaces the current data of the database with the backup below. A safety backup of the current data is taken first, and the restore starts only if it succeeds.",
   "restore.warning": "Warning: anything written after the time of this backup is lost to the app. To go back, restore the safety backup.",
+  "restore.warning_live": "Warning: the app keeps running during the restore. Any data written after this backup was taken, including data written while the restore is running, will be lost.",
   "restore.app": "App",
   "restore.database": "Database",
   "restore.backup_time": "Backup time",

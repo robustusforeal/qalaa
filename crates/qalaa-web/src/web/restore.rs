@@ -95,9 +95,10 @@ fn confirm_page(
         body.push_str(&alert(l, k));
     }
     body.push_str(&format!(
-        "<p>{}</p><p role=\"alert\" class=\"err\">{}</p>",
+        "<p>{}</p><p role=\"alert\" class=\"err\">{}</p><p role=\"alert\" class=\"err\">{}</p>",
         esc(&t(l, "restore.intro")),
         esc(&t(l, "restore.warning")),
+        esc(&t(l, "restore.warning_live")),
     ));
     let facts = [
         ("restore.app", target.app_name.clone()),
@@ -396,5 +397,67 @@ mod tests {
             assert!(!name_matches(wrong, "shop"), "{wrong:?}");
         }
         assert!(!name_matches("", ""));
+    }
+
+    #[test]
+    fn the_confirm_page_warns_that_live_writes_are_lost() {
+        use crate::web::ctx::Ctx;
+        use qalaa_core::backup::schedule::{Frequency, Schedule};
+        use qalaa_core::i18n::Locale;
+        let row = BackupRow {
+            id: Uuid::nil(),
+            target_id: Uuid::nil(),
+            target_name: String::new(),
+            app_name: "shop".into(),
+            status: "succeeded".into(),
+            trigger: "manual".into(),
+            object_key: None,
+            size_bytes: None,
+            sha256: None,
+            error_code: None,
+            error_detail: None,
+            created_at: 0,
+            finished_at: None,
+        };
+        let target = Target {
+            id: Uuid::nil(),
+            app_id: Uuid::nil(),
+            app_name: "shop".into(),
+            server_id: Uuid::nil(),
+            name: String::new(),
+            kind: Kind::Postgres,
+            container: String::new(),
+            db_name: "db".into(),
+            db_user: String::new(),
+            password_env: String::new(),
+            volume: String::new(),
+            schedule: Schedule::new(Frequency::Daily, 0, 0).unwrap(),
+            retention: 1,
+            enabled: true,
+            next_run_at: 0,
+            drill_enabled: false,
+            drill_every_days: 1,
+            drill_server_id: None,
+            drill_image: String::new(),
+            drill_table: None,
+            next_drill_at: 0,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for locale in [Locale::En, Locale::Ar] {
+            let cx = Ctx {
+                locale,
+                session: None,
+                csrf: "t".into(),
+                ip: "203.0.113.9".into(),
+            };
+            let resp = confirm_page(&cx, &row, &target, None, StatusCode::OK);
+            let bytes = rt
+                .block_on(axum::body::to_bytes(resp.into_body(), usize::MAX))
+                .unwrap();
+            let html = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(html.contains(&esc(&t(locale, "restore.warning_live"))));
+        }
     }
 }
