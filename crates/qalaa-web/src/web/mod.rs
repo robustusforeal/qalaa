@@ -3,6 +3,7 @@
 mod actions;
 mod alerts;
 mod alerts_page;
+mod api;
 mod appearance;
 mod apps;
 mod audit_export;
@@ -31,6 +32,7 @@ mod sparkline;
 mod state;
 mod templates;
 mod terminal;
+mod tokens;
 mod users;
 
 use axum::Router;
@@ -149,6 +151,11 @@ pub fn routes() -> Router<AppState> {
             post(domains::remove_post),
         )
         .route("/apps/{id}/proxy/apply", post(domains::apply_post))
+        .route(
+            "/settings/tokens",
+            get(tokens::get).post(tokens::create_post),
+        )
+        .route("/settings/tokens/{id}/revoke", post(tokens::revoke_post))
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))
@@ -165,11 +172,13 @@ pub fn hook_routes() -> Router<AppState> {
 }
 
 /// The panel with session, CSRF and security headers applied to every route, plus the
-/// webhook route, which has its own signature check.
+/// webhook route, which has its own signature check, and `/api/v1`, which accepts only a
+/// bearer token and never reads a cookie.
 pub fn app(state: AppState) -> Router {
     routes()
         .layer(middleware::from_fn_with_state(state.clone(), ctx::ctx_mw))
         .merge(hook_routes())
+        .merge(api::routes())
         .with_state(state)
 }
 

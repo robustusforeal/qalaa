@@ -32,6 +32,8 @@ pub enum Action {
     ViewLogs,
     /// Accent color, theme, density and panel name. Owner only.
     ManageAppearance,
+    /// Create and revoke personal API tokens. Owner and Admin; an Admin only sees their own.
+    ManageTokens,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -55,6 +57,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::OpenTerminal => role.may_open_container_terminal(),
         Action::ViewLogs => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAppearance => matches!(role, Role::Owner),
+        Action::ManageTokens => matches!(role, Role::Owner | Role::Admin),
     }
 }
 
@@ -146,6 +149,17 @@ mod tests {
             require(Role::Viewer, Action::ManageAppearance),
             Err(Forbidden)
         );
+    }
+
+    #[test]
+    fn token_roles_map_onto_the_same_policy_as_the_panel() {
+        // What a token may do through /api/v1 is decided here, like for a session.
+        assert!(require(Role::Viewer, Action::ViewApps).is_ok());
+        assert_eq!(require(Role::Viewer, Action::ManageApps), Err(Forbidden));
+        assert!(require(Role::Admin, Action::ManageApps).is_ok());
+        assert!(require(Role::Owner, Action::ManageTokens).is_ok());
+        assert!(require(Role::Admin, Action::ManageTokens).is_ok());
+        assert_eq!(require(Role::Viewer, Action::ManageTokens), Err(Forbidden));
     }
 
     #[test]

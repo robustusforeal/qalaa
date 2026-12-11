@@ -1,0 +1,695 @@
+//! `/api/v1`: a small JSON API for CI/CD, authenticated by a personal API token in the
+//! `Authorization: Bearer` header and nothing else. It sits outside the session and CSRF
+//! middleware on purpose: it never reads a cookie, so a browser cannot be made to call it,
+//! and a request that only carries a cookie is refused. Every call goes through the same
+//! `policy::require` as the panel, and deploys and rollbacks go through the same
+//! `apps::begin_*` and `run_job` as the buttons.
+
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use qalaa_core::api_token::{self, hash_eq, parse_bearer};
+use qalaa_core::apps::{self, AppRecord, Begin, DeployStatus, DeploymentRow};
+use qalaa_core::audit::{self, AuditEvent, Outcome};
+use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::auth::token::{hash_token, new_token};
+use qalaa_core::deploy::Digest;
+use qalaa_core::role::Role;
+use qalaa_core::store::{self, ServerRecord};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::actions;
+use super::common::audit as audit_system;
+use super::ctx::pick_ip;
+use super::deploy::{Job, run_job};
+use super::state::AppState;
+
+const MAX_BODY: usize = 16 * 1024;
+const DEPLOYMENTS_SHOWN: i64 = 10;
+/// How far back a single deployment can be looked up by id.
+const DEPLOYMENT_LOOKUP: i64 = 100;
+
+// ---- errors ----------------------------------------------------------------
+
+/// The one error shape: `{ "error": { "code", "message" } }`. Codes are stable; messages
+/// are fixed text and never carry internal detail.
+#[derive(Debug, Clone, Copy)]
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+}
+
+impl ApiError {
+    const fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            message,
+        }
+    }
+    const UNAUTHORIZED: Self = Self::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "Missing, invalid, expired or revoked API token.",
+    );
+    const BEARER_REQUIRED: Self = Self::new(
+        StatusCode::UNAUTHORIZED,
+        "bearer_required",
+        "This API accepts only an Authorization: Bearer token, not a session cookie.",
+    );
+    const FORBIDDEN: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "This token is not allowed to do this.",
+    );
+    const NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "Not found.");
+    const INVALID: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request body is not valid JSON of the documented shape.",
+    );
+    const INVALID_DIGEST: Self = Self::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_digest",
+        "The digest must look like sha256:<64 hex characters>.",
+    );
+    const INVALID_KEY: Self = Self::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_idempotency_key",
+        "The idempotency key must be 8 to 128 printable ASCII characters.",
+    );
+    const BUSY: Self = Self::new(
+        StatusCode::CONFLICT,
+        "deploy_in_progress",
+        "Another deployment of this app is pending or running.",
+    );
+    const KEY_REUSED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "idempotency_key_reused",
+        "This idempotency key was already used for a different digest.",
+    );
+    const BAD_ROLLBACK: Self = Self::new(
+        StatusCode::CONFLICT,
+        "invalid_rollback_target",
+        "That deployment is not an earlier successful deployment of another digest.",
+    );
+    const RATE_LIMITED: Self = Self::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "Too many failed attempts. Try again later.",
+    );
+    const INTERNAL: Self = Self::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "An internal error occurred.",
+    );
+}
+
+/// The body of an error response.
+pub fn error_json(code: &str, message: &str) -> Value {
+    json!({ "error": { "code": code, "message": message } })
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(error_json(self.code, self.message))).into_response()
+    }
+}
+
+/// An error the router or an extractor made (wrong method, body too large, unknown path)
+/// gets the same shape as ours.
+fn generic(status: StatusCode) -> ApiError {
+    match status {
+        StatusCode::NOT_FOUND => ApiError::NOT_FOUND,
+        StatusCode::METHOD_NOT_ALLOWED => ApiError::new(
+            status,
+            "method_not_allowed",
+            "This method is not allowed on this path.",
+        ),
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(
+            status,
+            "payload_too_large",
+            "The request body is too large.",
+        ),
+        s if s.is_client_error() => ApiError::new(s, "invalid_request", "The request is invalid."),
+        s => ApiError::new(s, "internal_error", "An internal error occurred."),
+    }
+}
+
+async fn finish(resp: Response) -> Response {
+    let status = resp.status();
+    let is_json = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| c.starts_with("application/json"));
+    let mut resp = if (status.is_client_error() || status.is_server_error()) && !is_json {
+        let allow = resp.headers().get(header::ALLOW).cloned();
+        let mut r = generic(status).into_response();
+        if let Some(a) = allow {
+            r.headers_mut().insert(header::ALLOW, a);
+        }
+        r
+    } else {
+        resp
+    };
+    let h = resp.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+async fn unknown() -> ApiError {
+    ApiError::NOT_FOUND
+}
+
+// ---- authentication --------------------------------------------------------
+
+type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// Who is calling: the token, the user who owns it, and what it may do right now.
+struct Principal {
+    token: Uuid,
+    user: Uuid,
+    role: Role,
+}
+
+async fn audit_token(
+    st: &AppState,
+    p: &Principal,
+    action: &str,
+    resource: &str,
+    outcome: Outcome,
+    mut detail: Value,
+) {
+    detail["user"] = json!(p.user.to_string());
+    detail["via"] = json!("api");
+    let ev = AuditEvent {
+        actor_kind: "token",
+        actor_id: p.token.to_string(),
+        actor_role: Some(p.role),
+        action: action.to_owned(),
+        resource: resource.to_owned(),
+        outcome,
+        detail,
+    };
+    if let Err(e) = audit::append(&st.pool, &ev).await {
+        tracing::error!("audit write failed for {action}: {e}");
+    }
+}
+
+async fn authenticate(
+    st: &AppState,
+    headers: &HeaderMap,
+    peer: Peer,
+) -> Result<Principal, ApiError> {
+    let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    let ip = pick_ip(
+        xff,
+        peer.map(|Extension(ConnectInfo(a))| a.ip()),
+        st.cfg.trust_proxy,
+    );
+    // The slot is taken first and given back after a verified token, as for the webhook.
+    if let Acquire::Blocked { first } = st.api_limiter.try_acquire(&ip, Instant::now()) {
+        if first {
+            audit_system(
+                st,
+                None,
+                actions::TOKEN_DENIED,
+                "api",
+                Outcome::Denied,
+                json!({ "reason": "rate_limited", "ip": ip }),
+            )
+            .await;
+        }
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let Some(header_value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Err(if headers.contains_key(header::COOKIE) {
+            ApiError::BEARER_REQUIRED
+        } else {
+            ApiError::UNAUTHORIZED
+        });
+    };
+    let Some(token) = parse_bearer(header_value) else {
+        return Err(ApiError::UNAUTHORIZED);
+    };
+    let hash = hash_token(token);
+    let found = match api_token::find_for_auth(&st.pool, &hash).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::error!("api token lookup failed: {e}");
+            return Err(ApiError::INTERNAL);
+        }
+    };
+    let t = match found {
+        Some(t) if hash_eq(&t.hash, &hash) && t.usable => t,
+        other => {
+            let reason = match &other {
+                Some(t) if !t.usable => "revoked_or_expired",
+                Some(_) => "mismatch",
+                None => "unknown_token",
+            };
+            audit_system(
+                st,
+                None,
+                actions::TOKEN_DENIED,
+                "api",
+                Outcome::Denied,
+                json!({ "reason": reason, "ip": ip, "token": other.map(|t| t.id.to_string()) }),
+            )
+            .await;
+            return Err(ApiError::UNAUTHORIZED);
+        }
+    };
+    st.api_limiter.refund(&ip);
+    if let Err(e) = api_token::touch(&st.pool, t.id).await {
+        tracing::error!("api token use not recorded: {e}");
+    }
+    Ok(Principal {
+        token: t.id,
+        user: t.user_id,
+        role: t.role,
+    })
+}
+
+/// The same check as every panel handler. A refusal is audited with the token as actor.
+async fn allow(
+    st: &AppState,
+    p: &Principal,
+    action: Action,
+    resource: &str,
+) -> Result<(), ApiError> {
+    if policy::require(p.role, action).is_ok() {
+        return Ok(());
+    }
+    audit_token(
+        st,
+        p,
+        actions::TOKEN_DENIED,
+        resource,
+        Outcome::Denied,
+        json!({ "needed": format!("{action:?}") }),
+    )
+    .await;
+    Err(ApiError::FORBIDDEN)
+}
+
+// ---- helpers ---------------------------------------------------------------
+
+fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(raw).map_err(|_| ApiError::NOT_FOUND)
+}
+
+fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|_| ApiError::INVALID)
+}
+
+/// The idempotency key: the `Idempotency-Key` header, else the body field, else a fresh one.
+fn pick_key(header: Option<&str>, body: Option<String>) -> Result<String, ApiError> {
+    let key = match header.map(str::to_owned).or(body) {
+        Some(k) => k,
+        None => new_token().map_err(|_| ApiError::INTERNAL)?,
+    };
+    if (8..=128).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(key)
+    } else {
+        Err(ApiError::INVALID_KEY)
+    }
+}
+
+fn app_json(a: &AppRecord, status: Option<DeployStatus>) -> Value {
+    json!({
+        "id": a.id.to_string(),
+        "name": a.name,
+        "server": { "id": a.server_id.to_string(), "name": a.server_name },
+        "image": a.image_repo,
+        "digest": (!a.pinned_digest.is_empty()).then_some(&a.pinned_digest),
+        "status": status.map_or("none", DeployStatus::as_str),
+    })
+}
+
+fn deployment_json(d: &DeploymentRow) -> Value {
+    json!({
+        "id": d.id.to_string(),
+        "status": d.status.as_str(),
+        "digest": d.digest,
+        "error_code": d.error_code,
+        "rollback_of": d.rollback_of.map(|u| u.to_string()),
+        "created_at": d.created_at,
+    })
+}
+
+fn ok(v: Value) -> Response {
+    Json(v).into_response()
+}
+
+fn accepted(dep: Uuid, replayed: bool) -> Response {
+    let status = if replayed {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    (
+        status,
+        Json(json!({ "deployment": { "id": dep.to_string(), "replayed": replayed } })),
+    )
+        .into_response()
+}
+
+async fn load_app(st: &AppState, id: Uuid) -> Result<(AppRecord, ServerRecord), ApiError> {
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Err(ApiError::NOT_FOUND),
+        Err(e) => {
+            tracing::error!("api: get app failed: {e}");
+            return Err(ApiError::INTERNAL);
+        }
+    };
+    match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(s)) => Ok((app, s)),
+        Ok(None) => Err(ApiError::NOT_FOUND),
+        Err(e) => {
+            tracing::error!("api: get server failed: {e}");
+            Err(ApiError::INTERNAL)
+        }
+    }
+}
+
+fn idempotency_header(headers: &HeaderMap) -> Option<&str> {
+    headers.get("idempotency-key").and_then(|v| v.to_str().ok())
+}
+
+// ---- handlers --------------------------------------------------------------
+
+async fn list_get(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    allow(&st, &p, Action::ViewApps, "apps").await?;
+    let list = apps::list_apps(&st.pool).await.map_err(|e| {
+        tracing::error!("api: list apps failed: {e}");
+        ApiError::INTERNAL
+    })?;
+    let mut out = Vec::with_capacity(list.len());
+    for a in &list {
+        let latest = apps::list_deployments(&st.pool, a.id, 1)
+            .await
+            .map_err(|e| {
+                tracing::error!("api: list deployments failed: {e}");
+                ApiError::INTERNAL
+            })?;
+        out.push(app_json(a, latest.first().map(|d| d.status)));
+    }
+    Ok(ok(json!({ "apps": out })))
+}
+
+async fn app_get(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    let id = parse_id(&id)?;
+    allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
+    let (app, _) = load_app(&st, id).await?;
+    let deps = apps::list_deployments(&st.pool, id, DEPLOYMENTS_SHOWN)
+        .await
+        .map_err(|e| {
+            tracing::error!("api: list deployments failed: {e}");
+            ApiError::INTERNAL
+        })?;
+    let mut v = app_json(&app, deps.first().map(|d| d.status));
+    v["deployments"] = Value::Array(deps.iter().map(deployment_json).collect());
+    Ok(ok(v))
+}
+
+async fn deployment_get(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Path((id, dep)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    let (id, dep) = (parse_id(&id)?, parse_id(&dep)?);
+    allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
+    load_app(&st, id).await?;
+    // shortcut: only the latest DEPLOYMENT_LOOKUP deployments of an app can be looked up.
+    let deps = apps::list_deployments(&st.pool, id, DEPLOYMENT_LOOKUP)
+        .await
+        .map_err(|e| {
+            tracing::error!("api: list deployments failed: {e}");
+            ApiError::INTERNAL
+        })?;
+    deps.iter()
+        .find(|d| d.id == dep)
+        .map(|d| ok(json!({ "deployment": deployment_json(d) })))
+        .ok_or(ApiError::NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeployBody {
+    digest: String,
+    idempotency_key: Option<String>,
+}
+
+async fn deploy_post(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    let id = parse_id(&id)?;
+    let resource = format!("app:{id}");
+    allow(&st, &p, Action::ManageApps, &resource).await?;
+    let req: DeployBody = parse_body(&body)?;
+    let digest = Digest::parse(req.digest.trim()).map_err(|_| ApiError::INVALID_DIGEST)?;
+    let key = pick_key(idempotency_header(&headers), req.idempotency_key)?;
+    let (app, server) = load_app(&st, id).await?;
+    match apps::begin_deployment(&st.pool, id, digest.as_str(), &key, p.user).await {
+        Ok(Begin::Started(dep)) => {
+            audit_token(
+                &st,
+                &p,
+                actions::DEPLOY_START,
+                &resource,
+                Outcome::Success,
+                json!({ "deployment": dep.to_string(), "digest": digest.as_str() }),
+            )
+            .await;
+            let job = Job {
+                app,
+                server,
+                dep,
+                digest,
+                actor: Some((p.user, p.role)),
+                rollback_of: None,
+            };
+            tokio::spawn(run_job(st.clone(), job));
+            Ok(accepted(dep, false))
+        }
+        Ok(Begin::Replay(dep)) => Ok(accepted(dep, true)),
+        Ok(Begin::KeyReuse) => Err(ApiError::KEY_REUSED),
+        Ok(Begin::Busy) => Err(ApiError::BUSY),
+        Err(e) => {
+            tracing::error!("api: begin deployment failed: {e}");
+            Err(ApiError::INTERNAL)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackBody {
+    deployment: String,
+    idempotency_key: Option<String>,
+}
+
+async fn rollback_post(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    let id = parse_id(&id)?;
+    let resource = format!("app:{id}");
+    allow(&st, &p, Action::ManageApps, &resource).await?;
+    let req: RollbackBody = parse_body(&body)?;
+    let target = Uuid::parse_str(req.deployment.trim()).map_err(|_| ApiError::INVALID)?;
+    let key = pick_key(idempotency_header(&headers), req.idempotency_key)?;
+    let (app, server) = load_app(&st, id).await?;
+    let targets = apps::list_rollback_targets(&st.pool, id, 50)
+        .await
+        .map_err(|e| {
+            tracing::error!("api: list rollback targets failed: {e}");
+            ApiError::INTERNAL
+        })?;
+    // The digest comes from the saved row, never from the request.
+    let row =
+        apps::pick_rollback(&targets, target, &app.pinned_digest).ok_or(ApiError::BAD_ROLLBACK)?;
+    let digest = Digest::parse(&row.digest).map_err(|_| {
+        tracing::error!("api: saved digest of deployment {target} is not valid");
+        ApiError::INTERNAL
+    })?;
+    match apps::begin_rollback(&st.pool, id, digest.as_str(), &key, p.user, target).await {
+        Ok(Begin::Started(dep)) => {
+            audit_token(
+                &st,
+                &p,
+                actions::ROLLBACK_START,
+                &resource,
+                Outcome::Success,
+                json!({ "deployment": dep.to_string(), "rollback_of": target.to_string(), "digest": digest.as_str() }),
+            )
+            .await;
+            let job = Job {
+                app,
+                server,
+                dep,
+                digest,
+                actor: Some((p.user, p.role)),
+                rollback_of: Some(target),
+            };
+            tokio::spawn(run_job(st.clone(), job));
+            Ok(accepted(dep, false))
+        }
+        Ok(Begin::Replay(dep)) => Ok(accepted(dep, true)),
+        Ok(Begin::KeyReuse) => Err(ApiError::KEY_REUSED),
+        Ok(Begin::Busy) => Err(ApiError::BUSY),
+        Err(e) => {
+            tracing::error!("api: begin rollback failed: {e}");
+            Err(ApiError::INTERNAL)
+        }
+    }
+}
+
+/// The API routes. They are nested under `/api/v1`, so the JSON fallback and the response
+/// layer apply to that prefix only and the panel keeps its own pages and headers.
+pub fn routes() -> Router<AppState> {
+    let v1 = Router::new()
+        .route("/apps", get(list_get))
+        .route("/apps/{id}", get(app_get))
+        .route("/apps/{id}/deploy", post(deploy_post))
+        .route("/apps/{id}/rollback", post(rollback_post))
+        .route("/apps/{id}/deployments/{dep}", get(deployment_get))
+        .fallback(unknown)
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::map_response(finish));
+    Router::new().nest("/api/v1", v1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_have_one_stable_shape_without_detail() {
+        let v = error_json("forbidden", "nope");
+        assert_eq!(
+            v,
+            json!({ "error": { "code": "forbidden", "message": "nope" } })
+        );
+        for e in [
+            ApiError::UNAUTHORIZED,
+            ApiError::FORBIDDEN,
+            ApiError::NOT_FOUND,
+            ApiError::INVALID,
+            ApiError::BUSY,
+            ApiError::INTERNAL,
+        ] {
+            assert!(!e.code.is_empty() && !e.message.is_empty());
+            assert!(e.code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        }
+        assert_eq!(ApiError::UNAUTHORIZED.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(ApiError::INTERNAL.status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn router_errors_are_mapped_to_our_codes() {
+        assert_eq!(generic(StatusCode::NOT_FOUND).code, "not_found");
+        assert_eq!(
+            generic(StatusCode::METHOD_NOT_ALLOWED).code,
+            "method_not_allowed"
+        );
+        assert_eq!(
+            generic(StatusCode::PAYLOAD_TOO_LARGE).code,
+            "payload_too_large"
+        );
+        assert_eq!(
+            generic(StatusCode::UNSUPPORTED_MEDIA_TYPE).code,
+            "invalid_request"
+        );
+        assert_eq!(generic(StatusCode::BAD_GATEWAY).code, "internal_error");
+    }
+
+    #[test]
+    fn idempotency_key_comes_from_header_then_body_then_random() {
+        assert_eq!(
+            pick_key(Some("header-key-1"), Some("body-key-12".into())).unwrap(),
+            "header-key-1"
+        );
+        assert_eq!(
+            pick_key(None, Some("body-key-12".into())).unwrap(),
+            "body-key-12"
+        );
+        assert!(pick_key(None, None).unwrap().len() >= 43);
+        assert!(pick_key(Some("short"), None).is_err());
+        assert!(pick_key(Some("has space in it"), None).is_err());
+        assert!(pick_key(Some(&"x".repeat(129)), None).is_err());
+    }
+
+    #[test]
+    fn bodies_with_unknown_fields_or_bad_json_are_refused() {
+        assert!(parse_body::<DeployBody>(br#"{"digest":"sha256:ab"}"#).is_ok());
+        assert!(parse_body::<DeployBody>(br#"{"digest":"x","extra":1}"#).is_err());
+        assert!(parse_body::<DeployBody>(b"not json").is_err());
+        assert!(parse_body::<DeployBody>(b"{}").is_err());
+    }
+
+    #[test]
+    fn app_json_hides_the_environment() {
+        let a = AppRecord {
+            id: Uuid::new_v4(),
+            name: "web".into(),
+            server_id: Uuid::new_v4(),
+            server_name: "s1".into(),
+            image_repo: "ghcr.io/x/web".into(),
+            pinned_digest: String::new(),
+            internal_port: 3000,
+            health_path: "/".into(),
+            env_enc: vec![1, 2, 3],
+            current_container: None,
+        };
+        let v = app_json(&a, None);
+        assert_eq!(v["status"], "none");
+        assert!(v["digest"].is_null());
+        assert!(v.get("env_enc").is_none() && v.get("internal_port").is_none());
+        let v = app_json(&a, Some(DeployStatus::Succeeded));
+        assert_eq!(v["status"], "succeeded");
+    }
+}
