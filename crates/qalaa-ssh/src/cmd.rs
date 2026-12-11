@@ -7,6 +7,8 @@ use qalaa_core::runtime::RuntimeError;
 
 /// Exit status the health script uses for "the container is not running".
 pub const EXIT_GONE: u32 = 99;
+/// The container answered with a status the app does not accept. The status is on stdout.
+pub const EXIT_BAD_STATUS: u32 = 96;
 
 fn bad(what: &str) -> RuntimeError {
     RuntimeError::Command(format!("refused unsafe {what}"))
@@ -190,7 +192,9 @@ pub fn read_file(path: &str) -> Result<String, RuntimeError> {
 }
 
 /// Reads the container address from Docker and probes it from the host with curl.
-/// Exit 0 is healthy, `EXIT_GONE` means the container is not running.
+/// Exit 0 is healthy, `EXIT_GONE` means the container is not running, `EXIT_BAD_STATUS`
+/// means it answered with a status outside `t.expect` (printed on stdout), any other
+/// code means no answer at all.
 pub fn health(name: &str, t: &HealthTarget) -> Result<String, RuntimeError> {
     let n = container(name)?;
     if !t.path.starts_with('/')
@@ -207,14 +211,18 @@ pub fn health(name: &str, t: &HealthTarget) -> Result<String, RuntimeError> {
          ip=$(docker inspect -f '{{{{range .NetworkSettings.Networks}}}}{{{{.IPAddress}}}}{{{{end}}}}' {n}) \
          || exit {EXIT_GONE}; \
          [ -n \"$ip\" ] || exit 98; \
-         curl -fsS -m 3 -o /dev/null \"http://$ip:{port}\"{path}",
+         code=$(curl -sS -m 3 -o /dev/null -w '%{{http_code}}' \"http://$ip:{port}\"{path}) \
+         || exit 97; \
+         case \"$code\" in {pat}) exit 0;; esac; echo \"$code\"; exit {EXIT_BAD_STATUS}",
         port = t.port,
         path = quote(&t.path),
+        pat = t.expect.shell_pattern(),
     ))
 }
 
 #[cfg(test)]
 mod tests {
+    use qalaa_core::deploy::Expect;
 
     #[test]
     fn tail_is_defaulted_bounded_and_digits_only() {
@@ -307,7 +315,8 @@ mod tests {
                     h,
                     &HealthTarget {
                         port: 80,
-                        path: "/".into()
+                        path: "/".into(),
+                        expect: Expect::Ok2xx3xx,
                     }
                 )
                 .is_err()
@@ -317,7 +326,8 @@ mod tests {
                     "ok",
                     &HealthTarget {
                         port: 80,
-                        path: h.into()
+                        path: h.into(),
+                        expect: Expect::Ok2xx3xx,
                     }
                 )
                 .is_err()
@@ -346,11 +356,24 @@ mod tests {
             &HealthTarget {
                 port: 8080,
                 path: "/healthz".into(),
+                expect: Expect::Ok2xx,
             },
         )
         .unwrap();
         assert!(h.contains("'{{.State.Running}}'"));
-        assert!(h.ends_with("\"http://$ip:8080\"'/healthz'"));
+        assert!(h.contains("\"http://$ip:8080\"'/healthz')"));
+        assert!(h.contains("case \"$code\" in 2??) exit 0;; esac;"));
+        let both = health(
+            "c1",
+            &HealthTarget {
+                port: 80,
+                path: "/".into(),
+                expect: Expect::Ok2xx3xx,
+            },
+        )
+        .unwrap();
+        assert!(both.contains("in 2??|3??) exit 0;;"));
+        assert!(both.ends_with("exit 96"));
     }
 
     fn spec(env: Vec<(&str, &str)>) -> ContainerSpec {

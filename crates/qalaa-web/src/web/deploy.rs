@@ -15,7 +15,7 @@ use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo
 use qalaa_core::deploy_flow::{self, Plan, Switch, Timing};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{proxy_apply, proxy_store};
+use qalaa_core::{health_store, proxy_apply, proxy_store};
 use qalaa_ssh::SshDocker;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -295,6 +295,16 @@ async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) 
             );
         }
     };
+    let health = match health_store::get(&st.pool, app.id).await {
+        Ok(Some(h)) => h,
+        other => {
+            tracing::error!("health settings of app {} unreadable: {other:?}", app.id);
+            return (
+                false,
+                Recorded::failed("invalid_config", "stored health settings are unreadable"),
+            );
+        }
+    };
     let plan = Plan {
         spec: ContainerSpec {
             name: container.to_owned(),
@@ -303,8 +313,10 @@ async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) 
         },
         health: HealthTarget {
             port: app.internal_port,
-            path: app.health_path.clone(),
+            path: health.path,
+            expect: health.expect,
         },
+        check_health: health.enabled,
         old_container: app.current_container.clone(),
     };
     let docker = docker_of(&job.server);
@@ -313,7 +325,11 @@ async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) 
         job,
         docker: &docker,
     };
-    let out = deploy_flow::run_with_switch(&docker, &plan, &Timing::default(), &switch).await;
+    let timing = Timing {
+        health_timeout: Duration::from_secs(health.timeout_secs.into()),
+        ..Timing::default()
+    };
+    let out = deploy_flow::run_with_switch(&docker, &plan, &timing, &switch).await;
     match out.result {
         Ok(()) => (
             true,

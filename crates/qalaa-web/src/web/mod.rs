@@ -16,6 +16,7 @@ mod ctx;
 mod databases;
 mod deploy;
 mod domains;
+mod health;
 mod hooks;
 mod html;
 mod logs;
@@ -104,6 +105,7 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
         .route("/apps/{id}/rollback", post(rollback::rollback_post))
+        .route("/apps/{id}/health", post(health::set_post))
         .route("/apps/{id}/secrets", post(secrets::set_post))
         .route("/apps/{id}/secrets/delete", post(secrets::delete_post))
         .route("/alerts", get(alerts_page::get))
