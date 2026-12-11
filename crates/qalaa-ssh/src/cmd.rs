@@ -66,6 +66,41 @@ pub fn logs(name: &str, tail: u32) -> Result<String, RuntimeError> {
     Ok(format!("docker logs --tail {tail} {}", container(name)?))
 }
 
+/// Lines shown by default and at most, for the logs page.
+pub const LOG_TAIL_DEFAULT: u32 = 200;
+pub const LOG_TAIL_MAX: u32 = 2000;
+
+/// The `tail` query value: absent or empty gives the default, otherwise plain digits
+/// from 1 to `LOG_TAIL_MAX`. Anything else is refused (None).
+pub fn parse_tail(raw: Option<&str>) -> Option<u32> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Some(LOG_TAIL_DEFAULT);
+    };
+    if s.len() > 5 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok().filter(|n| (1..=LOG_TAIL_MAX).contains(n))
+}
+
+/// The last `tail` lines with timestamps, stdout and stderr in one stream.
+pub fn logs_view(name: &str, tail: u32) -> Result<String, RuntimeError> {
+    if !(1..=LOG_TAIL_MAX).contains(&tail) {
+        return Err(bad("log length"));
+    }
+    Ok(format!(
+        "docker logs --tail {tail} --timestamps {} 2>&1",
+        container(name)?
+    ))
+}
+
+/// New output only, until the connection is closed.
+pub fn logs_follow(name: &str) -> Result<String, RuntimeError> {
+    Ok(format!(
+        "docker logs --follow --tail 0 --timestamps {} 2>&1",
+        container(name)?
+    ))
+}
+
 /// An interactive shell in a running container, for a channel that has a PTY. The only
 /// dynamic part is the container name, validated and quoted. The inner command is fixed.
 pub fn exec_shell(name: &str) -> Result<String, RuntimeError> {
@@ -180,6 +215,35 @@ pub fn health(name: &str, t: &HealthTarget) -> Result<String, RuntimeError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn tail_is_defaulted_bounded_and_digits_only() {
+        assert_eq!(parse_tail(None), Some(200));
+        assert_eq!(parse_tail(Some("  ")), Some(200));
+        assert_eq!(parse_tail(Some("1")), Some(1));
+        assert_eq!(parse_tail(Some("2000")), Some(2000));
+        for bad in ["0", "2001", "-5", "1e3", "+5", "abc", "99999999999", "5;id"] {
+            assert_eq!(parse_tail(Some(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn log_commands_are_quoted_and_refuse_bad_input() {
+        assert_eq!(
+            logs_view("web-1", 200).unwrap(),
+            "docker logs --tail 200 --timestamps 'web-1' 2>&1"
+        );
+        assert_eq!(
+            logs_follow("web-1").unwrap(),
+            "docker logs --follow --tail 0 --timestamps 'web-1' 2>&1"
+        );
+        assert!(logs_view("web-1", 0).is_err());
+        assert!(logs_view("web-1", 2001).is_err());
+        for bad in ["a; id", "$(id)", "", "-rf", "a b"] {
+            assert!(logs_view(bad, 10).is_err(), "{bad:?}");
+            assert!(logs_follow(bad).is_err(), "{bad:?}");
+        }
+    }
     use super::*;
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
