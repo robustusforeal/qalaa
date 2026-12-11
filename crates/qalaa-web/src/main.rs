@@ -24,6 +24,7 @@ mod server {
         let vault = SecretBox::from_secret(&Secret::load("QALAA_SECRET_KEY")?)?;
         let pool = qalaa_core::db::connect(&url).await?;
         qalaa_core::db::migrate(&pool).await?;
+        web::load_appearance(&pool).await?;
 
         // Loopback by default: put a TLS proxy in front before exposing the panel.
         let bind = std::env::var("QALAA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());

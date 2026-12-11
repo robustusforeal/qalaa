@@ -1,0 +1,147 @@
+//! The one inline stylesheet. Colors are custom properties: a light set, a dark set that
+//! applies by the device setting (`auto`) or by `data-theme`, and the Owner's accent.
+//! Only `#rrggbb` values from `Appearance` and fixed literals below enter the text.
+
+use qalaa_core::appearance::Appearance;
+
+pub const LIGHT: [(&str, &str); 10] = [
+    ("bg", "#f7f8fa"),
+    ("surface", "#ffffff"),
+    ("text", "#1a1f26"),
+    ("muted", "#4f5a68"),
+    ("border", "#c9d1db"),
+    ("line", "#697585"),
+    ("link", "#1d4fb8"),
+    ("focus", "#8a5a00"),
+    ("danger", "#b42318"),
+    ("warn", "#8a5a00"),
+];
+
+pub const DARK: [(&str, &str); 10] = [
+    ("bg", "#0f1419"),
+    ("surface", "#171e26"),
+    ("text", "#e6e9ee"),
+    ("muted", "#a3adba"),
+    ("border", "#2a3340"),
+    ("line", "#6f7b8a"),
+    ("link", "#7db8ff"),
+    ("focus", "#ffd166"),
+    ("danger", "#ff8a80"),
+    ("warn", "#e0a030"),
+];
+
+fn tokens(set: &[(&str, &str)], scheme: &str) -> String {
+    let mut s = String::new();
+    for (k, v) in set {
+        s.push_str(&format!("--{k}:{v};"));
+    }
+    s.push_str(&format!("color-scheme:{scheme};"));
+    s
+}
+
+const RULES: &str = "\
+*{box-sizing:border-box}\
+body{margin:0;background:var(--bg);color:var(--text);\
+font:1rem/1.6 system-ui,-apple-system,'Segoe UI','Noto Sans Arabic','Noto Naskh Arabic',sans-serif}\
+main{max-inline-size:62rem;margin-inline:auto;padding:calc(1.5rem*var(--d)) 1rem 2rem}\
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;\
+gap:.5rem 1rem;padding-block-end:calc(.75rem*var(--d));border-block-end:1px solid var(--border)}\
+h1{margin:0;font-size:1.25rem;font-weight:700;color:var(--accent)}\
+h2{font-size:1.6rem;line-height:1.3;margin-block:1.5rem 1rem}\
+h3{font-size:1.15rem;margin-block:1.5rem .5rem}\
+p{margin-block:calc(.75rem*var(--d))}\
+a{color:var(--link)}\
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}\
+nav a{display:inline-flex;align-items:center;min-block-size:44px;padding-inline:.75rem;\
+border-radius:var(--r);color:var(--text);text-decoration:none}\
+nav a:hover{background:var(--surface);text-decoration:underline}\
+nav form{display:inline-flex;margin:0}\
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}\
+button{font:inherit;font-weight:600;cursor:pointer;min-block-size:44px;min-inline-size:44px;\
+padding:calc(.4rem*var(--d)) 1rem;border-radius:var(--r);border:1px solid var(--accent);\
+background:var(--accent);color:var(--accent-ink)}\
+button:hover{box-shadow:0 0 0 2px var(--border)}\
+button:active{transform:translateY(1px)}\
+nav button{background:transparent;color:var(--text);border-color:var(--line)}\
+input,select,textarea{font:inherit;color:var(--text);background:var(--surface);min-block-size:44px;\
+max-inline-size:100%;padding:.4rem .75rem;border:1px solid var(--line);border-radius:var(--r)}\
+input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=hidden]),select,textarea\
+{inline-size:min(100%,28rem)}\
+input[type=checkbox],input[type=radio]{min-block-size:0;inline-size:1.25rem;block-size:1.25rem;\
+padding:0;accent-color:var(--accent);vertical-align:middle;margin-inline-end:.5rem}\
+input[type=color]{padding:.2rem;inline-size:4rem}\
+label{font-weight:500}\
+main>form{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);\
+padding:.25rem 1rem;margin-block:1rem}\
+section{margin-block-start:1.5rem}\
+.err{color:var(--danger);font-weight:500}\
+.banner{border-inline-start:4px solid var(--warn);padding:.5rem .75rem;background:var(--surface);\
+border-radius:var(--r)}\
+table{inline-size:100%;border-collapse:collapse;margin-block-start:1rem;background:var(--surface)}\
+th,td{text-align:start;padding:calc(.5rem*var(--d)) .75rem;border-block-end:1px solid var(--border)}\
+th{color:var(--muted);font-size:.875rem;font-weight:600}\
+td.mono,code{direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,monospace;font-size:.9rem}\
+@media (max-width:40rem){table{display:block;overflow-x:auto}}\
+footer{margin-block-start:3rem;color:var(--muted);font-size:.875rem}\
+pre#term{direction:ltr;text-align:left;background:#05080b;color:#d8dee9;border:1px solid var(--line);\
+padding:.6rem;block-size:30em;max-inline-size:100%;overflow:auto;white-space:pre;\
+font-family:ui-monospace,monospace;font-size:.9rem;outline:none;border-radius:var(--r)}\
+pre#term:focus{border-color:var(--accent);outline:3px solid var(--focus);outline-offset:2px}\
+svg{color:var(--accent);vertical-align:middle}\
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}";
+
+/// The whole stylesheet for the chosen appearance.
+pub fn stylesheet(a: &Appearance) -> String {
+    let light = tokens(&LIGHT, "light");
+    let dark = tokens(&DARK, "dark");
+    format!(
+        ":root{{{light}--r:.5rem;--d:1;--accent:{accent};--accent-ink:{ink}}}\
+         @media (prefers-color-scheme:dark){{:root:not([data-theme=light]){{{dark}}}}}\
+         :root[data-theme=dark]{{{dark}}}\
+         :root[data-density=compact]{{--d:.7}}{RULES}",
+        accent = a.accent(),
+        ink = a.accent_ink(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qalaa_core::appearance::{DARK_SURFACE, LIGHT_BG, contrast, parse_hex};
+
+    fn get(set: &[(&str, &'static str)], k: &str) -> [u8; 3] {
+        let v = set.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+        parse_hex(v).unwrap()
+    }
+
+    #[test]
+    fn text_colors_reach_aa_on_both_backgrounds_in_both_themes() {
+        for set in [&LIGHT, &DARK] {
+            for bg in ["bg", "surface"] {
+                for fg in ["text", "muted", "link", "danger", "focus"] {
+                    let c = contrast(get(set, fg), get(set, bg));
+                    assert!(c >= 4.5, "{fg} on {bg}: {c}");
+                }
+                let c = contrast(get(set, "line"), get(set, bg));
+                assert!(c >= 3.0, "line on {bg}: {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_accent_check_uses_the_real_backgrounds() {
+        assert_eq!(parse_hex(DARK_SURFACE), Some(get(&DARK, "surface")));
+        assert_eq!(parse_hex(LIGHT_BG), Some(get(&LIGHT, "bg")));
+    }
+
+    #[test]
+    fn the_stylesheet_carries_the_accent_and_both_schemes() {
+        let a = Appearance::new("#C2410C", "auto", "comfortable", "").unwrap();
+        let css = stylesheet(&a);
+        assert!(css.contains("--accent:#c2410c;"));
+        assert!(css.contains("prefers-color-scheme:dark"));
+        assert!(css.contains(":root[data-theme=dark]"));
+        assert!(css.contains("min-block-size:44px"));
+        assert!(css.contains(":focus-visible"));
+    }
+}

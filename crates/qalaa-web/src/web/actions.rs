@@ -51,6 +51,7 @@ pub const MONITOR_RULE_TOGGLE: &str = "monitoring.rule_toggle";
 pub const WEBHOOK_SET: &str = "alert.webhook_set";
 pub const WEBHOOK_DELETE: &str = "alert.webhook_delete";
 pub const WEBHOOK_TEST: &str = "alert.webhook_test";
+pub const APPEARANCE_SET: &str = "appearance.set";
 pub const TERMINAL_REAUTH: &str = "terminal.reauth";
 pub const TERMINAL_START: &str = "terminal.start";
 pub const TERMINAL_END: &str = "terminal.end";
