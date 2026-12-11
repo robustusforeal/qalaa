@@ -204,6 +204,14 @@ pub fn nav(cx: &Ctx) -> String {
     } else {
         users
     };
+    let users = if policy::allowed(a.info.role, Action::ManageTokens) {
+        format!(
+            "{users}<a href=\"/settings/tokens\">{}</a> ",
+            esc(&t(l, "nav.tokens"))
+        )
+    } else {
+        users
+    };
     let users = if policy::allowed(a.info.role, Action::OpenTerminal) {
         format!(
             "{users}<a href=\"/terminal\">{}</a> ",

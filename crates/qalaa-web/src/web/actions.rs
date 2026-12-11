@@ -65,3 +65,6 @@ pub const TERMINAL_END: &str = "terminal.end";
 pub const TERMINAL_REPLAY: &str = "terminal.replay";
 pub const LOGS_VIEW: &str = "logs.view";
 pub const LOGS_FOLLOW: &str = "logs.follow";
+pub const TOKEN_CREATE: &str = "token.create";
+pub const TOKEN_REVOKE: &str = "token.revoke";
+pub const TOKEN_DENIED: &str = "token.denied";
