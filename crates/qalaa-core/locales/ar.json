@@ -569,5 +569,10 @@
   "terminal.download": "تنزيل التسجيل (asciinema)",
   "terminal.truncated": "بلغ التسجيل حده الأقصى من الحجم وتوقف مبكرًا.",
   "terminal.replay.end": "نهاية التسجيل",
-  "terminal.replay.failed": "تعذر تحميل التسجيل"
+  "terminal.replay.failed": "تعذر تحميل التسجيل",
+  "servers.col.fingerprint": "مفتاح المضيف",
+  "servers.key_link": "عرض مفتاح SSH الخاص بالمنصة لتفويضه على الخادم",
+  "servers.key_title": "مفتاح SSH الخاص بالمنصة",
+  "servers.key_intro": "هذا هو المفتاح العام لهذه المنصة. فوِّضه على كل خادم تضيفه. يبقى المفتاح الخاص على جهاز المنصة ولا يُعرض أبدًا.",
+  "servers.key_command": "نفّذ هذا الأمر على الخادم بحساب مستخدم SSH الذي ستدخله:"
 }

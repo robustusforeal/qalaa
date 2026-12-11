@@ -51,6 +51,7 @@ pub fn routes() -> Router<AppState> {
             "/servers/new",
             get(servers::new_get).post(servers::new_post),
         )
+        .route("/servers/key", get(servers::key_get))
         .route("/servers/confirm", post(servers::confirm_post))
         .route("/servers/{id}/remove", post(servers::remove_post))
         .route("/servers/{id}/builder", post(servers::builder_post))

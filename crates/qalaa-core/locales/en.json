@@ -569,5 +569,10 @@
   "terminal.download": "Download the recording (asciinema)",
   "terminal.truncated": "The recording reached its size limit and stops early.",
   "terminal.replay.end": "end of recording",
-  "terminal.replay.failed": "the recording could not be loaded"
+  "terminal.replay.failed": "the recording could not be loaded",
+  "servers.col.fingerprint": "Host key",
+  "servers.key_link": "Show the panel SSH key to authorize on the server",
+  "servers.key_title": "Panel SSH key",
+  "servers.key_intro": "This is the public key of this panel. Authorize it on each server you add. The private key stays on the panel host and is never shown.",
+  "servers.key_command": "Run this on the server, as the SSH user you will enter:"
 }

@@ -23,7 +23,7 @@ fn state() -> AppState {
         .expect("lazy pool");
     AppState::new(
         pool,
-        SecretBox::from_key_bytes(&[3u8; 32]).unwrap(),
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap(),
         Config::default(),
     )
 }
@@ -300,6 +300,48 @@ async fn the_test_alert_is_refused_when_mail_is_not_configured() {
 async fn admin_may_open_the_add_server_form() {
     let req = Request::get("/servers/new").body(Body::empty()).unwrap();
     assert_eq!(status(as_role(Role::Admin), req).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn panel_key_page_is_for_managers_and_never_shows_the_private_key() {
+    let get = || Request::get("/servers/key").body(Body::empty()).unwrap();
+    assert_eq!(
+        status(as_role(Role::Viewer), get()).await,
+        StatusCode::FORBIDDEN
+    );
+    let dir = std::env::temp_dir().join(format!("qalaa-keypage-{}", Uuid::new_v4()));
+    let key_path = dir.join("ssh").join("target_ed25519");
+    let st = AppState::new(
+        state().pool,
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap(),
+        Config {
+            ssh_key_path: key_path.clone(),
+            ..Config::default()
+        },
+    );
+    let page = |st: AppState| async move {
+        let router = routes()
+            .layer(Extension(ctx_as(Role::Admin)))
+            .with_state(st);
+        let resp = router.oneshot(get()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    };
+    let first = page(st.clone()).await;
+    assert!(first.contains("ssh-ed25519 "));
+    assert!(first.contains("authorized_keys"));
+    let private = std::fs::read_to_string(&key_path).unwrap();
+    assert!(private.contains("PRIVATE KEY"));
+    assert!(!first.contains("PRIVATE KEY"));
+    let body_line = private.lines().nth(1).unwrap();
+    assert!(!first.contains(body_line));
+    // Second visit shows the same key: it is created once.
+    assert!(page(st).await.contains("ssh-ed25519 "));
+    assert_eq!(std::fs::read_to_string(&key_path).unwrap(), private);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

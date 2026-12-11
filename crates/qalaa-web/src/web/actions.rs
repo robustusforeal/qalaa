@@ -11,6 +11,7 @@ pub const INVITE_ACCEPT: &str = "user.invite_accept";
 pub const ROLE_CHANGE: &str = "user.role_change";
 pub const SERVER_ADD: &str = "server.add";
 pub const SERVER_REMOVE: &str = "server.remove";
+pub const SSH_KEY_GENERATE: &str = "server.ssh_key_generate";
 pub const APP_CREATE: &str = "app.create";
 pub const DEPLOY_START: &str = "deploy.start";
 pub const DEPLOY_FINISH: &str = "deploy.finish";
