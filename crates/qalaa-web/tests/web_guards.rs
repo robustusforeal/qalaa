@@ -167,7 +167,12 @@ async fn viewer_gets_403_on_every_write() {
             "{path}"
         );
     }
-    for path in ["/servers/new", "/apps/new"] {
+    for path in [
+        "/servers/new",
+        "/apps/new",
+        "/apps/templates",
+        "/apps/new?template=whoami",
+    ] {
         assert_eq!(
             status(
                 as_role(Role::Viewer),
@@ -382,4 +387,18 @@ async fn a_password_session_cannot_open_the_enrol_page() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(resp.headers()[header::LOCATION], "/2fa/verify");
+}
+
+#[tokio::test]
+async fn admin_sees_the_template_list_with_links_to_the_prefilled_form() {
+    let res = as_role(Role::Admin)
+        .oneshot(Request::get("/apps/templates").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("/apps/new?template=whoami") && html.contains("traefik/whoami"));
 }
