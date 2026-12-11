@@ -1,6 +1,8 @@
 //! Monitoring: what is measured, how the output of the one SSH command is read, when a
 //! rule fires, and how long samples are kept. Everything here is pure except `store`.
 
+#[cfg(feature = "db")]
+pub mod channels;
 pub mod parse;
 pub mod rules;
 #[cfg(feature = "db")]

@@ -97,6 +97,15 @@ pub fn routes() -> Router<AppState> {
             "/alerts/webhook/delete",
             post(alerts_page::webhook_delete_post),
         )
+        .route("/alerts/channels/{kind}", post(alerts_page::channel_post))
+        .route(
+            "/alerts/channels/{kind}/test",
+            post(alerts_page::channel_test_post),
+        )
+        .route(
+            "/alerts/channels/{kind}/delete",
+            post(alerts_page::channel_delete_post),
+        )
         .route("/monitoring", get(monitoring::overview_get))
         .route(
             "/monitoring/rules",

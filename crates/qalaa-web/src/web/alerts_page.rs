@@ -5,23 +5,24 @@
 use std::collections::HashMap;
 
 use axum::Form;
-use axum::extract::{Extension, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
+use qalaa_core::monitor::channels::{self, ChannelError, ChannelView, Kind};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::webhook::{check, parse_url};
 use uuid::Uuid;
 
 use super::actions;
-use super::alerts::{self, FailureAlert, Kind};
-use super::common::{audit, authorize, internal, nav, who};
+use super::alerts::{self, FailureAlert, Kind as FailKind};
+use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{alert, esc, field, form, page, redirect, submit};
-use super::monitor_notify::{Hook, SystemResolver, new_secret_hex, send_test};
+use super::monitor_notify::{Hook, SystemResolver, new_secret_hex, send_channel_test, send_test};
 use super::state::AppState;
 
 fn flag(l: Locale, key: &str) -> String {
@@ -36,7 +37,100 @@ fn shown_address(url: &str) -> String {
     )
 }
 
-async fn webhook_block(st: &AppState, cx: &Ctx, error: Option<&str>) -> Result<String, ()> {
+fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> String {
+    let k = kind.as_str();
+    let current = views.iter().find(|v| v.kind == kind);
+    let mut out = format!("<h4>{}</h4>", esc(&t(l, &format!("channel.kind.{k}"))));
+    let (secret_key, chat) = (
+        if kind.is_token() {
+            "channel.secret.token"
+        } else {
+            "channel.secret.url"
+        },
+        current.map_or("", |v| v.chat_id.as_str()),
+    );
+    out.push_str(&match current {
+        None => format!("<p>{}</p>", esc(&t(l, "channel.state.none"))),
+        Some(v) => format!(
+            "<p>{}</p>",
+            esc(&t(
+                l,
+                if v.enabled {
+                    "channel.state.on"
+                } else {
+                    "channel.state.off"
+                }
+            ))
+        ),
+    });
+    // The saved secret is never written into the page: the field starts empty.
+    let mut inner = field(
+        l,
+        secret_key,
+        "secret",
+        "password",
+        "",
+        &format!(
+            "autocomplete=\"off\"{}",
+            if current.is_none() { " required" } else { "" }
+        ),
+    );
+    if current.is_some() {
+        inner.push_str(&flag(l, "channel.secret.keep"));
+    }
+    if kind.is_token() {
+        inner.push_str(&field(
+            l,
+            "channel.chat_id",
+            "chat_id",
+            "text",
+            chat,
+            "required autocomplete=\"off\"",
+        ));
+    }
+    inner.push_str(&format!(
+        "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> {}</label></p>",
+        if current.is_none_or(|v| v.enabled) {
+            " checked"
+        } else {
+            ""
+        },
+        esc(&t(l, "channel.enabled"))
+    ));
+    inner.push_str(&submit(l, "channel.save"));
+    out.push_str(&form(&format!("/alerts/channels/{k}"), &cx.csrf, &inner));
+    if current.is_some() {
+        out.push_str(&form(
+            &format!("/alerts/channels/{k}/test"),
+            &cx.csrf,
+            &submit(l, "channel.test"),
+        ));
+        out.push_str(&form(
+            &format!("/alerts/channels/{k}/delete"),
+            &cx.csrf,
+            &submit(l, "channel.delete"),
+        ));
+    }
+    out
+}
+
+async fn channels_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
+    let l = cx.locale;
+    let views = channels::list_views(&st.pool).await.map_err(|e| {
+        tracing::error!("alert channels not read: {e}");
+    })?;
+    let mut out = format!(
+        "<h3>{}</h3><p>{}</p>",
+        esc(&t(l, "channel.title")),
+        esc(&t(l, "channel.intro"))
+    );
+    for kind in Kind::ALL {
+        out.push_str(&channel_block(l, cx, &views, kind));
+    }
+    Ok(out)
+}
+
+async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
     let l = cx.locale;
     let current = mstore::webhook_view(&st.pool).await.map_err(|e| {
         tracing::error!("webhook settings not read: {e}");
@@ -54,10 +148,9 @@ async fn webhook_block(st: &AppState, cx: &Ctx, error: Option<&str>) -> Result<S
         + &esc(&t(l, "webhook.enabled"))
         + "</label></p>";
     let mut out = format!(
-        "<h3>{}</h3><p>{}</p>{}",
+        "<h3>{}</h3><p>{}</p>",
         esc(&t(l, "webhook.title")),
         esc(&t(l, "webhook.intro")),
-        error.map(|k| alert(l, k)).unwrap_or_default(),
     );
     match current {
         None => {
@@ -127,15 +220,16 @@ async fn render(
             alert(l, "alerts.state.off")
         )
     };
-    let Ok(hook) = webhook_block(st, cx, error).await else {
+    let (Ok(hook), Ok(chat)) = (webhook_block(st, cx).await, channels_block(st, cx).await) else {
         return internal(l);
     };
+    let error = error.map(|k| alert(l, k)).unwrap_or_default();
     page(
         l,
         status,
         "alerts.title",
         &nav(cx),
-        &format!("{notes}{email}{hook}"),
+        &format!("{error}{notes}{email}{hook}{chat}"),
     )
 }
 
@@ -158,6 +252,12 @@ pub async fn get(
         Some("failed") => notes.push_str(&alert(l, "webhook.test.failed")),
         _ => {}
     }
+    match q.get("chan").map(String::as_str) {
+        Some("ok") => notes.push_str(&flag(l, "channel.test.ok")),
+        Some("off") => notes.push_str(&alert(l, "channel.test.off")),
+        Some("failed") => notes.push_str(&alert(l, "channel.test.failed")),
+        _ => {}
+    }
     render(&st, &cx, StatusCode::OK, &notes, None).await
 }
 
@@ -167,7 +267,7 @@ pub async fn test_post(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         Err(r) => return r,
     };
     let test = FailureAlert {
-        kind: Kind::Test,
+        kind: FailKind::Test,
         app_id: Uuid::nil(),
         app: String::new(),
         server: String::new(),
@@ -326,6 +426,148 @@ pub async fn webhook_test_post(
     )
     .await;
     redirect(&format!("/alerts?hook={result}"))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ChannelForm {
+    #[serde(default)]
+    secret: String,
+    #[serde(default)]
+    chat_id: String,
+    #[serde(default)]
+    enabled: Option<String>,
+}
+
+pub async fn channel_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(kind): Path<String>,
+    Form(f): Form<ChannelForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageAlerts, "alerts").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(kind) = Kind::parse(&kind) else {
+        return not_found(cx.locale);
+    };
+    let exists = match channels::list_views(&st.pool).await {
+        Ok(v) => v.iter().any(|c| c.kind == kind),
+        Err(e) => {
+            tracing::error!("alert channels not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let secret = f.secret.trim();
+    let chat = if kind.is_token() {
+        f.chat_id.trim()
+    } else {
+        ""
+    };
+    let refused = if secret.is_empty() {
+        if exists {
+            channels::validate_chat(kind, chat).err()
+        } else {
+            Some(ChannelError::Missing)
+        }
+    } else {
+        let mut bad = channels::validate(kind, secret, chat).err();
+        // The whole check, with the lookup, so a bad address is refused when it is saved.
+        if bad.is_none() && !kind.is_token() {
+            bad = check(secret, &SystemResolver)
+                .await
+                .err()
+                .map(ChannelError::Url);
+        }
+        bad
+    };
+    if let Some(e) = refused {
+        return render(
+            &st,
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "",
+            Some(e.key()),
+        )
+        .await;
+    }
+    let enabled = f.enabled.is_some();
+    let new_secret = (!secret.is_empty()).then_some(secret);
+    match channels::put(&st.pool, &st.vault, kind, new_secret, chat, enabled).await {
+        Ok(true) => {}
+        Ok(false) => return internal(cx.locale),
+        Err(e) => {
+            tracing::error!("alert channel not saved: {e}");
+            return internal(cx.locale);
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::CHANNEL_SET,
+        &format!("alert-channel:{}", kind.as_str()),
+        Outcome::Success,
+        serde_json::json!({ "enabled": enabled, "secret_changed": new_secret.is_some() }),
+    )
+    .await;
+    redirect("/alerts")
+}
+
+pub async fn channel_delete_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(kind): Path<String>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageAlerts, "alerts").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(kind) = Kind::parse(&kind) else {
+        return not_found(cx.locale);
+    };
+    if let Err(e) = channels::delete(&st.pool, kind).await {
+        tracing::error!("alert channel not deleted: {e}");
+        return internal(cx.locale);
+    }
+    audit(
+        &st,
+        who(a),
+        actions::CHANNEL_DELETE,
+        &format!("alert-channel:{}", kind.as_str()),
+        Outcome::Success,
+        serde_json::json!({}),
+    )
+    .await;
+    redirect("/alerts")
+}
+
+pub async fn channel_test_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(kind): Path<String>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageAlerts, "alerts").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(kind) = Kind::parse(&kind) else {
+        return not_found(cx.locale);
+    };
+    let (outcome, result, reason) = match send_channel_test(&st, kind).await {
+        Hook::Sent => (Outcome::Success, "ok", String::new()),
+        Hook::Off => (Outcome::Failure, "off", String::new()),
+        Hook::Failed(e) => (Outcome::Failure, "failed", e),
+    };
+    audit(
+        &st,
+        who(a),
+        actions::CHANNEL_TEST,
+        &format!("alert-channel:{}", kind.as_str()),
+        outcome,
+        serde_json::json!({ "result": result, "reason": reason }),
+    )
+    .await;
+    redirect(&format!("/alerts?chan={result}"))
 }
 
 #[cfg(test)]
