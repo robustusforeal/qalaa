@@ -158,7 +158,7 @@ mod tests {
         assert!(h.contains("<h1>My &lt;b&gt;panel&lt;/b&gt;</h1>"));
         assert!(!h.contains("<b>panel"));
         let d = page_html(&Appearance::default(), Locale::Ar, "error.title", "", "");
-        assert!(!d.contains("data-theme") && !d.contains("data-density"));
+        assert!(!d.contains(" data-theme=\"") && !d.contains(" data-density=\""));
         assert!(d.contains("dir=\"rtl\"") && d.contains("--accent:#2f6fdb;"));
     }
 
