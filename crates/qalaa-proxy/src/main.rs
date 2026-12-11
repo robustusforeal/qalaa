@@ -3,6 +3,11 @@
 //!   (default /var/lib/qalaa-proxy)
 //! - `QALAA_PROXY_HTTP`   HTTP listener (default 0.0.0.0:80)
 //! - `QALAA_PROXY_HTTPS`  HTTPS listener (default 0.0.0.0:443)
+//! - `QALAA_PROXY_UPGRADE=1` take over the listening sockets from the running proxy (sent on
+//!   `<dir>/upgrade.sock` when it gets SIGQUIT) instead of binding them: zero-downtime update.
+//!   One-shot: only honored when `<dir>/upgrade.pending` exists, and that file is removed at
+//!   start, so a later restart of the same container binds normally. `scripts/proxy-update.sh`
+//!   sets both.
 //! - `QALAA_ACME_EMAIL`, `QALAA_ACME_DIRECTORY`, `QALAA_ACME_TOS_AGREED=1`
 
 #[cfg(unix)]
@@ -35,6 +40,15 @@ fn main() {
         http: env("QALAA_PROXY_HTTP", "0.0.0.0:80"),
         https,
         https_port,
+        upgrade_sock: dir
+            .root()
+            .join("upgrade.sock")
+            .to_string_lossy()
+            .into_owned(),
+        // Consuming the marker makes the flag one-shot: a restart after the switch must bind
+        // normally, because bootstrap exits when no old process answers.
+        upgrade: env("QALAA_PROXY_UPGRADE", "") == "1"
+            && std::fs::remove_file(dir.root().join("upgrade.pending")).is_ok(),
     };
 
     let store = Arc::new(RouteStore::new());
