@@ -17,6 +17,7 @@ pub const DEPLOY_START: &str = "deploy.start";
 pub const DEPLOY_FINISH: &str = "deploy.finish";
 pub const ROLLBACK_START: &str = "rollback.start";
 pub const ROLLBACK_FINISH: &str = "rollback.finish";
+pub const HEALTH_SET: &str = "app.health_set";
 pub const SECRET_SET: &str = "app.secret_set";
 pub const SECRET_DELETE: &str = "app.secret_delete";
 pub const ALERT_SENT: &str = "alert.sent";

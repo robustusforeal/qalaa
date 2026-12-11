@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use qalaa_core::deploy::HealthTarget;
+use qalaa_core::deploy::{Expect, HealthTarget};
 use qalaa_core::monitor::HealthProbe;
 use qalaa_core::runtime::RuntimeError;
 
@@ -33,6 +33,7 @@ pub fn metrics_script(probes: &[HealthProbe]) -> Result<String, RuntimeError> {
             &HealthTarget {
                 port: p.port,
                 path: p.path.clone(),
+                expect: Expect::Ok2xx3xx,
             },
         )?;
         // The subshell keeps the probe's `exit` from ending the script.
