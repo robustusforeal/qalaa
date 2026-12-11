@@ -23,7 +23,7 @@ fn state() -> AppState {
         .expect("lazy pool");
     AppState::new(
         pool,
-        SecretBox::from_key_bytes(&[3u8; 32]).unwrap(),
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap(),
         Config::default(),
     )
 }
@@ -99,6 +99,10 @@ async fn anonymous_visitor_is_sent_to_login() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(resp.headers()[header::LOCATION], "/login");
     assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        resp.headers()[header::STRICT_TRANSPORT_SECURITY],
+        "max-age=31536000"
+    );
 }
 
 #[tokio::test]
@@ -184,20 +188,26 @@ async fn viewer_gets_403_on_every_write() {
 #[tokio::test]
 async fn the_webhook_needs_no_session_or_csrf_but_is_rate_limited_per_address() {
     let st = state();
-    // An invalid app name is answered before any database work, and still uses one slot.
+    // An invalid app name is answered before any database work, still uses one slot, and
+    // gets the same reply as a bad signature so app names cannot be enumerated.
     let call = || {
         let router = app(st.clone());
         async move {
             let req = Request::post("/hooks/git/BAD_NAME")
                 .body(Body::empty())
                 .unwrap();
-            router.oneshot(req).await.unwrap().status()
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            (status, body)
         }
     };
     for _ in 0..10 {
-        assert_eq!(call().await, StatusCode::NOT_FOUND, "no CSRF 403, no login");
+        let (status, body) = call().await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "no CSRF 403, no login");
+        assert_eq!(&body[..], b"bad signature");
     }
-    assert_eq!(call().await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(call().await.0, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
@@ -295,6 +305,48 @@ async fn the_test_alert_is_refused_when_mail_is_not_configured() {
 async fn admin_may_open_the_add_server_form() {
     let req = Request::get("/servers/new").body(Body::empty()).unwrap();
     assert_eq!(status(as_role(Role::Admin), req).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn panel_key_page_is_for_managers_and_never_shows_the_private_key() {
+    let get = || Request::get("/servers/key").body(Body::empty()).unwrap();
+    assert_eq!(
+        status(as_role(Role::Viewer), get()).await,
+        StatusCode::FORBIDDEN
+    );
+    let dir = std::env::temp_dir().join(format!("qalaa-keypage-{}", Uuid::new_v4()));
+    let key_path = dir.join("ssh").join("target_ed25519");
+    let st = AppState::new(
+        state().pool,
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap(),
+        Config {
+            ssh_key_path: key_path.clone(),
+            ..Config::default()
+        },
+    );
+    let page = |st: AppState| async move {
+        let router = routes()
+            .layer(Extension(ctx_as(Role::Admin)))
+            .with_state(st);
+        let resp = router.oneshot(get()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    };
+    let first = page(st.clone()).await;
+    assert!(first.contains("ssh-ed25519 "));
+    assert!(first.contains("authorized_keys"));
+    let private = std::fs::read_to_string(&key_path).unwrap();
+    assert!(private.contains("PRIVATE KEY"));
+    assert!(!first.contains("PRIVATE KEY"));
+    let body_line = private.lines().nth(1).unwrap();
+    assert!(!first.contains(body_line));
+    // Second visit shows the same key: it is created once.
+    assert!(page(st).await.contains("ssh-ed25519 "));
+    assert_eq!(std::fs::read_to_string(&key_path).unwrap(), private);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

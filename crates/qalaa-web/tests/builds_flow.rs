@@ -272,10 +272,11 @@ async fn other_branches_pings_and_unknown_apps_are_answered_without_a_build() {
     let unknown = Request::post("/hooks/git/no-such-app-here")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        router.oneshot(unknown).await.unwrap().status(),
-        StatusCode::NOT_FOUND
-    );
+    let resp = router.oneshot(unknown).await.unwrap();
+    // Same reply as a bad signature, so app names cannot be enumerated.
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert_eq!(&body[..], b"bad signature");
 }
 
 #[tokio::test]

@@ -24,6 +24,8 @@ use super::state::AppState;
 
 type Reply = (StatusCode, &'static str);
 
+const BAD_SIGNATURE: Reply = (StatusCode::UNAUTHORIZED, "bad signature");
+
 /// A delivery id as the git host sends it: a UUID. Anything odd is refused, because the
 /// value is stored and used as the replay key.
 fn delivery_ok(id: &str) -> bool {
@@ -66,12 +68,14 @@ pub async fn git_post(
         return (StatusCode::TOO_MANY_REQUESTS, "too many requests");
     }
 
+    // Unknown and invalid names answer exactly like a bad signature, so the status
+    // does not reveal which app names exist. The limiter slot stays taken.
     let Ok(name) = AppName::parse(&app_name) else {
-        return (StatusCode::NOT_FOUND, "not found");
+        return BAD_SIGNATURE;
     };
     let cfg = match builds::get_config_by_app_name(&st.pool, name.as_str()).await {
         Ok(Some(c)) => c,
-        Ok(None) => return (StatusCode::NOT_FOUND, "not found"),
+        Ok(None) => return BAD_SIGNATURE,
         Err(e) => {
             tracing::error!("hook: load build settings failed: {e}");
             return (StatusCode::INTERNAL_SERVER_ERROR, "internal error");
@@ -96,7 +100,7 @@ pub async fn git_post(
             serde_json::json!({ "reason": "bad_signature", "ip": ip }),
         )
         .await;
-        return (StatusCode::UNAUTHORIZED, "bad signature");
+        return BAD_SIGNATURE;
     }
     st.hook_limiter.refund(&ip);
 

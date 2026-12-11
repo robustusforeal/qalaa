@@ -3317,6 +3317,7 @@ dependencies = [
 name = "qalaa-ssh"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.4.4",
  "qalaa-core",
  "russh",
  "thiserror 2.0.21",

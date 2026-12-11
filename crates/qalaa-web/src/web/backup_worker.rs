@@ -113,7 +113,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
     }
 }
 
-fn dump_spec(t: &Target) -> DumpSpec {
+pub(super) fn dump_spec(t: &Target) -> DumpSpec {
     DumpSpec {
         kind: t.kind,
         container: t.container.clone(),
@@ -125,7 +125,7 @@ fn dump_spec(t: &Target) -> DumpSpec {
 }
 
 /// Why a job could not even start. Recorded on the job like any other failure.
-async fn prepare(
+pub(super) async fn prepare(
     st: &AppState,
     target_id: Uuid,
 ) -> Result<(Target, StorageConfig, S3Store), Failed> {
@@ -153,7 +153,7 @@ async fn prepare(
     Ok((target, cfg, store))
 }
 
-async fn server_of(st: &AppState, id: Uuid) -> Result<store::ServerRecord, Failed> {
+pub(super) async fn server_of(st: &AppState, id: Uuid) -> Result<store::ServerRecord, Failed> {
     store::get_server(&st.pool, id)
         .await
         .map_err(|e| {
@@ -229,7 +229,7 @@ pub(super) async fn run_backup(st: &AppState, row: BackupRow) {
     }
 }
 
-async fn backup_once(
+pub(super) async fn backup_once(
     st: &AppState,
     row: &BackupRow,
 ) -> Result<(String, qalaa_core::backup::store::Uploaded), Failed> {

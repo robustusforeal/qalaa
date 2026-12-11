@@ -1,0 +1,400 @@
+//! One-click restore of a stored backup into the live database. Owner only, with a recent
+//! re-authentication (the terminal's), the app name typed to confirm, and a fresh safety
+//! backup of the current data that must succeed first. The restore runs in the background
+//! and the status page refreshes itself with the `Refresh` header, so no script is needed.
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::backup::job::{self, Failed, StoredBackup};
+use qalaa_core::backup::spec::{Kind, RestoreSpec};
+use qalaa_core::backups::{self, BackupDone, BackupRow, Target, backup_context};
+use qalaa_core::i18n::t;
+use qalaa_core::store;
+use qalaa_core::terminal::{self, Deny};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::backup_worker::{backup_once, prepare, server_of};
+use super::backups::{human_size, when, when_opt};
+use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
+use super::ctx::{Authed, Ctx};
+use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::servers::docker_of;
+use super::state::AppState;
+
+/// The typed name must be the app's name, exactly (surrounding spaces aside).
+pub(super) fn name_matches(typed: &str, app: &str) -> bool {
+    !app.is_empty() && typed.trim() == app
+}
+
+/// Owner, fully signed in and re-authenticated within the window. Otherwise the answer to
+/// send instead: 403, or the re-authentication form that comes back to this page.
+async fn gate<'a>(st: &AppState, cx: &'a Ctx, id: Uuid) -> Result<&'a Authed, Response> {
+    let a = authorize(st, cx, Action::RestoreBackups, &format!("backup:{id}")).await?;
+    match store::reauth_age_secs(&st.pool, &a.id_hash).await {
+        Ok(age) => match terminal::guard(a.info.role, age) {
+            Ok(()) => Ok(a),
+            Err(Deny::NotOwner) => Err(forbidden(cx.locale)),
+            Err(Deny::NeedReauth) => Err(super::terminal::reauth_page(
+                cx,
+                &format!("/backups/files/{id}/restore"),
+                None,
+                StatusCode::OK,
+            )),
+        },
+        Err(e) => {
+            tracing::error!("re-authentication age not read: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+/// A succeeded backup of a PostgreSQL target, and that target.
+async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(BackupRow, Target), Response> {
+    let row = match backups::get_backup(&st.pool, id).await {
+        Ok(Some(b)) if b.status == "succeeded" => b,
+        Ok(_) => return Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("restore: backup not read: {e}");
+            return Err(internal(cx.locale));
+        }
+    };
+    let target = match backups::get_target(&st.pool, row.target_id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("restore: target not read: {e}");
+            return Err(internal(cx.locale));
+        }
+    };
+    if target.kind != Kind::Postgres {
+        return Err(super::deploy::refused(
+            cx,
+            StatusCode::CONFLICT,
+            "restore.invalid.kind",
+        ));
+    }
+    Ok((row, target))
+}
+
+fn confirm_page(
+    cx: &Ctx,
+    row: &BackupRow,
+    target: &Target,
+    error: Option<&str>,
+    status: StatusCode,
+) -> Response {
+    let l = cx.locale;
+    let mut body = String::new();
+    if let Some(k) = error {
+        body.push_str(&alert(l, k));
+    }
+    body.push_str(&format!(
+        "<p>{}</p><p role=\"alert\" class=\"err\">{}</p>",
+        esc(&t(l, "restore.intro")),
+        esc(&t(l, "restore.warning")),
+    ));
+    let facts = [
+        ("restore.app", target.app_name.clone()),
+        ("restore.database", target.db_name.clone()),
+        ("restore.backup_time", when(row.created_at)),
+        (
+            "restore.size",
+            row.size_bytes.map_or_else(|| "-".to_owned(), human_size),
+        ),
+    ];
+    for (key, value) in facts {
+        body.push_str(&format!(
+            "<p>{}: <strong class=\"mono\">{}</strong></p>",
+            esc(&t(l, key)),
+            esc(&value)
+        ));
+    }
+    let inner = field(
+        l,
+        "restore.confirm_label",
+        "confirm",
+        "text",
+        "",
+        "required maxlength=\"100\" autocomplete=\"off\" dir=\"ltr\"",
+    ) + &submit(l, "restore.submit");
+    body.push_str(&form(
+        &format!("/backups/files/{}/restore", row.id),
+        &cx.csrf,
+        &inner,
+    ));
+    body.push_str("<p><a href=\"/backups\">&larr;</a></p>");
+    page(l, status, "restore.title", &nav(cx), &body)
+}
+
+pub async fn confirm_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(r) = gate(&st, &cx, id).await {
+        return r;
+    }
+    match load(&st, &cx, id).await {
+        Ok((row, target)) => confirm_page(&cx, &row, &target, None, StatusCode::OK),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmForm {
+    #[serde(default)]
+    confirm: String,
+}
+
+pub async fn confirm_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<ConfirmForm>,
+) -> Response {
+    let a = match gate(&st, &cx, id).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let (row, target) = match load(&st, &cx, id).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let resource = format!("backup:{id}");
+    if !name_matches(&f.confirm, &target.app_name) {
+        audit(
+            &st,
+            who(a),
+            actions::RESTORE_START,
+            &resource,
+            Outcome::Denied,
+            serde_json::json!({ "reason": "name_mismatch" }),
+        )
+        .await;
+        return confirm_page(
+            &cx,
+            &row,
+            &target,
+            Some("restore.invalid.name"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        );
+    }
+    match backups::start_restore(&st.pool, target.id, row.id, a.info.user_id).await {
+        Ok(Some((restore, safety))) => {
+            audit(
+                &st,
+                who(a),
+                actions::RESTORE_START,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({
+                    "restore": restore, "safety_backup": safety, "target": target.id,
+                    "app": target.app_name, "database": target.db_name,
+                }),
+            )
+            .await;
+            tokio::spawn(run(st.clone(), restore, safety, row, target));
+            redirect(&format!("/backups/restores/{restore}"))
+        }
+        Ok(None) => super::deploy::refused(&cx, StatusCode::CONFLICT, "backups.invalid.busy"),
+        Err(e) => {
+            tracing::error!("start restore: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+// ---- the job ---------------------------------------------------------------
+
+async fn run(st: AppState, restore: Uuid, safety: Uuid, backup: BackupRow, target: Target) {
+    let outcome = restore_once(&st, safety, &backup, &target).await;
+    let recorded = match &outcome {
+        Ok(()) => backups::finish_restore(&st.pool, restore, Ok(())).await,
+        Err(f) => backups::finish_restore(&st.pool, restore, Err((f.code, &f.detail))).await,
+    };
+    if !matches!(recorded, Ok(true)) {
+        tracing::error!("restore {restore} could not be recorded: {recorded:?}");
+    }
+    if let Err(f) = &outcome {
+        tracing::error!("restore {restore} failed: {}: {}", f.code, f.detail);
+        // A failure before the safety backup ran must not leave it holding the target.
+        // Harmless when it already finished: only a running row is updated.
+        if let Err(e) = backups::finish_backup(&st.pool, safety, Err((f.code, &f.detail))).await {
+            tracing::error!("safety backup {safety} not closed: {e}");
+        }
+    }
+    audit(
+        &st,
+        None,
+        actions::RESTORE_FINISH,
+        &format!("backup-target:{}", target.id),
+        if outcome.is_ok() {
+            Outcome::Success
+        } else {
+            Outcome::Failure
+        },
+        serde_json::json!({
+            "restore": restore, "backup": backup.id, "safety_backup": safety,
+            "code": outcome.as_ref().err().map(|f| f.code),
+        }),
+    )
+    .await;
+}
+
+async fn restore_once(
+    st: &AppState,
+    safety_id: Uuid,
+    src: &BackupRow,
+    target: &Target,
+) -> Result<(), Failed> {
+    let refused = |code: &'static str, detail: &str| Failed {
+        code,
+        detail: detail.to_owned(),
+    };
+    let (Some(key), Some(size), Some(sha)) = (
+        src.object_key.as_deref(),
+        src.size_bytes.and_then(|s| u64::try_from(s).ok()),
+        src.sha256.as_deref(),
+    ) else {
+        return Err(refused("invalid_config", "the backup record is incomplete"));
+    };
+    let (_, _, store) = prepare(st, target.id).await?;
+    let server = server_of(st, target.server_id).await?;
+    let safety_row = backups::get_backup(&st.pool, safety_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("safety backup {safety_id} not read: {e}");
+            refused("invalid_config", "the safety backup could not be read")
+        })?
+        .ok_or_else(|| refused("invalid_config", "the safety backup record is missing"))?;
+
+    let safety = async {
+        let made = backup_once(st, &safety_row).await;
+        let recorded = match &made {
+            Ok((k, up)) => {
+                backups::finish_backup(
+                    &st.pool,
+                    safety_id,
+                    Ok(BackupDone {
+                        key: k,
+                        size: up.size,
+                        sha256: &up.sha256,
+                    }),
+                )
+                .await
+            }
+            Err(f) => backups::finish_backup(&st.pool, safety_id, Err((f.code, &f.detail))).await,
+        };
+        made.map(|_| ())?;
+        // Taken but not recorded is not a backup anyone can find: refuse to go on.
+        if matches!(recorded, Ok(true)) {
+            Ok(())
+        } else {
+            tracing::error!("safety backup {safety_id} not recorded: {recorded:?}");
+            Err(refused(
+                "upload_failed",
+                "the safety backup was not recorded",
+            ))
+        }
+    };
+    let ctx = backup_context(src.id);
+    job::restore_with_safety(
+        &docker_of(&server),
+        &store,
+        &st.vault,
+        safety,
+        &StoredBackup {
+            key,
+            size,
+            sha256: sha,
+            context: &ctx,
+        },
+        &RestoreSpec {
+            kind: target.kind,
+            container: target.container.clone(),
+            db_name: target.db_name.clone(),
+            db_user: target.db_user.clone(),
+        },
+    )
+    .await
+}
+
+// ---- status ----------------------------------------------------------------
+
+pub async fn status_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(r) = authorize(&st, &cx, Action::ViewBackups, &format!("restore:{id}")).await {
+        return r;
+    }
+    let l = cx.locale;
+    let r = match backups::get_restore(&st.pool, id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("restore status: {e}");
+            return internal(l);
+        }
+    };
+    let running = r.status == "running";
+    let mut body = format!(
+        "<p>{}: <strong>{}</strong></p>",
+        esc(&t(l, "restore.status")),
+        esc(&t(l, &format!("restore.status.{}", r.status))),
+    );
+    if let Some(c) = &r.error_code {
+        body.push_str(&format!(
+            "<p role=\"alert\" class=\"err\">{}</p>",
+            esc(&t(l, &format!("backups.code.{c}")))
+        ));
+    }
+    if running {
+        body.push_str(&format!("<p>{}</p>", esc(&t(l, "restore.running_hint"))));
+    }
+    body.push_str(&format!(
+        "<p>{}: {} / {}</p><p>{}: {}</p><p>{}: {}</p>",
+        esc(&t(l, "backups.col.target")),
+        esc(&r.app_name),
+        esc(&r.target_name),
+        esc(&t(l, "restore.started")),
+        esc(&when(r.created_at)),
+        esc(&t(l, "restore.finished")),
+        esc(&when_opt(r.finished_at)),
+    ));
+    body.push_str(&format!(
+        "<p><a href=\"/backups/restores/{id}\">{}</a> | <a href=\"/backups\">{}</a></p>",
+        esc(&t(l, "restore.refresh")),
+        esc(&t(l, "backups.title")),
+    ));
+    let mut resp = page(l, StatusCode::OK, "restore.title", &nav(&cx), &body);
+    if running {
+        resp.headers_mut().insert(
+            header::HeaderName::from_static("refresh"),
+            HeaderValue::from_static("3"),
+        );
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_exact_app_name_confirms() {
+        assert!(name_matches("shop", "shop"));
+        assert!(name_matches("  shop \n", "shop"));
+        for wrong in ["", "Shop", "shop2", "sho", "shop shop", "yes"] {
+            assert!(!name_matches(wrong, "shop"), "{wrong:?}");
+        }
+        assert!(!name_matches("", ""));
+    }
+}

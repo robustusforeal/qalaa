@@ -724,7 +724,125 @@ pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
     .execute(pool)
     .await?
     .rows_affected();
-    Ok(a + b)
+    let c = sqlx::query(
+        "UPDATE restores SET status = 'failed', finished_at = now(), error_code = 'interrupted'
+          WHERE status = 'running'",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(a + b + c)
+}
+
+// ---- restores --------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct RestoreRow {
+    pub id: Uuid,
+    pub target_id: Uuid,
+    pub target_name: String,
+    pub app_name: String,
+    pub backup_id: Option<Uuid>,
+    pub safety_backup_id: Option<Uuid>,
+    pub status: String,
+    pub error_code: Option<String>,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+/// Starts a restore: in one transaction, a running restore and a running safety backup of
+/// the same target. `None` if the target already has a backup, a restore or a safety
+/// backup waiting or running (the unique indexes decide, so two clicks make one restore).
+pub async fn start_restore(
+    pool: &PgPool,
+    target: Uuid,
+    backup: Uuid,
+    by: Uuid,
+) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
+    let (restore, safety) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = pool.begin().await?;
+    let s = sqlx::query(
+        "INSERT INTO backups (id, target_id, status, trigger, requested_by, started_at)
+         VALUES ($1, $2, 'running', 'manual', $3, now()) ON CONFLICT DO NOTHING",
+    )
+    .bind(safety)
+    .bind(target)
+    .bind(by)
+    .execute(&mut *tx)
+    .await?;
+    let r = sqlx::query(
+        "INSERT INTO restores (id, target_id, backup_id, safety_backup_id, status, requested_by)
+         VALUES ($1, $2, $3, $4, 'running', $5) ON CONFLICT DO NOTHING",
+    )
+    .bind(restore)
+    .bind(target)
+    .bind(backup)
+    .bind(safety)
+    .bind(by)
+    .execute(&mut *tx)
+    .await?;
+    if s.rows_affected() != 1 || r.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some((restore, safety)))
+}
+
+/// Records the end of a running restore. False if it was not running any more.
+pub async fn finish_restore(
+    pool: &PgPool,
+    id: Uuid,
+    result: Result<(), (&str, &str)>,
+) -> Result<bool, sqlx::Error> {
+    let (status, code, detail) = match result {
+        Ok(()) => ("succeeded", None, None),
+        Err((c, d)) => (
+            "failed",
+            Some(c),
+            Some(d.chars().take(2000).collect::<String>()),
+        ),
+    };
+    let r = sqlx::query(
+        "UPDATE restores SET status = $2, finished_at = now(), error_code = $3, error_detail = $4
+          WHERE id = $1 AND status = 'running'",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(code)
+    .bind(detail)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+pub async fn get_restore(pool: &PgPool, id: Uuid) -> Result<Option<RestoreRow>, sqlx::Error> {
+    let r = sqlx::query(
+        "SELECT r.id, r.target_id, t.name AS target_name, a.name AS app_name, r.backup_id,
+                r.safety_backup_id, r.status, r.error_code,
+                extract(epoch from r.created_at)::bigint AS created,
+                extract(epoch from r.finished_at)::bigint AS finished
+           FROM restores r JOIN backup_targets t ON t.id = r.target_id
+           JOIN apps a ON a.id = t.app_id WHERE r.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    r.map(|r| {
+        Ok::<_, sqlx::Error>(RestoreRow {
+            id: r.try_get("id")?,
+            target_id: r.try_get("target_id")?,
+            target_name: r.try_get("target_name")?,
+            app_name: r.try_get("app_name")?,
+            backup_id: r.try_get("backup_id")?,
+            safety_backup_id: r.try_get("safety_backup_id")?,
+            status: r.try_get("status")?,
+            error_code: r.try_get("error_code")?,
+            created_at: r.try_get("created")?,
+            finished_at: r.try_get("finished")?,
+        })
+    })
+    .transpose()
 }
 
 /// Successful backups beyond the retention count, and old failures: `(id, object key)`.

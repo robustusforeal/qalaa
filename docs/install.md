@@ -48,6 +48,16 @@ Then finish the setup:
 4. `sudo systemctl start qalaa`, then `journalctl -u qalaa -f`.
 5. On the first start the log prints a one-time setup token. Open `/setup` on the panel and enter it to create the Owner account. Reach the panel through your TLS reverse proxy, or with an SSH tunnel: `ssh -L 3000:127.0.0.1:3000 you@server`, then open `http://127.0.0.1:3000/setup`.
 
+## Add a server
+
+The panel has its own SSH key. You do not create it by hand.
+
+1. Sign in as an Owner or Admin and open **Add a server**, then the link **Show the panel SSH key**. The first visit creates an ed25519 key pair at `/var/lib/qalaa/ssh/target_ed25519` (`QALAA_SSH_KEY_PATH` changes the path). The private file has mode 600 and is never shown. Creation is written to the audit log.
+2. Copy the command on that page and run it on the target server, as the SSH user you will use. It appends the panel's public key to `~/.ssh/authorized_keys`.
+3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. The server list shows the pinned fingerprint of each server.
+
+There is no rotate button yet. To replace the key, delete the key file on the panel host, open the key page again to create a new one, and authorize the new public key on every server.
+
 If you put a reverse proxy in front, add `QALAA_TRUST_PROXY=true` to the env file only when that proxy always sets `X-Forwarded-For`.
 
 ## Manual install
@@ -97,7 +107,21 @@ docker run -d --name qalaa --restart unless-stopped \
 
 `DB_HOST` must be reachable from inside the container. Inside the image the panel listens on `0.0.0.0:3000`, so publish the port on loopback only, as above, and put the TLS reverse proxy in front. Use a version tag, not `latest`. Pull the setup token from `docker logs qalaa`.
 
-The proxy runs from the same image: `docker run --entrypoint /usr/local/bin/qalaa-proxy ...`. Its variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md).
+### The proxy image
+
+The proxy has its own image, `ghcr.io/robustusforeal/qalaa-proxy:0.1.0` (the panel image also carries the binary, but use this one on app servers). Run it on each managed server, on the Docker network `qalaa`, as the user that owns `~/.qalaa/proxy` (the panel writes `routes.json` there over SSH, and the proxy stores its certificates there):
+
+```
+docker network create qalaa
+mkdir -p ~/.qalaa/proxy
+docker run -d --name qalaa-proxy --restart unless-stopped --network qalaa \
+  --user "$(id -u):$(id -g)" -p 80:80 -p 443:443 \
+  -v "$HOME/.qalaa/proxy:/var/lib/qalaa-proxy" \
+  -e QALAA_ACME_EMAIL=you@example.com -e QALAA_ACME_TOS_AGREED=1 \
+  ghcr.io/robustusforeal/qalaa-proxy:0.1.0
+```
+
+The image runs as a non-root user (uid 65532) by default; Docker lets it bind ports 80 and 443. If your runtime does not, add `--sysctl net.ipv4.ip_unprivileged_port_start=0`. With a Docker named volume instead of the directory above, no `--user` is needed. `QALAA_ACME_TOS_AGREED=1` means you accept the certificate authority's terms. The variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md). The panel does not start this container for you.
 
 ## Put the panel behind HTTPS
 

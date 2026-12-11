@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,8 @@ pub struct Config {
     pub invite_ttl: Duration,
     /// Builds that may run at once, across apps. One build per app at a time regardless.
     pub build_concurrency: usize,
+    /// The panel's own SSH private key. Created on first need; the one path everything uses.
+    pub ssh_key_path: PathBuf,
 }
 
 impl Default for Config {
@@ -34,6 +37,7 @@ impl Default for Config {
             absolute_timeout: Duration::from_secs(12 * 3600),
             invite_ttl: Duration::from_secs(72 * 3600),
             build_concurrency: 2,
+            ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
         }
     }
 }
@@ -55,6 +59,13 @@ impl Config {
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .map_or(2, |n| n.clamp(1, 8)),
+            ssh_key_path: std::env::var("QALAA_SSH_KEY_PATH")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map_or_else(
+                    || PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
+                    PathBuf::from,
+                ),
             ..Self::default()
         }
     }

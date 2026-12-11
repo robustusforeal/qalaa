@@ -102,6 +102,15 @@ pub struct DrillSpec {
     pub table: Option<String>,
 }
 
+/// Where a restore writes: the live database the target was dumped from. Postgres only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreSpec {
+    pub kind: Kind,
+    pub container: String,
+    pub db_name: String,
+    pub db_user: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
