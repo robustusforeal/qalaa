@@ -7,6 +7,7 @@ mod build;
 mod buildcmd;
 mod cmd;
 mod monitor;
+mod panelkey;
 mod pin;
 mod target;
 mod tty;
@@ -22,6 +23,7 @@ use russh::client::{self, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 
 pub use cmd::valid_container;
+pub use panelkey::{DEFAULT_PANEL_KEY, PanelKey, ensure_panel_key};
 pub use pin::{HostKeyError, verify_pin};
 pub use target::is_forbidden_target;
 pub use tty::TtyIn;

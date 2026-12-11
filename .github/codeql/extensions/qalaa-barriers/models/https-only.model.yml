@@ -1,0 +1,8 @@
+# One barrier only: the return value of the https-only address gate used by every alert send.
+extensions:
+  - addsTo:
+      pack: codeql/rust-all
+      extensible: barrierModel
+    data:
+      - ["qalaa_web::web::monitor_notify::https_only", "ReturnValue", "request-url", "manual"]
+      - ["qalaa_web::web::monitor_notify::https_only", "ReturnValue.Field[core::result::Result::Ok(0)]", "request-url", "manual"]

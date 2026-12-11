@@ -48,6 +48,16 @@ Then finish the setup:
 4. `sudo systemctl start qalaa`, then `journalctl -u qalaa -f`.
 5. On the first start the log prints a one-time setup token. Open `/setup` on the panel and enter it to create the Owner account. Reach the panel through your TLS reverse proxy, or with an SSH tunnel: `ssh -L 3000:127.0.0.1:3000 you@server`, then open `http://127.0.0.1:3000/setup`.
 
+## Add a server
+
+The panel has its own SSH key. You do not create it by hand.
+
+1. Sign in as an Owner or Admin and open **Add a server**, then the link **Show the panel SSH key**. The first visit creates an ed25519 key pair at `/var/lib/qalaa/ssh/target_ed25519` (`QALAA_SSH_KEY_PATH` changes the path). The private file has mode 600 and is never shown. Creation is written to the audit log.
+2. Copy the command on that page and run it on the target server, as the SSH user you will use. It appends the panel's public key to `~/.ssh/authorized_keys`.
+3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. The server list shows the pinned fingerprint of each server.
+
+There is no rotate button yet. To replace the key, delete the key file on the panel host, open the key page again to create a new one, and authorize the new public key on every server.
+
 If you put a reverse proxy in front, add `QALAA_TRUST_PROXY=true` to the env file only when that proxy always sets `X-Forwarded-For`.
 
 ## Manual install

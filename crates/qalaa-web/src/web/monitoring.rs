@@ -91,6 +91,27 @@ fn names_after(m: &LatestMap, prefix: &str) -> Vec<String> {
     set.into_iter().collect()
 }
 
+/// Like `names_after`, but only the names seen in the newest round of samples. One round
+/// is written in one statement, so its rows share a time. A container removed by a deploy
+/// or rollback keeps its older rows for minutes and must not be listed as present.
+fn names_in_latest_round(m: &LatestMap, prefix: &str) -> Vec<String> {
+    let mut age: HashMap<&str, f64> = HashMap::new();
+    for ((target, _), l) in m {
+        if let Some(name) = target.strip_prefix(prefix) {
+            let e = age.entry(name).or_insert(l.age_secs);
+            *e = e.min(l.age_secs);
+        }
+    }
+    let newest = age.values().copied().fold(f64::INFINITY, f64::min);
+    let mut names: Vec<String> = age
+        .into_iter()
+        .filter(|(_, a)| *a <= newest + 1.0)
+        .map(|(n, _)| n.to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 fn server_section(
     l: Locale,
     s: &ServerRecord,
@@ -160,7 +181,7 @@ fn server_section(
     out.push_str("</table>");
 
     let prefix = format!("container:{}/", s.id);
-    let containers = names_after(m, &prefix);
+    let containers = names_in_latest_round(m, &prefix);
     if !containers.is_empty() {
         out.push_str(&format!(
             "<h4>{}</h4><table>{}",
@@ -769,5 +790,32 @@ mod tests {
         ]
         .into();
         assert_eq!(names_after(&m, "c:1/"), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_container_missing_from_the_newest_round_is_not_listed() {
+        let mk = |tg: &str, m: &str, age: f64| {
+            (
+                (tg.to_owned(), m.to_owned()),
+                Latest {
+                    target: tg.into(),
+                    metric: m.into(),
+                    value: 1.0,
+                    age_secs: age,
+                },
+            )
+        };
+        // Two removed containers last seen 60 s ago, one new one seen now.
+        let m: LatestMap = [
+            mk("container:1/old-a", "container_running", 60.0),
+            mk("container:1/old-b", "container_running", 60.0),
+            mk("container:1/new", "container_running", 2.0),
+            mk("container:1/new", "container_cpu_pct", 2.0),
+            mk("container:2/other", "container_running", 40.0),
+        ]
+        .into();
+        assert_eq!(names_in_latest_round(&m, "container:1/"), ["new"]);
+        assert_eq!(names_in_latest_round(&m, "container:2/"), ["other"]);
+        assert!(names_in_latest_round(&m, "container:3/").is_empty());
     }
 }

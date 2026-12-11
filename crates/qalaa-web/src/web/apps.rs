@@ -2,7 +2,7 @@
 //! `deploy.rs`. Stored env values are never shown, only the variable names.
 
 use axum::Form;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::app_env;
@@ -13,6 +13,7 @@ use qalaa_core::auth::token::new_token;
 use qalaa_core::deploy::{AppName, Digest, ImageRepo, parse_env, parse_health_path, parse_port};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store::{self, ServerRecord};
+use qalaa_core::templates::{self, Template};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -53,8 +54,9 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     };
     let add = if policy::allowed(a.info.role, Action::ManageApps) {
         format!(
-            "<p><a href=\"/apps/new\">{}</a></p>",
-            esc(&t(l, "apps.add"))
+            "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a></p>",
+            esc(&t(l, "apps.add")),
+            esc(&t(l, "templates.link"))
         )
     } else {
         String::new()
@@ -101,6 +103,10 @@ pub struct NewAppForm {
     health: String,
     #[serde(default)]
     env: String,
+    /// Id of the template the form was opened from. Only selects which secrets to
+    /// generate; it is checked against the built-in list.
+    #[serde(default)]
+    template: String,
 }
 
 struct Valid {
@@ -111,6 +117,7 @@ struct Valid {
     port: u16,
     health: String,
     env: Vec<(String, String)>,
+    template: Option<&'static Template>,
 }
 
 /// Validated input. The error is the i18n key to show.
@@ -128,6 +135,10 @@ fn validate(f: &NewAppForm) -> Result<Valid, &'static str> {
         port: parse_port(&f.port)?,
         health: parse_health_path(health)?,
         env: parse_env(&f.env)?,
+        template: match f.template.trim() {
+            "" => None,
+            id => Some(templates::find(id).ok_or("templates.unknown")?),
+        },
     })
 }
 
@@ -152,10 +163,12 @@ fn new_form(
             format!("<option value=\"{}\"{sel}>{}</option>", s.id, esc(&s.name))
         })
         .collect();
+    let tpl = templates::find(g(|n| &n.template));
     let inner = format!(
-        "<p>{}</p>{}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}{}{}{}{}{}",
+        "<p>{}</p>{}{}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}{}{}{}{}{}",
         esc(&t(l, "apps.add_intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
+        tpl.map(|x| template_notes(l, x)).unwrap_or_default(),
         esc(&t(l, "apps.field.server")),
         field(
             l,
@@ -205,7 +218,7 @@ fn new_form(
             "dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
         ),
         submit(l, "apps.create"),
-    );
+    ) + &tpl.map(|x| hidden("template", x.id)).unwrap_or_default();
     page(
         l,
         status,
@@ -215,10 +228,70 @@ fn new_form(
     )
 }
 
-pub async fn new_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+/// The tag to resolve and the secrets that will be generated, for a template form.
+fn template_notes(l: Locale, tpl: &Template) -> String {
+    let generated: Vec<&str> = tpl.generated_keys().collect();
+    let gen_note = if generated.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p>{} <span class=\"mono\">{}</span></p>",
+            esc(&t(l, "templates.generated")),
+            esc(&generated.join(", "))
+        )
+    };
+    format!(
+        "<h3>{}</h3><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}",
+        esc(tpl.name),
+        esc(desc(l, tpl)),
+        esc(&t(l, "templates.hint")),
+        esc(tpl.repo),
+        esc(tpl.tag),
+    )
+}
+
+pub(super) fn desc(l: Locale, tpl: &Template) -> &'static str {
+    match l {
+        Locale::Ar => tpl.desc_ar,
+        Locale::En => tpl.desc_en,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NewQuery {
+    #[serde(default)]
+    template: String,
+}
+
+/// The form pre-filled from a template. Server and digest stay empty.
+fn from_template(tpl: &Template) -> NewAppForm {
+    NewAppForm {
+        name: tpl.id.to_owned(),
+        server: String::new(),
+        repo: tpl.repo.to_owned(),
+        digest: String::new(),
+        port: tpl.port.to_string(),
+        health: tpl.health.to_owned(),
+        env: tpl.env_lines(),
+        template: tpl.id.to_owned(),
+    }
+}
+
+pub async fn new_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<NewQuery>,
+) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ManageApps, "apps").await {
         return r;
     }
+    let prefill = match q.template.trim() {
+        "" => None,
+        id => match templates::find(id) {
+            Some(tpl) => Some(from_template(tpl)),
+            None => return super::deploy::refused(&cx, StatusCode::NOT_FOUND, "templates.unknown"),
+        },
+    };
     match store::list_server_records(&st.pool).await {
         Ok(s) if s.is_empty() => page(
             cx.locale,
@@ -227,7 +300,7 @@ pub async fn new_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) 
             &nav(&cx),
             &alert(cx.locale, "apps.no_servers"),
         ),
-        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, None),
+        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref()),
         Err(e) => {
             tracing::error!("list servers failed: {e}");
             internal(cx.locale)
@@ -256,6 +329,13 @@ pub async fn new_post(
         Ok(v) => v,
         Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
     };
+    let mut v = v;
+    if let Some(tpl) = v.template {
+        match tpl.complete_env(&v.env, || new_token().ok()) {
+            Ok(env) => v.env = env,
+            Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
+        }
+    }
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &v.env) else {
         tracing::error!("sealing the app env failed");
@@ -453,6 +533,7 @@ mod tests {
             port: "8080".into(),
             health: String::new(),
             env: "A=1".into(),
+            template: String::new(),
         }
     }
 
@@ -476,6 +557,40 @@ mod tests {
         let mut f = input();
         f.name = "Web;rm".into();
         assert_eq!(validate(&f).err(), Some("apps.invalid.name"));
+    }
+
+    #[test]
+    fn template_is_checked_against_the_built_in_list() {
+        let mut f = input();
+        f.template = "mailpit".into();
+        assert_eq!(
+            validate(&f).ok().unwrap().template.map(|t| t.id),
+            Some("mailpit")
+        );
+        f.template = "evil".into();
+        assert_eq!(validate(&f).err(), Some("templates.unknown"));
+    }
+
+    #[tokio::test]
+    async fn template_form_is_prefilled_and_hides_generated_secrets() {
+        let cx = Ctx {
+            locale: Locale::En,
+            csrf: "t".into(),
+            ip: "203.0.113.9".into(),
+            session: None,
+        };
+        let tpl = templates::find("searxng").unwrap();
+        let prefill = from_template(tpl);
+        let res = new_form(&cx, StatusCode::OK, &[], None, Some(&prefill));
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("searxng/searxng") && html.contains("value=\"8080\""));
+        assert!(html.contains("SEARXNG_LIMITER=false"));
+        assert!(html.contains("name=\"template\" value=\"searxng\""));
+        // The key is named as generated, but no value for it is in the form.
+        assert!(!html.contains("SEARXNG_SECRET="));
     }
 
     #[test]

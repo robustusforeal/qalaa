@@ -1,0 +1,6 @@
+name: qalaa/rust-barriers
+version: 0.0.1
+extensionTargets:
+  codeql/rust-all: '*'
+dataExtensions:
+  - models/**/*.model.yml

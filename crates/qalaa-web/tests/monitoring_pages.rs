@@ -322,6 +322,115 @@ async fn the_owner_sets_the_webhook_sees_the_secret_once_and_bad_addresses_are_r
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn chat_channels_are_saved_sealed_never_shown_back_and_off_service_addresses_are_refused() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let f = setup().await;
+    for k in ["slack", "discord", "telegram"] {
+        qalaa_core::monitor::channels::delete(
+            &f.pool,
+            qalaa_core::monitor::channels::Kind::parse(k).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    for (path, bad) in [
+        ("slack", "secret=https://127.0.0.1/services/T/B/X&enabled=1"),
+        (
+            "slack",
+            "secret=https://evil.example/services/T/B/X&enabled=1",
+        ),
+        (
+            "discord",
+            "secret=http://discord.com/api/webhooks/1/a&enabled=1",
+        ),
+        ("telegram", "secret=nope&chat_id=1&enabled=1"),
+        ("slack", "secret=&enabled=1"),
+    ] {
+        let (s, _, _) = f
+            .post(Role::Owner, &format!("/alerts/channels/{path}"), bad)
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert!(
+        qalaa_core::monitor::channels::list_views(&f.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // An unknown kind is not a channel.
+    let (s, _, _) = f
+        .post(Role::Owner, "/alerts/channels/sms", "secret=x")
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Telegram needs no lookup (its host is fixed), so this runs without a network.
+    let token = "123456789:AAH-abcdefghijklmnopqrstuvwxyz012345";
+    let (s, _, loc) = f
+        .post(
+            Role::Owner,
+            "/alerts/channels/telegram",
+            &format!("secret={token}&chat_id=-100123&enabled=1"),
+        )
+        .await;
+    assert_eq!(
+        (s, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/alerts"))
+    );
+    let (s, html) = f.get(Role::Owner, "/alerts").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("-100123") && !html.contains(token) && !html.contains("AAH-"));
+    // Saving again without a token keeps the stored one.
+    let (s, _, _) = f
+        .post(Role::Owner, "/alerts/channels/telegram", "chat_id=-100999")
+        .await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    let views = qalaa_core::monitor::channels::list_views(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (views[0].chat_id.as_str(), views[0].enabled),
+        ("-100999", false)
+    );
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT secret_enc FROM alert_channels")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert!(!sealed.windows(token.len()).any(|w| w == token.as_bytes()));
+    // A Viewer cannot change channels.
+    let (s, _, _) = f
+        .post(Role::Viewer, "/alerts/channels/telegram/delete", "")
+        .await;
+    assert_ne!(s, StatusCode::SEE_OTHER);
+    assert_eq!(
+        qalaa_core::monitor::channels::list_views(&f.pool)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // A channel that is off says so on test and sends nothing.
+    let (s, _, loc) = f
+        .post(Role::Owner, "/alerts/channels/telegram/test", "")
+        .await;
+    assert_eq!(
+        (s, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/alerts?chan=off"))
+    );
+    let (s, _, _) = f
+        .post(Role::Owner, "/alerts/channels/telegram/delete", "")
+        .await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert!(
+        qalaa_core::monitor::channels::list_views(&f.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn the_terminal_pages_wait_for_a_confirmation_and_then_open() {
     let f = setup().await;
     // Not confirmed yet: the page is the confirmation form, never the terminal.
