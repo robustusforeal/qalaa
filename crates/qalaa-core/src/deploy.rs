@@ -11,6 +11,8 @@ pub const ERROR_KEYS: &[&str] = &[
     "apps.invalid.digest",
     "apps.invalid.port",
     "apps.invalid.health",
+    "apps.invalid.health_timeout",
+    "apps.invalid.health_expect",
     "apps.invalid.env",
 ];
 
@@ -121,6 +123,61 @@ pub fn parse_health_path(s: &str) -> Result<String, &'static str> {
     }
 }
 
+/// Which HTTP statuses count as healthy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// 200-299 only.
+    Ok2xx,
+    /// 200-399: a redirect (a login page, a trailing slash) is still an answer.
+    Ok2xx3xx,
+}
+
+impl Expect {
+    pub fn parse(s: &str) -> Result<Self, &'static str> {
+        match s {
+            "2xx" => Ok(Self::Ok2xx),
+            "2xx3xx" => Ok(Self::Ok2xx3xx),
+            _ => Err("apps.invalid.health_expect"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok2xx => "2xx",
+            Self::Ok2xx3xx => "2xx3xx",
+        }
+    }
+
+    /// The decision itself. The probe script applies the same rule through
+    /// `shell_pattern`, and a test keeps the two equal.
+    pub fn accepts(self, status: u16) -> bool {
+        match self {
+            Self::Ok2xx => (200..300).contains(&status),
+            Self::Ok2xx3xx => (200..400).contains(&status),
+        }
+    }
+
+    /// A shell `case` pattern for the three-digit status curl prints.
+    pub fn shell_pattern(self) -> &'static str {
+        match self {
+            Self::Ok2xx => "2??",
+            Self::Ok2xx3xx => "2??|3??",
+        }
+    }
+}
+
+pub const HEALTH_TIMEOUT_MIN: u32 = 5;
+pub const HEALTH_TIMEOUT_MAX: u32 = 600;
+
+/// Seconds the new container gets to become healthy.
+pub fn parse_health_timeout(s: &str) -> Result<u32, &'static str> {
+    s.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (HEALTH_TIMEOUT_MIN..=HEALTH_TIMEOUT_MAX).contains(n))
+        .ok_or("apps.invalid.health_timeout")
+}
+
 fn valid_env_key(k: &str) -> bool {
     (1..=128).contains(&k.len())
         && k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -167,6 +224,7 @@ pub struct ContainerSpec {
 pub struct HealthTarget {
     pub port: u16,
     pub path: String,
+    pub expect: Expect,
 }
 
 #[cfg(test)]
@@ -240,6 +298,44 @@ mod tests {
         assert_eq!(n.container_for(id), "qalaa-my-app2-a1b2c3d4");
         for bad in ["", "1a", "A", "a b", "a_b", "a;b", &"a".repeat(41)] {
             assert_eq!(AppName::parse(bad), Err("apps.invalid.name"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn expect_decides_by_status_class() {
+        for (code, only2, both) in [
+            (199, false, false),
+            (200, true, true),
+            (204, true, true),
+            (299, true, true),
+            (301, false, true),
+            (399, false, true),
+            (400, false, false),
+            (404, false, false),
+            (503, false, false),
+        ] {
+            assert_eq!(Expect::Ok2xx.accepts(code), only2, "{code}");
+            assert_eq!(Expect::Ok2xx3xx.accepts(code), both, "{code}");
+        }
+        for e in [Expect::Ok2xx, Expect::Ok2xx3xx] {
+            assert_eq!(Expect::parse(e.as_str()), Ok(e));
+        }
+        assert_eq!(Expect::parse("any"), Err("apps.invalid.health_expect"));
+        assert_eq!(Expect::Ok2xx.shell_pattern(), "2??");
+        assert_eq!(Expect::Ok2xx3xx.shell_pattern(), "2??|3??");
+    }
+
+    #[test]
+    fn health_timeout_is_bounded() {
+        assert_eq!(parse_health_timeout(" 60 "), Ok(60));
+        assert_eq!(parse_health_timeout("5"), Ok(5));
+        assert_eq!(parse_health_timeout("600"), Ok(600));
+        for bad in ["4", "601", "0", "-1", "", "abc", "1.5"] {
+            assert_eq!(
+                parse_health_timeout(bad),
+                Err("apps.invalid.health_timeout"),
+                "{bad}"
+            );
         }
     }
 

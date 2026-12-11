@@ -426,6 +426,16 @@ impl Runtime for SshDocker {
         Ok(match out.code {
             Some(0) => Health::Healthy,
             Some(cmd::EXIT_GONE) => Health::Gone,
+            Some(cmd::EXIT_BAD_STATUS) => {
+                // Only the three digits curl printed, never anything the app sent.
+                let code: String = out
+                    .stdout
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .take(3)
+                    .collect();
+                Health::NotReady(format!("status {code} is not accepted"))
+            }
             Some(c) => Health::NotReady(format!("exit {c}: {}", tail(&out.stderr, 200))),
             None => Health::NotReady("no exit status".into()),
         })

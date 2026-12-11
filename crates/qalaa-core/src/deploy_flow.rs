@@ -19,6 +19,9 @@ pub struct Timing {
     pub health_timeout: Duration,
     pub poll_interval: Duration,
     pub log_tail: u32,
+    /// Wait between the proxy switch and stopping the old container, so the proxy has
+    /// reloaded its routes (it polls every 2 seconds) and in-flight requests finish.
+    pub settle: Duration,
 }
 
 impl Default for Timing {
@@ -27,6 +30,7 @@ impl Default for Timing {
             health_timeout: Duration::from_secs(60),
             poll_interval: Duration::from_secs(2),
             log_tail: 200,
+            settle: Duration::from_secs(3),
         }
     }
 }
@@ -35,6 +39,9 @@ impl Default for Timing {
 pub struct Plan {
     pub spec: ContainerSpec,
     pub health: HealthTarget,
+    /// False when the app turned its health check off: the new container is switched to
+    /// as soon as it has started.
+    pub check_health: bool,
     /// The container serving traffic now, if any. Stopped only after the new one is healthy.
     pub old_container: Option<String>,
 }
@@ -158,7 +165,7 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
     }
 
     let deadline = Instant::now() + timing.health_timeout;
-    loop {
+    while plan.check_health {
         let last = match rt.health(&plan.spec.name, &plan.health).await {
             Ok(Health::Healthy) => break,
             Ok(Health::Gone) => {
@@ -190,6 +197,7 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
 
     let mut note = None;
     if let Some(old) = &plan.old_container {
+        tokio::time::sleep(timing.settle).await;
         let stopped = match rt.stop(old).await {
             Ok(()) => rt.remove(old).await,
             Err(e) => Err(e),
@@ -210,6 +218,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::deploy::Expect;
     use crate::runtime::RuntimeError;
 
     /// Records every call and answers health from a script.
@@ -315,7 +324,9 @@ mod tests {
             health: HealthTarget {
                 port: 80,
                 path: "/".into(),
+                expect: Expect::Ok2xx3xx,
             },
+            check_health: true,
             old_container: Some("old".into()),
         }
     }
@@ -325,6 +336,7 @@ mod tests {
             health_timeout: Duration::from_millis(40),
             poll_interval: Duration::from_millis(2),
             log_tail: 50,
+            settle: Duration::ZERO,
         }
     }
 
@@ -476,6 +488,40 @@ mod tests {
                 .iter()
                 .any(|step| c.starts_with(step))
         }));
+    }
+
+    #[tokio::test]
+    async fn disabled_check_switches_without_probing() {
+        let rt = Fake::new(vec![Health::Gone]);
+        let mut p = plan();
+        p.check_health = false;
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        let calls = rt.calls();
+        assert!(!calls.iter().any(|c| c.starts_with("health")));
+        assert_eq!(
+            &calls[1..],
+            ["start new", "switch new", "stop old", "remove old"]
+        );
+    }
+
+    #[tokio::test]
+    async fn old_container_waits_for_the_proxy_to_reload() {
+        let rt = Fake::new(vec![Health::Healthy]);
+        let timing = Timing {
+            settle: Duration::from_millis(60),
+            ..fast()
+        };
+        let began = Instant::now();
+        let out = run_with_switch(&rt, &plan(), &timing, &rt).await;
+        assert!(out.result.is_ok());
+        assert!(began.elapsed() >= Duration::from_millis(60));
+        // A first deploy has nothing to stop, so it does not wait.
+        let mut first = plan();
+        first.old_container = None;
+        let began = Instant::now();
+        assert!(run(&rt, &first, &timing).await.result.is_ok());
+        assert!(began.elapsed() < Duration::from_millis(60));
     }
 
     #[tokio::test]
