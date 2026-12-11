@@ -23,7 +23,7 @@ fn state() -> AppState {
         .expect("lazy pool");
     AppState::new(
         pool,
-        SecretBox::from_key_bytes(&[3u8; 32]).unwrap(),
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap(),
         Config::default(),
     )
 }
@@ -313,7 +313,7 @@ async fn panel_key_page_is_for_managers_and_never_shows_the_private_key() {
     let key_path = dir.join("ssh").join("target_ed25519");
     let st = AppState::new(
         state().pool,
-        SecretBox::from_key_bytes(&[3u8; 32]).unwrap(),
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap(),
         Config {
             ssh_key_path: key_path.clone(),
             ..Config::default()
