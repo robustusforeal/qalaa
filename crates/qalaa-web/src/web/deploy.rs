@@ -236,11 +236,13 @@ impl Switch for ProxySwitch<'_> {
             Ok(Err(e)) => {
                 self.audit_apply(&resource, Outcome::Failure, "failed")
                     .await;
+                self.restore_routes().await;
                 return Err(e.to_string());
             }
             Err(_) => {
                 self.audit_apply(&resource, Outcome::Failure, "timeout")
                     .await;
+                self.restore_routes().await;
                 return Err("timed out".into());
             }
         };
@@ -256,6 +258,24 @@ impl Switch for ProxySwitch<'_> {
 }
 
 impl ProxySwitch<'_> {
+    /// A timed-out apply may have written the new routes already. The flow then removes
+    /// the new container, so point the file back at the recorded (old) one.
+    async fn restore_routes(&self) {
+        let back = tokio::time::timeout(
+            PROXY_TIMEOUT,
+            proxy_apply::apply(
+                &self.st.pool,
+                self.docker,
+                self.job.app.server_id,
+                &HashMap::new(),
+            ),
+        )
+        .await;
+        if !matches!(back, Ok(Ok(_))) {
+            tracing::error!("routes of app {} not restored: {back:?}", self.job.app.id);
+        }
+    }
+
     async fn audit_apply(&self, resource: &str, outcome: Outcome, result: &str) {
         audit(
             self.st,
