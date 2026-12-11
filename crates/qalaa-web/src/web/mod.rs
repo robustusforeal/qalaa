@@ -26,6 +26,7 @@ mod secrets;
 mod servers;
 mod sparkline;
 mod state;
+mod templates;
 mod terminal;
 mod users;
 
@@ -75,6 +76,7 @@ pub fn routes() -> Router<AppState> {
         .route("/backups/audit/run", post(backups::audit_run_post))
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
+        .route("/apps/templates", get(templates::list_get))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
         .route("/apps/{id}/rollback", post(rollback::rollback_post))

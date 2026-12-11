@@ -548,5 +548,15 @@
   "terminal.download": "Download the recording (asciinema)",
   "terminal.truncated": "The recording reached its size limit and stops early.",
   "terminal.replay.end": "end of recording",
-  "terminal.replay.failed": "the recording could not be loaded"
+  "terminal.replay.failed": "the recording could not be loaded",
+  "templates.title": "New app from a template",
+  "templates.link": "New from a template",
+  "templates.intro": "Pick an app. The form opens pre-filled. You still choose the server and enter the image digest.",
+  "templates.use": "Use this template",
+  "templates.image": "Image",
+  "templates.hint": "Resolve the digest of this version, then paste it below:",
+  "templates.generated": "Generated automatically and never shown:",
+  "templates.missing_secret": "This template needs a value for every secret variable that is left empty.",
+  "templates.generate_failed": "Could not generate a secret. Try again.",
+  "templates.unknown": "This template does not exist."
 }

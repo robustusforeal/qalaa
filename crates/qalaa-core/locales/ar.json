@@ -548,5 +548,15 @@
   "terminal.download": "تنزيل التسجيل (asciinema)",
   "terminal.truncated": "بلغ التسجيل حده الأقصى من الحجم وتوقف مبكرًا.",
   "terminal.replay.end": "نهاية التسجيل",
-  "terminal.replay.failed": "تعذر تحميل التسجيل"
+  "terminal.replay.failed": "تعذر تحميل التسجيل",
+  "templates.title": "تطبيق جديد من قالب",
+  "templates.link": "جديد من قالب",
+  "templates.intro": "اختر تطبيقًا فيُفتح النموذج مملوءًا مسبقًا. ما زلت تختار الخادم وتُدخل معرّف الصورة (digest).",
+  "templates.use": "استخدام هذا القالب",
+  "templates.image": "الصورة",
+  "templates.hint": "استخرج معرّف الصورة (digest) لهذا الإصدار ثم الصقه أدناه:",
+  "templates.generated": "تُنشأ تلقائيًا ولا تُعرض أبدًا:",
+  "templates.missing_secret": "يحتاج هذا القالب إلى قيمة لكل متغير سري تُرك فارغًا.",
+  "templates.generate_failed": "تعذر إنشاء المفتاح السري. حاول مرة أخرى.",
+  "templates.unknown": "هذا القالب غير موجود."
 }
