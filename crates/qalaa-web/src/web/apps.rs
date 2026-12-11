@@ -39,8 +39,18 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         Err(r) => return r,
     };
     let l = cx.locale;
-    let list = match apps::list_apps(&st.pool).await {
+    let hidden = match qalaa_core::database_store::ids(&st.pool).await {
         Ok(v) => v,
+        Err(e) => {
+            tracing::error!("list databases failed: {e}");
+            return internal(l);
+        }
+    };
+    let list = match apps::list_apps(&st.pool).await {
+        Ok(v) => v
+            .into_iter()
+            .filter(|a| !hidden.contains(&a.id))
+            .collect::<Vec<_>>(),
         Err(e) => {
             tracing::error!("list apps failed: {e}");
             return page(
@@ -61,6 +71,10 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     } else {
         String::new()
     };
+    let add = format!(
+        "{add}<p><a href=\"/databases\">{}</a></p>",
+        esc(&t(l, "databases.link"))
+    );
     let rows: String = list
         .iter()
         .map(|app| {
@@ -421,6 +435,14 @@ pub async fn detail_get(
         Err(r) => return r,
     };
     let l = cx.locale;
+    match qalaa_core::database_store::is_database(&st.pool, id).await {
+        Ok(false) => {}
+        Ok(true) => return redirect("/databases"),
+        Err(e) => {
+            tracing::error!("database check failed: {e}");
+            return internal(l);
+        }
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),

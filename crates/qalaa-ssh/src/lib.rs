@@ -6,6 +6,7 @@ mod backupcmd;
 mod build;
 mod buildcmd;
 mod cmd;
+mod dbcmd;
 mod logs;
 mod monitor;
 mod panelkey;
@@ -24,6 +25,7 @@ use russh::client::{self, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 
 pub use cmd::{LOG_TAIL_DEFAULT, LOG_TAIL_MAX, parse_tail, valid_container};
+pub use dbcmd::{DbRun, StartError};
 pub use logs::LogText;
 pub use panelkey::{DEFAULT_PANEL_KEY, PanelKey, ensure_panel_key};
 pub use pin::{HostKeyError, verify_pin};
