@@ -18,6 +18,8 @@ pub enum Action {
     ManageBackups,
     /// Download a decrypted backup. Owner only.
     DownloadBackups,
+    /// Restore a backup into the live database. Owner only, re-authentication on top.
+    RestoreBackups,
     /// Monitoring overview, alert rules and alert history.
     ViewMonitoring,
     /// Add, remove, enable and disable alert rules.
@@ -44,7 +46,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ManageAlerts => matches!(role, Role::Owner),
         Action::ViewBackups => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageBackups => matches!(role, Role::Owner | Role::Admin),
-        Action::DownloadBackups => matches!(role, Role::Owner),
+        Action::DownloadBackups | Action::RestoreBackups => matches!(role, Role::Owner),
         Action::ViewMonitoring => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageMonitoring => matches!(role, Role::Owner | Role::Admin),
         Action::OpenTerminal => role.may_open_container_terminal(),
@@ -100,6 +102,12 @@ mod tests {
             Err(Forbidden)
         );
         assert!(require(Role::Owner, Action::DownloadBackups).is_ok());
+        assert!(require(Role::Owner, Action::RestoreBackups).is_ok());
+        assert_eq!(require(Role::Admin, Action::RestoreBackups), Err(Forbidden));
+        assert_eq!(
+            require(Role::Viewer, Action::RestoreBackups),
+            Err(Forbidden)
+        );
     }
 
     #[test]

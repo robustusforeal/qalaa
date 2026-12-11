@@ -5,8 +5,8 @@
 //! database accepts local connections without one inside a container that has no network.
 
 use qalaa_core::backup::spec::{
-    DrillSpec, DumpSpec, Kind, valid_db_name, valid_docker_name, valid_ident, valid_image,
-    valid_table,
+    DrillSpec, DumpSpec, Kind, RestoreSpec, valid_db_name, valid_docker_name, valid_ident,
+    valid_image, valid_table,
 };
 use qalaa_core::runtime::RuntimeError;
 
@@ -67,6 +67,22 @@ pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
             docker_name(&spec.volume, "volume name")?,
         )),
     }
+}
+
+/// Reads the dump from stdin into the live database. `--single-transaction` makes it all
+/// or nothing and `--exit-on-error` makes the first problem the exit status. `--clean
+/// --if-exists` replaces what is there.
+pub fn restore(spec: &RestoreSpec) -> Result<String, RuntimeError> {
+    if spec.kind != Kind::Postgres {
+        return Err(bad("restore target"));
+    }
+    Ok(format!(
+        "docker exec -i {} pg_restore -w -U {} -d {} --clean --if-exists --no-owner \
+         --no-privileges --single-transaction --exit-on-error",
+        docker_name(&spec.container, "container name")?,
+        db_name(&spec.db_user, "database user")?,
+        db_name(&spec.db_name, "database name")?,
+    ))
 }
 
 fn drill_container(run_id: &str) -> Result<String, RuntimeError> {
@@ -276,6 +292,32 @@ mod tests {
                 .unwrap()
                 .starts_with("docker rm -f -v 'qalaa-drill-")
         );
+    }
+
+    #[test]
+    fn restore_is_all_or_nothing_checked_and_postgres_only() {
+        let mut r = RestoreSpec {
+            kind: Kind::Postgres,
+            container: "app-db".into(),
+            db_name: "app".into(),
+            db_user: "postgres".into(),
+        };
+        let c = restore(&r).unwrap();
+        assert!(c.starts_with("docker exec -i 'app-db' pg_restore -w -U 'postgres' -d 'app'"));
+        assert!(c.contains("--single-transaction") && c.contains("--exit-on-error"));
+        for h in HOSTILE {
+            let mut x = r.clone();
+            x.container = (*h).into();
+            assert!(restore(&x).is_err(), "{h:?}");
+            let mut x = r.clone();
+            x.db_name = (*h).into();
+            assert!(restore(&x).is_err(), "{h:?}");
+            let mut x = r.clone();
+            x.db_user = (*h).into();
+            assert!(restore(&x).is_err(), "{h:?}");
+        }
+        r.kind = Kind::Volume;
+        assert!(restore(&r).is_err());
     }
 
     #[test]

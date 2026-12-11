@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use qalaa_core::backup::host::{BackupHost, DrillReport, HostError};
-use qalaa_core::backup::spec::{DrillSpec, DumpSpec, Kind};
+use qalaa_core::backup::spec::{DrillSpec, DumpSpec, Kind, RestoreSpec};
 use qalaa_core::runtime::RuntimeError;
 use tokio::sync::mpsc;
 
@@ -155,6 +155,26 @@ impl BackupHost for SshDocker {
             Kind::Mysql => Err(HostError::failed(
                 "restore drills are not available for MySQL",
             )),
+        }
+    }
+
+    async fn restore(
+        &self,
+        spec: &RestoreSpec,
+        input: mpsc::Receiver<Vec<u8>>,
+    ) -> Result<(), HostError> {
+        let script = backupcmd::restore(spec).map_err(refused)?;
+        let out = self
+            .exec_stream(&script, Some(input), None, RESTORE_LIMIT)
+            .await
+            .map_err(from_runtime)?;
+        match out.code {
+            Some(0) => Ok(()),
+            Some(c) => Err(HostError::failed(format!(
+                "pg_restore exit {c}: {}",
+                tail(&out.stderr, 300)
+            ))),
+            None => Err(HostError::failed("pg_restore gave no exit status")),
         }
     }
 }

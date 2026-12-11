@@ -35,16 +35,16 @@ const LIST_BACKUPS: i64 = 30;
 const LIST_DRILLS: i64 = 20;
 
 /// `2026-12-09 03:30` in UTC.
-fn when(secs: i64) -> String {
+pub(super) fn when(secs: i64) -> String {
     let iso = iso_date(secs);
     format!("{} {}", &iso[..10], &iso[11..16])
 }
 
-fn when_opt(secs: Option<i64>) -> String {
+pub(super) fn when_opt(secs: Option<i64>) -> String {
     secs.map_or_else(|| "-".to_owned(), when)
 }
 
-fn human_size(bytes: i64) -> String {
+pub(super) fn human_size(bytes: i64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut v = bytes as f64;
     let mut u = 0;
@@ -110,6 +110,7 @@ struct View<'a> {
     cx: &'a Ctx,
     can_manage: bool,
     can_download: bool,
+    can_restore: bool,
 }
 
 async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
@@ -203,13 +204,18 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     }
 
     body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.list"))));
-    body.push_str(&backups_table(v, &recent));
+    let postgres: Vec<Uuid> = targets
+        .iter()
+        .filter(|tg| tg.kind == Kind::Postgres)
+        .map(|tg| tg.id)
+        .collect();
+    body.push_str(&backups_table(v, &recent, &postgres));
     body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills));
     page(l, status, "backups.title", &nav(cx), &body)
 }
 
-fn backups_table(v: &View<'_>, rows: &[BackupRow]) -> String {
+fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid]) -> String {
     let l = v.cx.locale;
     if rows.is_empty() {
         return format!("<p>{}</p>", esc(&t(l, "backups.list.empty")));
@@ -226,8 +232,18 @@ fn backups_table(v: &View<'_>, rows: &[BackupRow]) -> String {
             } else {
                 String::new()
             };
+            let restore = if v.can_restore && b.status == "succeeded" && postgres.contains(&b.target_id)
+            {
+                format!(
+                    " <a href=\"/backups/files/{}/restore\">{}</a>",
+                    b.id,
+                    esc(&t(l, "backups.restore"))
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{dl}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{dl}{restore}</td></tr>",
                 esc(&when(b.created_at)),
                 esc(&format!("{} / {}", b.app_name, b.target_name)),
                 esc(&status_text(l, "backups.status", &b.status, b.error_code.as_deref())),
@@ -438,6 +454,7 @@ async fn view_for<'a>(st: &'a AppState, cx: &'a Ctx, action: Action) -> Result<V
         cx,
         can_manage: policy::allowed(a.info.role, Action::ManageBackups),
         can_download: policy::allowed(a.info.role, Action::DownloadBackups),
+        can_restore: policy::allowed(a.info.role, Action::RestoreBackups),
     })
 }
 
@@ -1208,6 +1225,9 @@ mod tests {
         }
         for s in ["daily", "hourly"] {
             keys.push(format!("backups.freq.{s}"));
+        }
+        for s in ["running", "succeeded", "failed"] {
+            keys.push(format!("restore.status.{s}"));
         }
         for k in keys {
             assert!(ar.contains_key(&k) && en.contains_key(&k), "missing {k}");

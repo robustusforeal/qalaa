@@ -21,6 +21,7 @@ mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
 mod registries;
+mod restore;
 mod rollback;
 mod s3;
 mod secrets;
@@ -73,6 +74,11 @@ pub fn routes() -> Router<AppState> {
         .route("/backups/targets/{id}/drill", post(backups::drill_post))
         .route("/backups/targets/{id}/remove", post(backups::remove_post))
         .route("/backups/files/{id}/download", get(backups::download_get))
+        .route(
+            "/backups/files/{id}/restore",
+            get(restore::confirm_get).post(restore::confirm_post),
+        )
+        .route("/backups/restores/{id}", get(restore::status_get))
         .route("/backups/audit", get(backups::audit_get))
         .route("/backups/audit/run", post(backups::audit_run_post))
         .route("/apps", get(apps::list_get))

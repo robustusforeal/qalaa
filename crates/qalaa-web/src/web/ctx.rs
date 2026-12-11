@@ -151,6 +151,12 @@ fn harden(resp: &mut Response) {
         // not no-referrer: Chromium then sends `Origin: null` on same-origin form POSTs.
         HeaderValue::from_static("same-origin"),
     );
+    // Browsers ignore this over plain HTTP. No includeSubDomains (app subdomains are separate
+    // sites), no preload.
+    h.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
+    );
     // A page may bring a policy of its own (the terminal needs one script). Otherwise
     // no script and no connection is allowed at all.
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {

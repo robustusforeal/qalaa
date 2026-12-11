@@ -169,6 +169,100 @@ async fn a_queued_backup_is_claimed_once_and_a_target_never_has_two_active() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn only_one_restore_runs_per_target_and_it_blocks_other_backups() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let target = new_target(&pool, 1_800_000_000).await;
+    let user = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO backups (id, target_id, status, trigger, object_key, size_bytes, sha256, finished_at)
+         VALUES ($1, $2, 'succeeded', 'manual', 'k', 10, $3, now())",
+    )
+    .bind(source)
+    .bind(target)
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // two clicks at once: exactly one restore starts
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let p = pool.clone();
+        tasks.push(tokio::spawn(async move {
+            backups::start_restore(&p, target, source, user)
+                .await
+                .unwrap()
+        }));
+    }
+    let mut started = Vec::new();
+    for t in tasks {
+        if let Some(ids) = t.await.unwrap() {
+            started.push(ids);
+        }
+    }
+    assert_eq!(started.len(), 1);
+    let (restore, safety) = started[0];
+
+    // a backup of the same target waits for it, and so does a second restore
+    assert!(
+        !backups::enqueue_backup_now(&pool, target, user)
+            .await
+            .unwrap()
+    );
+    assert!(
+        backups::start_restore(&pool, target, source, user)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // the refused attempt left no stray safety backup behind
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM backups WHERE target_id = $1")
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+
+    let done = BackupDone {
+        key: "backups/x/2.qbk",
+        size: 10,
+        sha256: &"b".repeat(64),
+    };
+    assert!(
+        backups::finish_backup(&pool, safety, Ok(done))
+            .await
+            .unwrap()
+    );
+    assert!(
+        backups::finish_restore(&pool, restore, Ok(()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backups::finish_restore(&pool, restore, Ok(()))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        backups::get_restore(&pool, restore)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "succeeded"
+    );
+    assert!(
+        backups::start_restore(&pool, target, source, user)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn retention_picks_old_successes_and_old_failures_only() {
     let _one = ONE_AT_A_TIME.lock().await;
     let pool = clean_pool().await;

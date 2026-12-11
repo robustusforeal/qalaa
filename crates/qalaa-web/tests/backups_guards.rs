@@ -126,6 +126,45 @@ async fn an_admin_may_write_but_only_the_owner_downloads() {
 }
 
 #[tokio::test]
+async fn only_the_owner_reaches_the_restore_pages() {
+    let id = Uuid::new_v4();
+    let page = format!("/backups/files/{id}/restore");
+    for role in [Role::Admin, Role::Viewer] {
+        assert_eq!(
+            status(as_role(role), get(&page)).await,
+            StatusCode::FORBIDDEN,
+            "{role:?} GET"
+        );
+        assert_eq!(
+            status(as_role(role), post(&page, "confirm=shop")).await,
+            StatusCode::FORBIDDEN,
+            "{role:?} POST"
+        );
+    }
+    // the Owner passes the role gate; the lazy pool then fails the re-authentication
+    // lookup with a 500, which is also "no restore was started"
+    for req in [get(&page), post(&page, "confirm=shop")] {
+        assert_eq!(
+            status(as_role(Role::Owner), req).await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_restore_form_needs_the_csrf_token() {
+    let id = Uuid::new_v4();
+    let resp = app(state())
+        .oneshot(post(
+            &format!("/backups/files/{id}/restore"),
+            "confirm=shop",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn every_backup_form_is_protected_by_the_csrf_token() {
     let id = Uuid::new_v4();
     for (path, body) in writes(id) {
