@@ -34,6 +34,8 @@ pub mod db;
 #[cfg(feature = "db")]
 pub mod deploy_flow;
 #[cfg(feature = "db")]
+pub mod health_store;
+#[cfg(feature = "db")]
 pub mod hook;
 #[cfg(feature = "db")]
 pub mod proxy_apply;

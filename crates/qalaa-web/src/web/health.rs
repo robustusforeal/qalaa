@@ -1,0 +1,197 @@
+//! The health check settings of an app: on or off, the path, which statuses count as
+//! healthy and how long a new version gets. Owner and Admin edit them; everyone with
+//! access to the app sees them. A change applies from the next deploy.
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::deploy::{Expect, parse_health_path, parse_health_timeout};
+use qalaa_core::health_store::{self, HealthSettings};
+use qalaa_core::i18n::t;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, not_found, who};
+use super::ctx::Ctx;
+use super::deploy::refused;
+use super::html::{alert, esc, field, form, redirect, submit};
+use super::state::AppState;
+
+#[derive(Deserialize)]
+pub struct HealthForm {
+    /// A checkbox: present ("on") when ticked, absent otherwise.
+    #[serde(default)]
+    enabled: String,
+    path: String,
+    expect: String,
+    timeout: String,
+}
+
+/// Input checked into the stored shape. The error is the i18n key to show.
+fn validate(f: &HealthForm) -> Result<HealthSettings, &'static str> {
+    Ok(HealthSettings {
+        enabled: !f.enabled.is_empty(),
+        path: parse_health_path(f.path.trim())?,
+        expect: Expect::parse(f.expect.trim())?,
+        timeout_secs: parse_health_timeout(&f.timeout)?,
+    })
+}
+
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+    let l = cx.locale;
+    let title = esc(&t(l, "health.title"));
+    let s = match health_store::get(&st.pool, app.id).await {
+        Ok(Some(s)) => s,
+        other => {
+            tracing::error!("health settings of app {} unavailable: {other:?}", app.id);
+            return format!("<h3>{title}</h3>{}", alert(l, "error.internal"));
+        }
+    };
+    let intro = esc(&t(l, "health.intro"));
+    if !can_manage {
+        let state = if s.enabled {
+            format!(
+                "{} <span class=\"mono\" dir=\"ltr\">{}</span>, {}, {}",
+                esc(&t(l, "health.state.on")),
+                esc(&s.path),
+                esc(&t(l, &format!("health.expect.{}", s.expect.as_str()))),
+                s.timeout_secs
+            )
+        } else {
+            esc(&t(l, "health.state.off"))
+        };
+        return format!("<h3>{title}</h3><p>{intro}</p><p>{state}</p>");
+    }
+    let option = |e: Expect| {
+        format!(
+            "<option value=\"{v}\"{sel}>{label}</option>",
+            v = e.as_str(),
+            sel = if e == s.expect { " selected" } else { "" },
+            label = esc(&t(l, &format!("health.expect.{}", e.as_str()))),
+        )
+    };
+    let inner = format!(
+        "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}> {}</label></p>{}\
+         <p><label>{}<br><select name=\"expect\">{}{}</select></label></p>{}{}",
+        if s.enabled { " checked" } else { "" },
+        esc(&t(l, "health.enabled")),
+        field(
+            l,
+            "apps.field.health",
+            "path",
+            "text",
+            &s.path,
+            "required maxlength=\"200\" dir=\"ltr\" spellcheck=\"false\""
+        ),
+        esc(&t(l, "health.expect")),
+        option(Expect::Ok2xx3xx),
+        option(Expect::Ok2xx),
+        field(
+            l,
+            "health.timeout",
+            "timeout",
+            "number",
+            &s.timeout_secs.to_string(),
+            "required min=\"5\" max=\"600\" dir=\"ltr\""
+        ),
+        submit(l, "health.save"),
+    );
+    format!(
+        "<h3>{title}</h3><p>{intro}</p>{}",
+        form(&format!("/apps/{}/health", app.id), &cx.csrf, &inner)
+    )
+}
+
+pub async fn set_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<HealthForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let settings = match validate(&f) {
+        Ok(s) => s,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    match apps::get_app(&st.pool, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("get app failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    match health_store::save(&st.pool, id, &settings).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::HEALTH_SET,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({
+                    "enabled": settings.enabled,
+                    "path": settings.path,
+                    "expect": settings.expect.as_str(),
+                    "timeout_secs": settings.timeout_secs,
+                }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(false) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("saving health settings of app {id} failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(enabled: &str, path: &str, expect: &str, timeout: &str) -> HealthForm {
+        HealthForm {
+            enabled: enabled.into(),
+            path: path.into(),
+            expect: expect.into(),
+            timeout: timeout.into(),
+        }
+    }
+
+    #[test]
+    fn accepts_good_input_and_reads_the_checkbox() {
+        let s = validate(&form("on", " /healthz ", "2xx", "30")).unwrap();
+        assert_eq!(
+            (s.enabled, s.path.as_str(), s.expect, s.timeout_secs),
+            (true, "/healthz", Expect::Ok2xx, 30)
+        );
+        assert!(!validate(&form("", "/", "2xx3xx", "60")).unwrap().enabled);
+    }
+
+    #[test]
+    fn refuses_bad_input_with_the_matching_key() {
+        assert_eq!(
+            validate(&form("on", "healthz", "2xx", "30")).unwrap_err(),
+            "apps.invalid.health"
+        );
+        assert_eq!(
+            validate(&form("on", "/", "5xx", "30")).unwrap_err(),
+            "apps.invalid.health_expect"
+        );
+        assert_eq!(
+            validate(&form("on", "/", "2xx", "1")).unwrap_err(),
+            "apps.invalid.health_timeout"
+        );
+    }
+}
