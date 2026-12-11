@@ -5,7 +5,7 @@ use std::future::Future;
 
 use tokio::sync::mpsc;
 
-use super::spec::{DrillSpec, DumpSpec};
+use super::spec::{DrillSpec, DumpSpec, RestoreSpec};
 
 /// A step on the server that did not finish well.
 #[derive(Debug, Clone)]
@@ -53,4 +53,12 @@ pub trait BackupHost: Send + Sync {
         spec: &DrillSpec,
         input: mpsc::Receiver<Vec<u8>>,
     ) -> impl Future<Output = Result<DrillReport, HostError>> + Send;
+
+    /// Replaces the contents of the live database with the dump in `input`, all or
+    /// nothing: on any error the database is left as it was.
+    fn restore(
+        &self,
+        spec: &RestoreSpec,
+        input: mpsc::Receiver<Vec<u8>>,
+    ) -> impl Future<Output = Result<(), HostError>> + Send;
 }
