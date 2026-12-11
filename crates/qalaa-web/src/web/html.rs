@@ -2,6 +2,7 @@
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use qalaa_core::appearance::{Appearance, Density, Theme};
 use qalaa_core::i18n::{Locale, t};
 
 pub fn esc(s: &str) -> String {
@@ -19,6 +20,42 @@ pub fn esc(s: &str) -> String {
     o
 }
 
+/// The page text for one appearance. The theme and density become fixed words on `<html>`,
+/// the accent a validated color inside the stylesheet, the name escaped text.
+pub fn page_html(
+    ap: &Appearance,
+    locale: Locale,
+    title_key: &str,
+    nav: &str,
+    body: &str,
+) -> String {
+    let theme = match ap.theme {
+        Theme::Auto => String::new(),
+        th => format!(" data-theme=\"{}\"", th.as_str()),
+    };
+    let density = match ap.density {
+        Density::Comfortable => String::new(),
+        d => format!(" data-density=\"{}\"", d.as_str()),
+    };
+    let app = if ap.name().is_empty() {
+        esc(&t(locale, "app.name"))
+    } else {
+        esc(ap.name())
+    };
+    format!(
+        "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"{theme}{density}><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>{title} - {app}</title><style>{css}</style></head><body><main>\
+         <header><div><h1>{app}</h1></div>{nav}</header><h2>{title}</h2>{body}\
+         <footer>{footer}</footer></main></body></html>",
+        lang = locale.code(),
+        dir = locale.dir(),
+        title = esc(&t(locale, title_key)),
+        css = crate::style::stylesheet(ap),
+        footer = esc(&t(locale, "footer.status")),
+    )
+}
+
 /// A full page. `nav` is pre-built HTML (already escaped) or empty.
 pub fn page(
     locale: Locale,
@@ -27,19 +64,7 @@ pub fn page(
     nav: &str,
     body: &str,
 ) -> Response {
-    let html = format!(
-        "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{title} - {app}</title><style>{css}</style></head><body><main>\
-         <header><div><h1>{app}</h1></div>{nav}</header><h2>{title}</h2>{body}\
-         <footer>{footer}</footer></main></body></html>",
-        lang = locale.code(),
-        dir = locale.dir(),
-        title = esc(&t(locale, title_key)),
-        app = esc(&t(locale, "app.name")),
-        css = crate::CSS,
-        footer = esc(&t(locale, "footer.status")),
-    );
+    let html = page_html(&super::appearance::current(), locale, title_key, nav, body);
     let mut r = (status, html).into_response();
     r.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -121,6 +146,20 @@ mod tests {
             esc("<a href=\"x\">&'"),
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
         );
+    }
+
+    #[test]
+    fn the_shell_renders_the_chosen_appearance() {
+        let ap = Appearance::new("#C2410C", "dark", "compact", "My <b>panel</b>").unwrap();
+        let h = page_html(&ap, Locale::En, "error.title", "", "");
+        assert!(h.contains("--accent:#c2410c;"));
+        assert!(h.contains("data-theme=\"dark\""));
+        assert!(h.contains("data-density=\"compact\""));
+        assert!(h.contains("<h1>My &lt;b&gt;panel&lt;/b&gt;</h1>"));
+        assert!(!h.contains("<b>panel"));
+        let d = page_html(&Appearance::default(), Locale::Ar, "error.title", "", "");
+        assert!(!d.contains(" data-theme=\"") && !d.contains(" data-density=\""));
+        assert!(d.contains("dir=\"rtl\"") && d.contains("--accent:#2f6fdb;"));
     }
 
     #[test]

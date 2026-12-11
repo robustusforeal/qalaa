@@ -27,6 +27,8 @@ pub enum Action {
     /// The container terminal and its recordings. Owner only. Recent re-authentication is
     /// checked on top of this (`terminal::guard`).
     OpenTerminal,
+    /// Accent color, theme, density and panel name. Owner only.
+    ManageAppearance,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -48,6 +50,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewMonitoring => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageMonitoring => matches!(role, Role::Owner | Role::Admin),
         Action::OpenTerminal => role.may_open_container_terminal(),
+        Action::ManageAppearance => matches!(role, Role::Owner),
     }
 }
 
@@ -119,6 +122,19 @@ mod tests {
         assert!(require(Role::Owner, Action::OpenTerminal).is_ok());
         assert_eq!(require(Role::Admin, Action::OpenTerminal), Err(Forbidden));
         assert_eq!(require(Role::Viewer, Action::OpenTerminal), Err(Forbidden));
+    }
+
+    #[test]
+    fn only_owner_changes_the_appearance() {
+        assert!(require(Role::Owner, Action::ManageAppearance).is_ok());
+        assert_eq!(
+            require(Role::Admin, Action::ManageAppearance),
+            Err(Forbidden)
+        );
+        assert_eq!(
+            require(Role::Viewer, Action::ManageAppearance),
+            Err(Forbidden)
+        );
     }
 
     #[test]

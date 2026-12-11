@@ -3,6 +3,7 @@
 mod actions;
 mod alerts;
 mod alerts_page;
+mod appearance;
 mod apps;
 mod audit_export;
 mod auth;
@@ -36,6 +37,7 @@ use axum::middleware;
 use axum::routing::{get, post};
 
 pub use alerts::Alerts;
+pub use appearance::load as load_appearance;
 pub use ctx::{Authed, Ctx, cookie, origin_ok, pick_ip};
 pub use state::{AppState, Config};
 
@@ -96,6 +98,19 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/alerts/webhook/delete",
             post(alerts_page::webhook_delete_post),
+        )
+        .route(
+            "/settings/appearance",
+            get(appearance::get).post(appearance::post),
+        )
+        .route("/alerts/channels/{kind}", post(alerts_page::channel_post))
+        .route(
+            "/alerts/channels/{kind}/test",
+            post(alerts_page::channel_test_post),
+        )
+        .route(
+            "/alerts/channels/{kind}/delete",
+            post(alerts_page::channel_delete_post),
         )
         .route("/monitoring", get(monitoring::overview_get))
         .route(

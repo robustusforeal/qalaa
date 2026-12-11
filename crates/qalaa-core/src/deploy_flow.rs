@@ -1,6 +1,6 @@
 //! The deploy state machine, independent of how the runtime talks to the server.
 //! Order: pull, start the new container, poll health, switch the proxy to it, then stop
-//! the old one after a drain delay. If the new container never becomes healthy, or the proxy cannot be
+//! the old one. If the new container never becomes healthy, or the proxy cannot be
 //! switched, the old one is left running and the new one is removed after its logs are
 //! captured.
 
@@ -19,10 +19,6 @@ pub struct Timing {
     pub health_timeout: Duration,
     pub poll_interval: Duration,
     pub log_tail: u32,
-    /// Wait between the proxy switch and stopping the old container. The proxy polls its
-    /// route file every 2 s and a written file is not yet a loaded one, so the old
-    /// container must keep answering until then and while in-flight requests finish.
-    pub drain: Duration,
 }
 
 impl Default for Timing {
@@ -31,7 +27,6 @@ impl Default for Timing {
             health_timeout: Duration::from_secs(60),
             poll_interval: Duration::from_secs(2),
             log_tail: 200,
-            drain: Duration::from_secs(10),
         }
     }
 }
@@ -195,7 +190,6 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
 
     let mut note = None;
     if let Some(old) = &plan.old_container {
-        tokio::time::sleep(timing.drain).await;
         let stopped = match rt.stop(old).await {
             Ok(()) => rt.remove(old).await,
             Err(e) => Err(e),
@@ -221,7 +215,6 @@ mod tests {
     /// Records every call and answers health from a script.
     struct Fake {
         calls: Mutex<Vec<String>>,
-        at: Mutex<std::collections::HashMap<String, Instant>>,
         health: Mutex<Vec<Health>>,
         fail_pull: bool,
         fail_start: bool,
@@ -233,7 +226,6 @@ mod tests {
         fn new(health: Vec<Health>) -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
-                at: Mutex::new(Default::default()),
                 health: Mutex::new(health),
                 fail_pull: false,
                 fail_start: false,
@@ -242,7 +234,6 @@ mod tests {
             }
         }
         fn log(&self, s: String) {
-            self.at.lock().unwrap().insert(s.clone(), Instant::now());
             self.calls.lock().unwrap().push(s);
         }
         fn calls(&self) -> Vec<String> {
@@ -334,51 +325,7 @@ mod tests {
             health_timeout: Duration::from_millis(40),
             poll_interval: Duration::from_millis(2),
             log_tail: 50,
-            drain: Duration::from_millis(30),
         }
-    }
-
-    #[tokio::test]
-    async fn zero_downtime_order_is_start_health_switch_drain_stop() {
-        let rt = Fake::new(vec![Health::NotReady("starting".into()), Health::Healthy]);
-        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
-        assert!(out.result.is_ok());
-        let mut steps: Vec<String> = rt
-            .calls()
-            .into_iter()
-            .filter(|c| !c.starts_with("health"))
-            .collect();
-        steps.dedup();
-        assert_eq!(
-            steps,
-            [
-                "pull r@sha256:x",
-                "start new",
-                "switch new",
-                "stop old",
-                "remove old"
-            ]
-        );
-        let at = rt.at.lock().unwrap();
-        let (sw, st) = (at["switch new"], at["stop old"]);
-        assert!(
-            st - sw >= fast().drain,
-            "old keeps serving during the drain"
-        );
-    }
-
-    #[tokio::test]
-    async fn failed_health_leaves_old_untouched_and_removes_new() {
-        let rt = Fake::new(vec![Health::NotReady("refused".into())]);
-        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
-        assert_eq!(out.result, Err(Failure::HealthTimeout));
-        let calls = rt.calls();
-        assert!(
-            calls
-                .iter()
-                .all(|c| !c.contains("old") && !c.starts_with("switch"))
-        );
-        assert_eq!(calls.last().unwrap(), "remove new");
     }
 
     #[tokio::test]

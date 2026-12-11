@@ -196,6 +196,14 @@ pub fn nav(cx: &Ctx) -> String {
     } else {
         users
     };
+    let users = if policy::allowed(a.info.role, Action::ManageAppearance) {
+        format!(
+            "{users}<a href=\"/settings/appearance\">{}</a> ",
+            esc(&t(l, "nav.appearance"))
+        )
+    } else {
+        users
+    };
     let users = if policy::allowed(a.info.role, Action::OpenTerminal) {
         format!(
             "{users}<a href=\"/terminal\">{}</a> ",
