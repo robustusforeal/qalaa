@@ -12,11 +12,11 @@ Releases are built by [`.github/workflows/release.yml`](../.github/workflows/rel
 | `SHA256SUMS` | SHA-256 of every other file in the release. |
 | `SHA256SUMS.sigstore.json` | Keyless Sigstore signature of `SHA256SUMS` (a cosign bundle). |
 | `qalaa-web-X.Y.Z.cdx.json`, `qalaa-proxy-X.Y.Z.cdx.json` | CycloneDX SBOM of the Rust dependencies (`cargo-cyclonedx`). |
-| `qalaa-image-X.Y.Z.cdx.json` | CycloneDX SBOM of the container image (`syft`). |
+| `qalaa-image-X.Y.Z.cdx.json`, `qalaa-proxy-image-X.Y.Z.cdx.json` | CycloneDX SBOM of each container image (`syft`). |
 
 Also published:
 
-- The image `ghcr.io/robustusforeal/qalaa:X.Y.Z` (and `latest` for stable releases), a multi-arch manifest for `linux/amd64` and `linux/arm64`, signed with cosign (keyless).
+- The images `ghcr.io/robustusforeal/qalaa:X.Y.Z` (the panel) and `ghcr.io/robustusforeal/qalaa-proxy:X.Y.Z` (the proxy alone), and `latest` of each for stable releases. Each is a multi-arch manifest for `linux/amd64` and `linux/arm64`, signed with cosign (keyless).
 - GitHub build provenance attestations for the image and for every file in `SHA256SUMS`.
 
 Because the SBOMs are listed in `SHA256SUMS`, the one signature covers them too.
@@ -82,6 +82,8 @@ cosign verify ghcr.io/robustusforeal/qalaa:$V \
 
 gh attestation verify oci://ghcr.io/robustusforeal/qalaa:$V --repo robustusforeal/qalaa
 ```
+
+The proxy image is verified the same way: replace `qalaa:$V` with `qalaa-proxy:$V` in both commands.
 
 ## Use the SBOM
 

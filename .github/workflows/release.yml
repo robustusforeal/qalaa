@@ -162,22 +162,23 @@ jobs:
           if-no-files-found: error
 
   image:
-    name: Image (${{ matrix.platform }})
+    name: Image ${{ matrix.name }} (${{ matrix.platform }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE: ${{ matrix.image }}
     strategy:
       fail-fast: true
       matrix:
+        # Two images: the panel (with the proxy binary inside) and the proxy alone.
         include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-            pair: amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            pair: arm64
+          - { name: qalaa, image: ghcr.io/robustusforeal/qalaa, file: Dockerfile, platform: linux/amd64, runner: ubuntu-24.04, pair: amd64 }
+          - { name: qalaa, image: ghcr.io/robustusforeal/qalaa, file: Dockerfile, platform: linux/arm64, runner: ubuntu-24.04-arm, pair: arm64 }
+          - { name: qalaa-proxy, image: ghcr.io/robustusforeal/qalaa-proxy, file: crates/qalaa-proxy/Dockerfile, platform: linux/amd64, runner: ubuntu-24.04, pair: amd64 }
+          - { name: qalaa-proxy, image: ghcr.io/robustusforeal/qalaa-proxy, file: crates/qalaa-proxy/Dockerfile, platform: linux/arm64, runner: ubuntu-24.04-arm, pair: arm64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -200,6 +201,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          file: ${{ matrix.file }}
           platforms: ${{ matrix.platform }}
           provenance: false
           sbom: false
@@ -221,12 +223,12 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-${{ matrix.pair }}
+          name: digest-${{ matrix.pair }}-${{ matrix.name }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
 
   image-merge:
-    name: Image tag, SBOM and signature
+    name: Image tag, SBOM and signature (${{ matrix.name }})
     if: github.event_name == 'push'
     needs: [prepare, image]
     runs-on: ubuntu-24.04
@@ -235,11 +237,19 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    env:
+      IMAGE: ${{ matrix.image }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: qalaa, image: ghcr.io/robustusforeal/qalaa }
+          - { name: qalaa-proxy, image: ghcr.io/robustusforeal/qalaa-proxy }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digest-*
+          pattern: digest-*-${{ matrix.name }}
           merge-multiple: true
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -284,7 +294,7 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ github.token }}
           format: cyclonedx-json
-          output-file: qalaa-image-${{ needs.prepare.outputs.version }}.cdx.json
+          output-file: ${{ matrix.name }}-image-${{ needs.prepare.outputs.version }}.cdx.json
           upload-artifact: false
           upload-release-assets: false
 
@@ -297,8 +307,8 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sbom-image
-          path: qalaa-image-*.cdx.json
+          name: sbom-image-${{ matrix.name }}
+          path: ${{ matrix.name }}-image-*.cdx.json
           if-no-files-found: error
 
   release:
@@ -363,4 +373,4 @@ jobs:
           # shellcheck disable=SC2086
           gh release create "$TAG" release/* $flag \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Qalaa $TAG" --generate-notes \
-            --notes "Image: ${IMAGE}:${TAG#v}. Verify the downloads with docs/release.md."
+            --notes "Images: ${IMAGE}:${TAG#v} and ${IMAGE}-proxy:${TAG#v}. Verify the downloads with docs/release.md."

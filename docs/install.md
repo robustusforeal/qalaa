@@ -97,7 +97,21 @@ docker run -d --name qalaa --restart unless-stopped \
 
 `DB_HOST` must be reachable from inside the container. Inside the image the panel listens on `0.0.0.0:3000`, so publish the port on loopback only, as above, and put the TLS reverse proxy in front. Use a version tag, not `latest`. Pull the setup token from `docker logs qalaa`.
 
-The proxy runs from the same image: `docker run --entrypoint /usr/local/bin/qalaa-proxy ...`. Its variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md).
+### The proxy image
+
+The proxy has its own image, `ghcr.io/robustusforeal/qalaa-proxy:0.1.0` (the panel image also carries the binary, but use this one on app servers). Run it on each managed server, on the Docker network `qalaa`, as the user that owns `~/.qalaa/proxy` (the panel writes `routes.json` there over SSH, and the proxy stores its certificates there):
+
+```
+docker network create qalaa
+mkdir -p ~/.qalaa/proxy
+docker run -d --name qalaa-proxy --restart unless-stopped --network qalaa \
+  --user "$(id -u):$(id -g)" -p 80:80 -p 443:443 \
+  -v "$HOME/.qalaa/proxy:/var/lib/qalaa-proxy" \
+  -e QALAA_ACME_EMAIL=you@example.com -e QALAA_ACME_TOS_AGREED=1 \
+  ghcr.io/robustusforeal/qalaa-proxy:0.1.0
+```
+
+The image runs as a non-root user (uid 65532) by default; Docker lets it bind ports 80 and 443. If your runtime does not, add `--sysctl net.ipv4.ip_unprivileged_port_start=0`. With a Docker named volume instead of the directory above, no `--user` is needed. `QALAA_ACME_TOS_AGREED=1` means you accept the certificate authority's terms. The variables are in [configuration.md](configuration.md). Verify the image signature first: [release.md](release.md). The panel does not start this container for you.
 
 ## Put the panel behind HTTPS
 
