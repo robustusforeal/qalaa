@@ -628,5 +628,19 @@
   "servers.key_link": "Show the panel SSH key to authorize on the server",
   "servers.key_title": "Panel SSH key",
   "servers.key_intro": "This is the public key of this panel. Authorize it on each server you add. The private key stays on the panel host and is never shown.",
-  "servers.key_command": "Run this on the server, as the SSH user you will enter:"
+  "servers.key_command": "Run this on the server, as the SSH user you will enter:",
+  "logs.title": "App logs",
+  "logs.link": "Logs",
+  "logs.banner": "Logs may contain secrets that the app printed. Only an Owner or an Admin can see them, and every view is recorded.",
+  "logs.label": "Container log output",
+  "logs.tail": "Lines",
+  "logs.show": "Show",
+  "logs.follow": "Follow live",
+  "logs.stop": "Stop following",
+  "logs.closed": "connection closed",
+  "logs.truncated": "Older lines were left out to keep the page small.",
+  "logs.empty": "The container has printed nothing yet.",
+  "logs.no_container": "This app has no running container yet. Deploy it first.",
+  "logs.invalid_tail": "The number of lines must be a whole number from 1 to 2000.",
+  "logs.error": "The logs could not be read from the server"
 }

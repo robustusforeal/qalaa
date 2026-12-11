@@ -1,0 +1,393 @@
+//! App logs. Owner and Admin only, because logs can hold secrets the app printed. The
+//! page shows the last lines of the app's current container; a script (`assets/logs.js`)
+//! can follow new lines over a WebSocket. Every view and every follow is audited with
+//! the app and the user, never with the log text. The text is escaped here and shown with
+//! `textContent` in the script.
+
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::auth::token::ct_eq;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::role::Role;
+use qalaa_core::store::{self, ServerRecord, Stage};
+use qalaa_ssh::{LOG_TAIL_DEFAULT, LOG_TAIL_MAX, parse_tail, valid_container};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::ctx::Ctx;
+use super::html::{alert, esc, page};
+use super::servers::docker_of;
+use super::state::AppState;
+
+const LOGS_JS: &str = include_str!("../../assets/logs.js");
+
+/// This page runs one script from its own origin and talks to its own origin.
+const LOGS_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
+    connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// Follows running at once, over all users.
+const MAX_FOLLOWS: usize = 8;
+static FOLLOW_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_FOLLOWS);
+/// A follow ends after this long in any case, and after this long without a new line.
+const FOLLOW_TOTAL: Duration = Duration::from_secs(30 * 60);
+const FOLLOW_IDLE: Duration = Duration::from_secs(10 * 60);
+const RECHECK_EVERY: Duration = Duration::from_secs(30);
+const TICK: Duration = Duration::from_secs(5);
+/// Chunks waiting between the SSH reader and the browser. Past this the reader waits.
+const BUFFER_CHUNKS: usize = 32;
+
+/// The "Logs" link on the app page, for the roles that may open it.
+pub(super) fn link(l: Locale, app_id: Uuid, role: Role) -> String {
+    if policy::allowed(role, Action::ViewLogs) {
+        format!(
+            " | <a href=\"/apps/{app_id}/logs\">{}</a>",
+            esc(&t(l, "logs.link"))
+        )
+    } else {
+        String::new()
+    }
+}
+
+fn with_csp(mut r: Response) -> Response {
+    r.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(LOGS_CSP),
+    );
+    r
+}
+
+pub async fn script_get() -> Response {
+    let mut r = LOGS_JS.into_response();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/javascript; charset=utf-8"),
+    );
+    r
+}
+
+#[derive(Deserialize, Default)]
+pub struct TailQuery {
+    #[serde(default)]
+    tail: Option<String>,
+}
+
+fn controls(l: Locale, app_id: Uuid, tail: &str) -> String {
+    format!(
+        "<form method=\"get\" action=\"/apps/{app_id}/logs\"><label>{} \
+         <input type=\"number\" name=\"tail\" min=\"1\" max=\"{LOG_TAIL_MAX}\" value=\"{}\"></label> \
+         <button type=\"submit\">{}</button></form>",
+        esc(&t(l, "logs.tail")),
+        esc(tail),
+        esc(&t(l, "logs.show")),
+    )
+}
+
+pub async fn logs_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<TailQuery>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ViewLogs, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("logs: get app failed: {e}");
+            return internal(l);
+        }
+    };
+    let head = format!(
+        "<h3>{}: {}</h3><p><a href=\"/apps/{id}\">{}</a></p><p class=\"banner\" role=\"status\">{}</p>",
+        esc(&t(l, "logs.title")),
+        esc(&app.name),
+        esc(&app.name),
+        esc(&t(l, "logs.banner")),
+    );
+    let shown = |status: StatusCode, tail: &str, inner: &str| {
+        let body = format!("{head}{}{inner}", controls(l, id, tail));
+        with_csp(page(l, status, "logs.title", &nav(&cx), &body))
+    };
+    let default_tail = LOG_TAIL_DEFAULT.to_string();
+    let Some(tail) = parse_tail(q.tail.as_deref()) else {
+        return shown(
+            StatusCode::BAD_REQUEST,
+            &default_tail,
+            &alert(l, "logs.invalid_tail"),
+        );
+    };
+    let tail_text = tail.to_string();
+    let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
+        return shown(
+            StatusCode::OK,
+            &tail_text,
+            &format!("<p>{}</p>", esc(&t(l, "logs.no_container"))),
+        );
+    };
+    let server = match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("logs: server lookup failed: {e}");
+            return internal(l);
+        }
+    };
+    audit(
+        &st,
+        who(a),
+        actions::LOGS_VIEW,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({ "server": server.name, "container": container, "tail": tail }),
+    )
+    .await;
+    let logs = match docker_of(&server).container_logs(&container, tail).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("logs of {container} on {} not read: {e}", server.name);
+            return shown(StatusCode::BAD_GATEWAY, &tail_text, &alert(l, "logs.error"));
+        }
+    };
+    let note = if logs.truncated {
+        format!("<p>{}</p>", esc(&t(l, "logs.truncated")))
+    } else if logs.text.trim().is_empty() {
+        format!("<p>{}</p>", esc(&t(l, "logs.empty")))
+    } else {
+        String::new()
+    };
+    let inner = format!(
+        "{note}<p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button></p>\
+         <pre id=\"logs\" class=\"mono\" dir=\"ltr\" tabindex=\"0\" aria-label=\"{label}\" \
+         data-ws=\"/apps/{id}/logs/ws\" data-csrf=\"{csrf}\" data-closed=\"{closed}\">{text}</pre>\
+         <script src=\"/apps/logs.js\"></script>",
+        follow = esc(&t(l, "logs.follow")),
+        stop = esc(&t(l, "logs.stop")),
+        label = esc(&t(l, "logs.label")),
+        csrf = esc(&cx.csrf),
+        closed = esc(&t(l, "logs.closed")),
+        text = esc(&logs.text),
+    );
+    shown(StatusCode::OK, &tail_text, &inner)
+}
+
+// ---- live follow -----------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct WsQuery {
+    #[serde(default)]
+    csrf: String,
+}
+
+struct Follow {
+    app: AppRecord,
+    container: String,
+    server: ServerRecord,
+    user: Uuid,
+    role: Role,
+    id_hash: [u8; 32],
+    ip: String,
+    permit: tokio::sync::SemaphorePermit<'static>,
+}
+
+fn plain(status: StatusCode, msg: &'static str) -> Response {
+    (status, msg).into_response()
+}
+
+pub async fn ws_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<WsQuery>,
+    headers: HeaderMap,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    let resource = format!("app:{id}");
+    // A refusal is audited by `authorize`.
+    let a = match authorize(&st, &cx, Action::ViewLogs, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    // A WebSocket handshake is a GET, so the form middleware did not check it.
+    if !super::terminal::ws_origin_ok(&headers) || q.csrf.is_empty() || !ct_eq(&q.csrf, &cx.csrf) {
+        audit(
+            &st,
+            who(a),
+            actions::AUTHZ_DENIED,
+            &resource,
+            Outcome::Denied,
+            serde_json::json!({ "needed": "origin_and_token" }),
+        )
+        .await;
+        return plain(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return plain(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => {
+            tracing::error!("logs: get app failed: {e}");
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    let server = match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return plain(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => {
+            tracing::error!("logs: server lookup failed: {e}");
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let Ok(permit) = FOLLOW_SLOTS.try_acquire() else {
+        return plain(StatusCode::TOO_MANY_REQUESTS, "too many live log views");
+    };
+    let Ok(ws) = ws else {
+        return plain(StatusCode::BAD_REQUEST, "not a WebSocket request");
+    };
+    let follow = Follow {
+        app,
+        container,
+        server,
+        user: a.info.user_id,
+        role: a.info.role,
+        id_hash: a.id_hash,
+        ip: cx.ip.clone(),
+        permit,
+    };
+    ws.max_message_size(1024)
+        .on_upgrade(move |socket| run_follow(st, socket, follow))
+}
+
+/// Whether the browser session behind a follow may still read logs. A failed check
+/// counts as no.
+async fn still_allowed(st: &AppState, id_hash: &[u8; 32]) -> bool {
+    matches!(
+        store::touch_session(
+            &st.pool,
+            id_hash,
+            st.cfg.idle_timeout.as_secs_f64(),
+            st.cfg.absolute_timeout.as_secs_f64(),
+        )
+        .await,
+        Ok(Some(i)) if i.stage == Stage::Full && policy::allowed(i.role, Action::ViewLogs)
+    )
+}
+
+fn close_frame(code: u16, reason: &str) -> Message {
+    Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.to_owned().into(),
+    }))
+}
+
+async fn run_follow(st: AppState, mut socket: WebSocket, f: Follow) {
+    let _slot = f.permit;
+    audit(
+        &st,
+        Some((f.user, f.role)),
+        actions::LOGS_FOLLOW,
+        &format!("app:{}", f.app.id),
+        Outcome::Success,
+        serde_json::json!({
+            "server": f.server.name,
+            "container": f.container,
+            "ip": f.ip,
+        }),
+    )
+    .await;
+
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(BUFFER_CHUNKS);
+    let docker = docker_of(&f.server);
+    let container = f.container.clone();
+    let mut ssh =
+        tokio::spawn(async move { docker.follow_logs(&container, tx, FOLLOW_TOTAL).await });
+
+    let started = Instant::now();
+    let mut last_output = Instant::now();
+    let mut last_recheck = Instant::now();
+    let mut tick = tokio::time::interval(TICK);
+    let mut why = loop {
+        tokio::select! {
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break "client_closed",
+                Some(Ok(_)) => {}
+            },
+            out = rx.recv() => match out {
+                Some(bytes) => {
+                    last_output = Instant::now();
+                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                        break "client_closed";
+                    }
+                }
+                None => break "ended",
+            },
+            _ = tick.tick() => {
+                if last_output.elapsed() >= FOLLOW_IDLE {
+                    break "idle_timeout";
+                }
+                if started.elapsed() >= FOLLOW_TOTAL {
+                    break "max_duration";
+                }
+                if last_recheck.elapsed() >= RECHECK_EVERY {
+                    last_recheck = Instant::now();
+                    if !still_allowed(&st, &f.id_hash).await {
+                        break "session_ended";
+                    }
+                }
+            }
+        }
+    };
+
+    // Dropping the receiver makes the SSH side close its connection.
+    drop(rx);
+    let ended = tokio::time::timeout(Duration::from_secs(5), &mut ssh).await;
+    match ended {
+        Ok(Ok(Err(e))) => {
+            tracing::warn!(
+                "log follow of {} on {} failed: {e}",
+                f.container,
+                f.server.name
+            );
+            why = "ssh_failed";
+        }
+        Ok(_) => {}
+        Err(_) => ssh.abort(),
+    }
+    let _ = socket.send(close_frame(1000, why)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_owner_and_admin_get_the_link() {
+        let id = Uuid::nil();
+        assert!(link(Locale::En, id, Role::Owner).contains("/logs"));
+        assert!(link(Locale::En, id, Role::Admin).contains("/logs"));
+        assert!(link(Locale::En, id, Role::Viewer).is_empty());
+    }
+
+    #[test]
+    fn the_page_policy_allows_its_own_script_and_socket_only() {
+        assert!(LOGS_CSP.contains("script-src 'self'") && LOGS_CSP.contains("connect-src 'self'"));
+        assert!(!LOGS_CSP.contains("unsafe-eval") && !LOGS_CSP.contains("script-src 'unsafe"));
+    }
+}

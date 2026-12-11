@@ -27,6 +27,9 @@ pub enum Action {
     /// The container terminal and its recordings. Owner only. Recent re-authentication is
     /// checked on top of this (`terminal::guard`).
     OpenTerminal,
+    /// App container logs, shown and followed live. Owner and Admin only: logs can hold
+    /// secrets that the app printed, which a Viewer must not see.
+    ViewLogs,
     /// Accent color, theme, density and panel name. Owner only.
     ManageAppearance,
 }
@@ -50,6 +53,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewMonitoring => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageMonitoring => matches!(role, Role::Owner | Role::Admin),
         Action::OpenTerminal => role.may_open_container_terminal(),
+        Action::ViewLogs => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAppearance => matches!(role, Role::Owner),
     }
 }
@@ -122,6 +126,13 @@ mod tests {
         assert!(require(Role::Owner, Action::OpenTerminal).is_ok());
         assert_eq!(require(Role::Admin, Action::OpenTerminal), Err(Forbidden));
         assert_eq!(require(Role::Viewer, Action::OpenTerminal), Err(Forbidden));
+    }
+
+    #[test]
+    fn logs_are_for_owner_and_admin_only() {
+        assert!(require(Role::Owner, Action::ViewLogs).is_ok());
+        assert!(require(Role::Admin, Action::ViewLogs).is_ok());
+        assert_eq!(require(Role::Viewer, Action::ViewLogs), Err(Forbidden));
     }
 
     #[test]
