@@ -165,7 +165,10 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
     }
 
     let deadline = Instant::now() + timing.health_timeout;
-    while plan.check_health {
+    loop {
+        if !plan.check_health {
+            break;
+        }
         let last = match rt.health(&plan.spec.name, &plan.health).await {
             Ok(Health::Healthy) => break,
             Ok(Health::Gone) => {
