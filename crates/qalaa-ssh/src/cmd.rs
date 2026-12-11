@@ -2,7 +2,7 @@
 //! against an allow-list first and then single-quoted, so no value can end the word it
 //! is in. Secrets never appear here: they travel on stdin, see `start`.
 
-use qalaa_core::deploy::{ContainerSpec, Digest, Expect, HealthTarget, ImageRepo};
+use qalaa_core::deploy::{ContainerSpec, Digest, HealthTarget, ImageRepo};
 use qalaa_core::runtime::RuntimeError;
 
 /// Exit status the health script uses for "the container is not running".
@@ -187,6 +187,8 @@ pub fn health(name: &str, t: &HealthTarget) -> Result<String, RuntimeError> {
 
 #[cfg(test)]
 mod tests {
+    use qalaa_core::deploy::Expect;
+
     use super::*;
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
