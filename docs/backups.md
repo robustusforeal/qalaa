@@ -70,6 +70,38 @@ audit export (daily)
 Download of a decrypted backup is **Owner only** and is audited before the first byte. Owner
 and Admin can change settings and start jobs; Viewer can read.
 
+## Restore into the live database
+
+On the backups page the Owner can restore a succeeded **PostgreSQL** backup into the live
+database it was taken from (the Restore link on the backup's row). MySQL and volume backups
+have no restore; download them and restore by hand.
+
+1. **Confirmation page**: names the app, database, backup time and size. The Owner must
+   type the app name exactly. The page needs the CSRF token and a re-authentication in the
+   last five minutes (the same code or password prompt as the terminal; the Owner is asked
+   first if the last one is older). Admin and Viewer get 403.
+2. **Safety backup**: a fresh backup of the current data is taken and recorded as a normal
+   manual backup. If it fails, the restore stops with `safety_failed` and nothing is changed.
+3. **Verify before touching anything**: the stored object is read end to end first
+   (checksum and every encrypted frame). A backup that fails this is never sent to the
+   database (`backup_corrupt`).
+4. **Restore**: `pg_restore --clean --if-exists --single-transaction --exit-on-error`
+   streams the decrypted dump into the target's container. It is one transaction: any error
+   leaves the database as it was.
+
+One restore runs per target at a time. The restore and its safety backup are created in one
+transaction, and the unique "one active job per target" indexes make a second restore, a
+manual backup or a scheduled backup of that target wait. The status page (`/backups/restores/<id>`)
+refreshes by itself while the restore runs and shows the outcome. Start, end and outcome are
+stored in the `restores` table (migration `0016_restores.sql`) and audited
+(`backup.restore_start`, `backup.restore_finish`).
+
+To undo a restore, restore the safety backup it took (the newest manual backup of the target
+before the restore). Limits: the app is not stopped, so writes that arrive during the restore
+are lost or may fail; stop the app first if that matters. Data written after the backup is
+lost. If the panel stops mid-restore, the job is marked `interrupted`; the database is
+either untouched or fully restored, never half.
+
 ## Audit export and retention
 
 Once a day, audit rows that are at least five minutes old and newer than the last export go

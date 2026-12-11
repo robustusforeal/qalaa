@@ -68,7 +68,7 @@ fn with_terminal_csp(mut r: Response) -> Response {
 /// host, a scheme, `//`, backslashes, odd characters) is dropped, so the form cannot
 /// be used to bounce the Owner to another site.
 pub fn safe_next(next: &str) -> &str {
-    let ok = next.starts_with("/terminal")
+    let ok = (next.starts_with("/terminal") || next.starts_with("/backups/files/"))
         && next.len() <= 300
         && !next.contains("//")
         && !next.contains("..")
@@ -84,7 +84,12 @@ pub fn ws_origin_ok(headers: &HeaderMap) -> bool {
     headers.contains_key(header::ORIGIN) && origin_ok(headers)
 }
 
-fn reauth_page(cx: &Ctx, next: &str, error: Option<&str>, status: StatusCode) -> Response {
+pub(super) fn reauth_page(
+    cx: &Ctx,
+    next: &str,
+    error: Option<&str>,
+    status: StatusCode,
+) -> Response {
     let l = cx.locale;
     let mut inner = format!("<p>{}</p>", esc(&t(l, "terminal.reauth.intro")));
     if let Some(k) = error {
