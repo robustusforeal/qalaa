@@ -718,8 +718,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_created_page_shows_the_password_once_in_a_connection_string() {
-        let h = html(created_page(&cx(), Engine::Postgres, "orders", "PW-xyz")).await;
-        assert!(h.contains("postgres://postgres:PW-xyz@qalaa-db-orders:5432/orders"));
+        let pw = format!("pw-{}-shown", std::process::id());
+        let h = html(created_page(&cx(), Engine::Postgres, "orders", &pw)).await;
+        assert!(h.contains(&format!(
+            "postgres://postgres:{pw}@qalaa-db-orders:5432/orders"
+        )));
     }
 
     #[test]

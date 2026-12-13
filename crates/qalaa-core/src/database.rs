@@ -281,7 +281,8 @@ mod tests {
 
     #[test]
     fn the_password_is_in_the_env_only_never_in_the_command_or_probe() {
-        let secret = "S3cr3t-Value_xyz";
+        let secret = format!("pw-{}-value", std::process::id());
+        let secret = secret.as_str();
         for e in Engine::ALL {
             let env = env(e, "d", secret);
             assert!(
