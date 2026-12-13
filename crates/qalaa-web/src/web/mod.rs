@@ -49,6 +49,9 @@ pub use state::{AppState, Config};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(servers::list_get))
+        .route("/activity", get(activity::get))
+        .route("/activity.csv", get(activity::csv_get))
+        .route("/servers/{id}/containers", get(containers::get))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/logout", post(auth::logout_post))
