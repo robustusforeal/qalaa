@@ -759,12 +759,21 @@
   "activity.outcome.denied": "مرفوض",
   "activity.outcome.failure": "فشل",
   "containers.title": "حاويات غير مُدارة",
-  "containers.intro": "حاويات تعمل على هذا الخادم ولم تبدأها قلعة. هذه القائمة للقراءة فقط.",
+  "containers.intro": "حاويات تعمل على هذا الخادم ولم تبدأها قلعة. تسجيل إحداها يضيفها إلى التطبيقات فقط، ولا تتغير الحاوية نفسها.",
   "containers.empty": "لا توجد حاويات غير مُدارة.",
   "containers.col.name": "الاسم",
   "containers.col.image": "الصورة",
   "containers.col.ports": "المنافذ",
   "containers.col.status": "الحالة",
   "containers.error": "تعذر عرض الحاويات من الخادم",
-  "servers.containers": "الحاويات"
+  "servers.containers": "الحاويات",
+  "containers.adopt": "تسجيل كتطبيق",
+  "containers.col.action": "الإجراء",
+  "containers.adopt.title": "تسجيل حاوية كتطبيق",
+  "containers.adopt.need_port": "تعذر على قلعة تحديد المنفذ الذي يستمع عليه التطبيق. أدخل منفذه الداخلي. لا تُوقَف الحاوية ولا يُعاد تشغيلها ولا يتغير اسمها ولا تُعدَّل، ولا تُقرأ متغيرات البيئة فيها، لذلك يبدأ التطبيق بلا متغيرات. وأول نشر للتطبيق يستبدل هذه الحاوية.",
+  "containers.adopt.ports_seen": "المنافذ التي تعلنها الصورة:",
+  "containers.adopt.no_digest": "ليس لصورة هذه الحاوية معرّف في سجل الصور (digest)، كأن تكون قد بُنيت على الخادم نفسه، لذلك لا يمكن تسجيلها. ادفع الصورة إلى سجل صور ثم شغّل الحاوية منه.",
+  "containers.adopt.gone": "هذه الحاوية لم تعد تعمل، أو أصبحت مُدارة بواسطة قلعة.",
+  "containers.adopt.already": "هذه الحاوية مسجّلة مسبقًا كتطبيق.",
+  "containers.adopt.error": "تعذر فحص الحاوية على الخادم"
 }

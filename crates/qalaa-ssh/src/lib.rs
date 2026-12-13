@@ -1,6 +1,7 @@
 //! Docker over plain SSH, with host key pinning. No agent runs on the server.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
+mod adopt;
 mod backup;
 mod backupcmd;
 mod build;
@@ -24,6 +25,7 @@ use russh::ChannelMsg;
 use russh::client::{self, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 
+pub use adopt::{InspectError, Inspected};
 pub use cmd::{LOG_TAIL_DEFAULT, LOG_TAIL_MAX, parse_tail, valid_container};
 pub use dbcmd::{DbRun, StartError};
 pub use logs::LogText;

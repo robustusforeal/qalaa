@@ -1,44 +1,76 @@
-//! Lists the containers running on a server that Qalaa does not manage. Read only.
+//! Lists the containers running on a server that Qalaa does not manage, and registers one
+//! of them as an app on request. Adopting only writes the app row: the container is not
+//! stopped, restarted, renamed, relabelled or read for its env. Only the container name
+//! is posted. Image, digest and ports are read from the server again, never from the form.
 
 use std::time::Duration;
 
+use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use qalaa_core::auth::policy::Action;
+use qalaa_core::adopt::{self, AdoptOutcome};
+use qalaa_core::apps::{self, NewApp};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::deploy::{parse_health_path, parse_port};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store;
-use qalaa_ssh::Discovered;
+use qalaa_ssh::{Discovered, InspectError};
+use serde::Deserialize;
 use uuid::Uuid;
 
-use super::common::{authorize, internal, nav, not_found};
+use super::actions;
+use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, page};
+use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
 use super::servers::docker_of;
 use super::state::AppState;
 
 const LIST_LIMIT: Duration = Duration::from_secs(15);
+const INSPECT_LIMIT: Duration = Duration::from_secs(20);
 
-fn render(l: Locale, found: &[Discovered]) -> String {
+fn adopt_path(server: Uuid) -> String {
+    format!("/servers/{server}/containers/adopt")
+}
+
+fn render(l: Locale, server: Uuid, csrf: &str, can_adopt: bool, found: &[Discovered]) -> String {
     let intro = format!("<p>{}</p>", esc(&t(l, "containers.intro")));
     if found.is_empty() {
         return format!("{intro}<p>{}</p>", esc(&t(l, "containers.empty")));
     }
+    let action = |d: &Discovered| {
+        if !can_adopt {
+            return String::new();
+        }
+        let inner = format!(
+            "{}{}",
+            hidden("container", &d.name),
+            submit(l, "containers.adopt")
+        );
+        format!("<td>{}</td>", form(&adopt_path(server), csrf, &inner))
+    };
     let rows: String = found
         .iter()
         .map(|d| {
             format!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td>\
-                 <td class=\"mono\">{}</td><td>{}</td></tr>",
+                 <td class=\"mono\">{}</td><td>{}</td>{}</tr>",
                 esc(&d.name),
                 esc(&d.image),
                 esc(&d.ports),
-                esc(&d.status)
+                esc(&d.status),
+                action(d),
             )
         })
         .collect();
+    let action_head = if can_adopt {
+        format!("<th>{}</th>", esc(&t(l, "containers.col.action")))
+    } else {
+        String::new()
+    };
     format!(
-        "{intro}<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+        "{intro}<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th>{action_head}</tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "containers.col.name")),
         esc(&t(l, "containers.col.image")),
         esc(&t(l, "containers.col.ports")),
@@ -51,9 +83,10 @@ pub async fn get(
     Extension(cx): Extension<Ctx>,
     Path(id): Path<Uuid>,
 ) -> Response {
-    if let Err(r) = authorize(&st, &cx, Action::ViewServers, "containers").await {
-        return r;
-    }
+    let a = match authorize(&st, &cx, Action::ViewServers, "containers").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let l = cx.locale;
     let server = match store::get_server(&st.pool, id).await {
         Ok(Some(s)) => s,
@@ -63,9 +96,10 @@ pub async fn get(
             return internal(l);
         }
     };
+    let can_adopt = policy::allowed(a.info.role, Action::ManageApps);
     let body =
         match tokio::time::timeout(LIST_LIMIT, docker_of(&server).unmanaged_containers()).await {
-            Ok(Ok(found)) => render(l, &found),
+            Ok(Ok(found)) => render(l, id, &cx.csrf, can_adopt, &found),
             Ok(Err(e)) => {
                 tracing::warn!("containers of {} not listed: {e}", server.name);
                 alert(l, "containers.error")
@@ -75,29 +109,349 @@ pub async fn get(
     page(l, StatusCode::OK, "containers.title", &nav(&cx), &body)
 }
 
+// ---- adopt -----------------------------------------------------------------
+
+/// Only the container name matters. Anything else a client posts, such as an image or a
+/// digest, has no field here and is dropped.
+#[derive(Deserialize)]
+pub struct AdoptForm {
+    container: String,
+    #[serde(default)]
+    port: String,
+    #[serde(default)]
+    health: String,
+}
+
+/// The port and health path to register. `single` is the one exposed TCP port read from
+/// the server; when it exists the posted port is ignored. `Err(None)` asks the user for
+/// the port, `Err(Some(key))` asks again with that error.
+fn plan(
+    single: Option<u16>,
+    port: &str,
+    health: &str,
+) -> Result<(u16, String), Option<&'static str>> {
+    let health = match health.trim() {
+        "" => "/",
+        h => h,
+    };
+    let health = parse_health_path(health).map_err(Some)?;
+    let port = match (single, port.trim()) {
+        (Some(p), _) => p,
+        (None, "") => return Err(None),
+        (None, raw) => parse_port(raw).map_err(Some)?,
+    };
+    Ok((port, health))
+}
+
+fn notice(cx: &Ctx, status: StatusCode, server: Uuid, key: &str) -> Response {
+    page(
+        cx.locale,
+        status,
+        "containers.title",
+        &nav(cx),
+        &format!(
+            "{}<p><a href=\"/servers/{server}/containers\">&larr;</a></p>",
+            alert(cx.locale, key)
+        ),
+    )
+}
+
+/// The small form that asks for the internal port when it could not be told apart.
+fn port_form(
+    cx: &Ctx,
+    server: Uuid,
+    container: &str,
+    seen: &[u16],
+    posted: &AdoptForm,
+    error_key: Option<&str>,
+) -> Response {
+    let l = cx.locale;
+    let seen_note = if seen.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = seen.iter().map(u16::to_string).collect();
+        format!(
+            "<p>{} <span class=\"mono\">{}</span></p>",
+            esc(&t(l, "containers.adopt.ports_seen")),
+            esc(&list.join(", "))
+        )
+    };
+    let status = if error_key.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    let inner = format!(
+        "<p>{}</p>{}{seen_note}{}{}{}{}",
+        esc(&t(l, "containers.adopt.need_port")),
+        error_key.map(|k| alert(l, k)).unwrap_or_default(),
+        hidden("container", container),
+        field(
+            l,
+            "apps.field.port",
+            "port",
+            "number",
+            &posted.port,
+            "required min=\"1\" max=\"65535\""
+        ),
+        field(
+            l,
+            "apps.field.health",
+            "health",
+            "text",
+            if posted.health.is_empty() {
+                "/"
+            } else {
+                &posted.health
+            },
+            "maxlength=\"200\" dir=\"ltr\""
+        ),
+        submit(l, "containers.adopt"),
+    );
+    page(
+        l,
+        status,
+        "containers.adopt.title",
+        &nav(cx),
+        &form(&adopt_path(server), &cx.csrf, &inner),
+    )
+}
+
+pub async fn adopt_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<AdoptForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageApps, "containers").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let server = match store::get_server(&st.pool, id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("adopt server lookup failed: {e}");
+            return internal(l);
+        }
+    };
+    let docker = docker_of(&server);
+    let found = match tokio::time::timeout(LIST_LIMIT, docker.unmanaged_containers()).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => {
+            tracing::warn!("adopt: containers of {} not listed: {e}", server.name);
+            return notice(&cx, StatusCode::BAD_GATEWAY, id, "containers.error");
+        }
+        Err(_) => {
+            tracing::warn!("adopt: listing containers of {} timed out", server.name);
+            return notice(&cx, StatusCode::BAD_GATEWAY, id, "containers.error");
+        }
+    };
+    let Some(d) = found.iter().find(|d| d.name == f.container.trim()) else {
+        return notice(&cx, StatusCode::NOT_FOUND, id, "containers.adopt.gone");
+    };
+    let inspect = tokio::time::timeout(INSPECT_LIMIT, docker.inspect_for_adopt(&d.name, &d.image));
+    let info = match inspect.await {
+        Ok(Ok(info)) => info,
+        Ok(Err(InspectError::NoDigest)) => {
+            tracing::info!("adopt: {} on {} has no repo digest", d.name, server.name);
+            return notice(
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                id,
+                "containers.adopt.no_digest",
+            );
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(
+                "adopt: inspecting {} on {} failed: {e}",
+                d.name,
+                server.name
+            );
+            return notice(&cx, StatusCode::BAD_GATEWAY, id, "containers.adopt.error");
+        }
+        Err(_) => {
+            tracing::warn!("adopt: inspecting {} on {} timed out", d.name, server.name);
+            return notice(&cx, StatusCode::BAD_GATEWAY, id, "containers.adopt.error");
+        }
+    };
+    let (port, health) = match plan(info.single_port(), &f.port, &f.health) {
+        Ok(v) => v,
+        Err(key) => return port_form(&cx, id, &d.name, &info.ports, &f, key),
+    };
+    let app_id = Uuid::new_v4();
+    let Ok(sealed) = apps::seal_env(&st.vault, app_id, &[]) else {
+        tracing::error!("sealing the empty env of an adopted app failed");
+        return internal(l);
+    };
+    let new = NewApp {
+        id: app_id,
+        name: "",
+        server_id: id,
+        image_repo: &info.image_repo,
+        digest: &info.digest,
+        port,
+        health_path: &health,
+        env_enc: &sealed,
+    };
+    match adopt::adopt_app(&st.pool, &new, &d.name).await {
+        Ok(AdoptOutcome::Adopted(name)) => {
+            audit(
+                &st,
+                who(a),
+                actions::CONTAINER_ADOPT,
+                &format!("app:{app_id}"),
+                Outcome::Success,
+                serde_json::json!({
+                    "container": d.name, "name": name, "server": id,
+                    "image": info.image_repo, "digest": info.digest, "port": port,
+                }),
+            )
+            .await;
+            redirect(&format!("/apps/{app_id}"))
+        }
+        Ok(AdoptOutcome::AlreadyAdopted) => {
+            notice(&cx, StatusCode::CONFLICT, id, "containers.adopt.already")
+        }
+        Ok(AdoptOutcome::DuplicateName) => {
+            notice(&cx, StatusCode::CONFLICT, id, "apps.invalid.duplicate")
+        }
+        Ok(AdoptOutcome::NoServer) => not_found(l),
+        Err(e) => {
+            tracing::error!("adopting {} failed: {e}", d.name);
+            internal(l)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn names_and_images_are_escaped() {
-        let d = Discovered {
-            name: "web".into(),
+    const SERVER: Uuid = Uuid::nil();
+
+    fn hostile() -> Discovered {
+        Discovered {
+            name: "web\"><script>".into(),
             image: "<img>".into(),
             ports: "<b>".into(),
             status: "<i>".into(),
+        }
+    }
+
+    async fn body_of(r: Response) -> String {
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    }
+
+    fn cx() -> Ctx {
+        Ctx {
+            locale: Locale::En,
+            csrf: "tok".into(),
+            ip: "203.0.113.9".into(),
+            session: None,
+        }
+    }
+
+    #[test]
+    fn names_and_images_are_escaped() {
+        let html = render(Locale::En, SERVER, "t", true, &[hostile()]);
+        for raw in ["<img>", "<b>", "<i>", "<script>"] {
+            assert!(!html.contains(raw), "{raw}");
+        }
+        for esc in ["&lt;img&gt;", "&lt;b&gt;", "&lt;i&gt;", "&lt;script&gt;"] {
+            assert!(html.contains(esc), "{esc}");
+        }
+    }
+
+    #[test]
+    fn the_adopt_button_posts_only_the_name_with_the_csrf_token() {
+        let d = Discovered {
+            name: "web".into(),
+            image: "nginx:1".into(),
+            ports: String::new(),
+            status: String::new(),
         };
-        let html = render(Locale::En, &[d]);
-        assert!(html.contains("&lt;img&gt;"));
-        assert!(!html.contains("<img>"));
-        assert!(html.contains("&lt;b&gt;"));
-        assert!(!html.contains("<b>"));
-        assert!(html.contains("&lt;i&gt;"));
-        assert!(!html.contains("<i>"));
+        let html = render(Locale::En, SERVER, "tok-1", true, &[d.clone()]);
+        assert!(html.contains(&format!("action=\"{}\"", adopt_path(SERVER))));
+        assert!(html.contains("name=\"csrf\" value=\"tok-1\""));
+        assert!(html.contains("name=\"container\" value=\"web\""));
+        assert!(!html.contains("name=\"image\"") && !html.contains("name=\"digest\""));
+        let viewer = render(Locale::En, SERVER, "tok-1", false, &[d]);
+        assert!(!viewer.contains("<form") && !viewer.contains("/adopt"));
     }
 
     #[test]
     fn nothing_found_says_so() {
-        assert!(render(Locale::En, &[]).contains("No unmanaged containers"));
+        let html = render(Locale::En, SERVER, "t", true, &[]);
+        assert!(html.contains("No unmanaged containers"));
+    }
+
+    #[test]
+    fn posted_image_fields_have_nowhere_to_go() {
+        let f: AdoptForm = serde_urlencoded::from_str(
+            "container=web&image=evil%2Fimg&digest=sha256%3Aff&repo=x&env=A%3D1&port=81&health=%2Fh",
+        )
+        .unwrap();
+        assert_eq!((f.container.as_str(), f.port.as_str()), ("web", "81"));
+        // The one port read from the server wins over the posted one.
+        assert_eq!(
+            plan(Some(8080), &f.port, &f.health),
+            Ok((8080, "/h".into()))
+        );
+    }
+
+    #[test]
+    fn the_port_is_asked_for_only_when_it_is_not_obvious() {
+        assert_eq!(plan(Some(80), "", ""), Ok((80, "/".into())));
+        assert_eq!(plan(None, "", ""), Err(None));
+        assert_eq!(plan(None, "9000", " /up "), Ok((9000, "/up".into())));
+        for bad in ["0", "70000", "x", "-1", "80;id"] {
+            assert_eq!(plan(None, bad, ""), Err(Some("apps.invalid.port")), "{bad}");
+        }
+        assert_eq!(
+            plan(Some(80), "", "no-slash"),
+            Err(Some("apps.invalid.health"))
+        );
+        assert_eq!(plan(Some(80), "", "/a b"), Err(Some("apps.invalid.health")));
+    }
+
+    #[tokio::test]
+    async fn the_port_form_escapes_everything_and_keeps_the_csrf_token() {
+        let posted = AdoptForm {
+            container: "ignored".into(),
+            port: "\"><script>".into(),
+            health: "\"><b>".into(),
+        };
+        let r = port_form(
+            &cx(),
+            SERVER,
+            "web\"><i>",
+            &[80, 9000],
+            &posted,
+            Some("apps.invalid.port"),
+        );
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let h = body_of(r).await;
+        for raw in ["<script>", "<b>", "<i>"] {
+            assert!(!h.contains(raw), "{raw}");
+        }
+        assert!(h.contains("name=\"csrf\" value=\"tok\""));
+        assert!(h.contains("80, 9000"));
+    }
+
+    #[tokio::test]
+    async fn the_first_port_form_is_a_plain_question_not_an_error() {
+        let posted = AdoptForm {
+            container: "web".into(),
+            port: String::new(),
+            health: String::new(),
+        };
+        let r = port_form(&cx(), SERVER, "web", &[], &posted, None);
+        assert_eq!(r.status(), StatusCode::OK);
+        let h = body_of(r).await;
+        assert!(h.contains("name=\"port\"") && h.contains("value=\"/\""));
+        assert!(!h.contains("role=\"alert\""));
     }
 }

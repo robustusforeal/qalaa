@@ -759,12 +759,21 @@
   "activity.outcome.denied": "Denied",
   "activity.outcome.failure": "Failed",
   "containers.title": "Unmanaged containers",
-  "containers.intro": "Containers running on this server that Qalaa did not start. This list is read only.",
+  "containers.intro": "Containers running on this server that Qalaa did not start. Adopting one only registers it as an app: the container itself is not changed.",
   "containers.empty": "No unmanaged containers.",
   "containers.col.name": "Name",
   "containers.col.image": "Image",
   "containers.col.ports": "Ports",
   "containers.col.status": "Status",
   "containers.error": "The containers could not be listed from the server",
-  "servers.containers": "Containers"
+  "servers.containers": "Containers",
+  "containers.adopt": "Adopt as an app",
+  "containers.col.action": "Action",
+  "containers.adopt.title": "Adopt a container",
+  "containers.adopt.need_port": "Qalaa could not tell which port the app listens on. Enter its internal port. The container is not stopped, restarted, renamed or changed, and its environment variables are not read, so the app starts with none. The first deploy of the app replaces this container.",
+  "containers.adopt.ports_seen": "Ports the image declares:",
+  "containers.adopt.no_digest": "The image of this container has no registry digest, for example because it was built on the server, so it cannot be adopted. Push the image to a registry and run the container from there.",
+  "containers.adopt.gone": "This container is no longer running, or it is now managed by Qalaa.",
+  "containers.adopt.already": "This container is already registered as an app.",
+  "containers.adopt.error": "The container could not be inspected on the server"
 }

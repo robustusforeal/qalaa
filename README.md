@@ -39,9 +39,10 @@ Implemented and covered by unit tests (not yet run against a real production ser
 - [x] Backups to local disk and S3-compatible storage with restore drills, encrypted audit export
 - [x] Monitoring, alerts (email, webhook, chat channels) and log viewing
 - [x] Owner-only container terminal with every session audited
+- [x] Adopt a container that already runs on a server as an app. Registration only: the container is not stopped, renamed or relabelled, its env is not read, and the first deploy replaces it
 - [x] Arabic (RTL) and English, with a CI check for missing translation keys
 
-Planned: adopting containers that already run on a server, import from other panels, a public status page, workspace as code, an API.
+Planned: import from other panels, a public status page, workspace as code, an API.
 
 ## Architecture
 

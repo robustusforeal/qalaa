@@ -56,6 +56,10 @@ pub fn routes() -> Router<AppState> {
         .route("/activity", get(activity::get))
         .route("/activity.csv", get(activity::csv_get))
         .route("/servers/{id}/containers", get(containers::get))
+        .route(
+            "/servers/{id}/containers/adopt",
+            post(containers::adopt_post),
+        )
         .route("/home", get(home::get))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/login", get(auth::login_get).post(auth::login_post))

@@ -19,6 +19,8 @@ pub mod server;
 pub mod templates;
 
 #[cfg(feature = "db")]
+pub mod adopt;
+#[cfg(feature = "db")]
 pub mod api_token;
 #[cfg(feature = "db")]
 pub mod app_env;
