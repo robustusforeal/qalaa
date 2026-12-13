@@ -54,7 +54,42 @@ fn limit(probes: usize) -> Duration {
     Duration::from_secs(40 + 4 * probes.min(100) as u64)
 }
 
+/// A running container that Qalaa did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovered {
+    pub name: String,
+    pub image: String,
+}
+
+/// Parses `cmd::LIST_ALL` output. Containers labelled `qalaa.managed=true` are left out,
+/// as are names that fail the container-name rule and images that are empty or oversized.
+pub fn parse_unmanaged(out: &str) -> Vec<Discovered> {
+    let mut found: Vec<Discovered> = out
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split('\t');
+            let (name, image, label) = (f.next()?.trim(), f.next()?.trim(), f.next().unwrap_or(""));
+            let ok = cmd::valid_container(name)
+                && !image.is_empty()
+                && image.len() <= 256
+                && label.trim() != "true";
+            ok.then(|| Discovered {
+                name: name.to_owned(),
+                image: image.to_owned(),
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found.dedup_by(|a, b| a.name == b.name);
+    found
+}
+
 impl SshDocker {
+    /// Running containers that are not managed by Qalaa.
+    pub async fn unmanaged_containers(&self) -> Result<Vec<Discovered>, RuntimeError> {
+        Ok(parse_unmanaged(&self.run(cmd::LIST_ALL).await?))
+    }
+
     /// Runs the metrics script and returns what it printed.
     pub async fn collect_metrics(&self, probes: &[HealthProbe]) -> Result<String, RuntimeError> {
         let script = metrics_script(probes)?;
@@ -80,6 +115,13 @@ impl SshDocker {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn managed_and_malformed_containers_are_not_discovered() {
+        let out = "web\tnginx:1\t\nqalaa-app-1a2b\tapp@sha256:aa\ttrue\n-bad\tx\t\nnoimage\t\t\ndb\tpostgres:16\tfalse\nweb\tnginx:1\t\n";
+        let names: Vec<_> = parse_unmanaged(out).into_iter().map(|d| d.name).collect();
+        assert_eq!(names, vec!["db", "web"]);
+    }
 
     fn probe(container: &str, path: &str) -> HealthProbe {
         HealthProbe {

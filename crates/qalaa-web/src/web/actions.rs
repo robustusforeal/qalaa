@@ -65,3 +65,4 @@ pub const TERMINAL_END: &str = "terminal.end";
 pub const TERMINAL_REPLAY: &str = "terminal.replay";
 pub const LOGS_VIEW: &str = "logs.view";
 pub const LOGS_FOLLOW: &str = "logs.follow";
+pub const ACTIVITY_EXPORT: &str = "activity.export";

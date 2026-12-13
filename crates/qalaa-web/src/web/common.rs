@@ -196,6 +196,14 @@ pub fn nav(cx: &Ctx) -> String {
     } else {
         users
     };
+    let users = if policy::allowed(a.info.role, Action::ViewLogs) {
+        format!(
+            "{users}<a href=\"/activity\">{}</a> ",
+            esc(&t(l, "nav.activity"))
+        )
+    } else {
+        users
+    };
     let users = if policy::allowed(a.info.role, Action::ManageAppearance) {
         format!(
             "{users}<a href=\"/settings/appearance\">{}</a> ",

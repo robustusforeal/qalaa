@@ -116,6 +116,10 @@ pub fn exec_shell(name: &str) -> Result<String, RuntimeError> {
 /// Names of the running containers, one per line.
 pub const LIST_RUNNING: &str = "docker ps --format '{{.Names}}'";
 
+/// Name, image and the `qalaa.managed` label of every running container, tab separated.
+pub const LIST_ALL: &str =
+    "docker ps --format '{{.Names}}\t{{.Image}}\t{{.Label \"qalaa.managed\"}}'";
+
 /// A command and the bytes to send on its stdin.
 pub struct Start {
     pub script: String,

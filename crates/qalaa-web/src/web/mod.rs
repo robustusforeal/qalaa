@@ -1,6 +1,7 @@
 //! Authenticated panel routes (server side only).
 
 mod actions;
+mod activity;
 mod alerts;
 mod alerts_page;
 mod appearance;
@@ -12,6 +13,7 @@ mod backups;
 mod build_worker;
 mod builds;
 mod common;
+mod containers;
 mod ctx;
 mod deploy;
 mod domains;
