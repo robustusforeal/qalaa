@@ -65,7 +65,7 @@ async fn the_public_page_shows_only_chosen_apps_and_none_of_their_internals() {
 
     // Nothing about either app, its server or its image can be in what a visitor gets.
     let dump = format!("{page:?}");
-    for secret in [
+    for needle in [
         shown_rec.name.as_str(),
         hidden_rec.name.as_str(),
         shown_rec.server_name.as_str(),
@@ -74,7 +74,7 @@ async fn the_public_page_shows_only_chosen_apps_and_none_of_their_internals() {
         &shown.to_string(),
         &hidden.to_string(),
     ] {
-        assert!(!dump.contains(secret), "leaked {secret}");
+        assert!(!dump.contains(needle), "leaked an internal value");
     }
 
     assert!(
