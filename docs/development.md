@@ -30,7 +30,7 @@ export QALAA_TEST_DATABASE_URL="postgres://qalaa:ci-only-password@localhost:5432
 On Windows PowerShell:
 
 ```powershell
-\$env:QALAA_TEST_DATABASE_URL="postgres://qalaa:ci-only-password@localhost:5432/qalaa_test"
+$env:QALAA_TEST_DATABASE_URL="postgres://qalaa:ci-only-password@localhost:5432/qalaa_test"
 ```
 
 Run the ignored Postgres tests in `qalaa-core`:
