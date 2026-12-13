@@ -2,6 +2,10 @@
 
 Thank you for helping. Qalaa is pre-alpha, so small focused changes are easiest to review.
 
+## Where to start
+
+Issues labelled [`good first issue`](https://github.com/robustusforeal/qalaa/labels/good%20first%20issue) are small and self-contained. Comment on one before you start so two people do not do the same work. Open a draft PR early if you want feedback.
+
 ## Developer Certificate of Origin (DCO)
 
 Qalaa uses the [DCO](https://developercertificate.org/) instead of a CLA. By signing off a commit you state that you wrote the change, or have the right to submit it under the project license (AGPL-3.0).

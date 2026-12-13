@@ -221,9 +221,10 @@ pub fn nav(cx: &Ctx) -> String {
         users
     };
     format!(
-        "<nav><a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> <a href=\"/registries\">{registries}</a> <a href=\"/backups\">{backups}</a> <a href=\"/monitoring\">{monitoring}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
+        "<nav><a href=\"/home\">{home}</a> <a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> <a href=\"/registries\">{registries}</a> <a href=\"/backups\">{backups}</a> <a href=\"/monitoring\">{monitoring}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
          <form method=\"post\" action=\"/logout\" style=\"display:inline\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button type=\"submit\">{out}</button></form></nav>",
+        home = esc(&t(l, "nav.home")),
         servers = esc(&t(l, "nav.servers")),
         apps = esc(&t(l, "nav.apps")),
         registries = esc(&t(l, "nav.registries")),
