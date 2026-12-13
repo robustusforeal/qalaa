@@ -16,7 +16,7 @@
 
 <p align="center"><a href="https://qalaa.cloud">qalaa.cloud</a></p>
 
-> **Status: pre-alpha.** Phase 0 is a skeleton. Do not run it on a server you care about yet.
+> **Status: pre-alpha.** The panel is feature-complete for phases 1 and 2 in code and tests, but it has not had a long real-world trial. Do not run it on a server you care about yet.
 
 ## Why Qalaa
 
@@ -28,26 +28,20 @@
 
 ## Features
 
-Done (phase 0):
+Implemented and covered by unit tests (not yet run against a real production server):
 
-- [x] Cargo workspace: `qalaa-core`, `qalaa-ssh`, `qalaa-web`, `qalaa-proxy`
-- [x] Postgres schema with an append-only `audit_log` enforced by a trigger
-- [x] SSH client that runs `docker version` and refuses unknown or changed host keys
-- [x] Leptos SSR panel page that lists servers from the database, Arabic (RTL) and English
-- [x] Translation key parity check in CI
-- [x] Pingora proxy stub with a health route (Unix only)
+- [x] Login with mandatory 2FA, roles Owner, Admin and Viewer, invites, append-only audit log
+- [x] Add servers over SSH with a pinned host key; an unknown or changed key is refused
+- [x] Deploy by image digest with health checks, zero-downtime switch and rollback
+- [x] Managed reverse proxy (Pingora) with versioned config and drift detection
+- [x] Encrypted secrets, never in argv or logs
+- [x] Builds from a Git repository, private registries, service templates
+- [x] Backups to local disk and S3-compatible storage with restore drills, encrypted audit export
+- [x] Monitoring, alerts (email, webhook, chat channels) and log viewing
+- [x] Owner-only container terminal with every session audited
+- [x] Arabic (RTL) and English, with a CI check for missing translation keys
 
-Planned:
-
-- [ ] Login with mandatory 2FA, roles Owner, Admin and Viewer
-- [ ] Add and manage servers from the UI
-- [ ] Deploy by image digest, health checks, zero-downtime switch and rollback
-- [ ] Managed reverse proxy with versioned config and drift detection
-- [ ] Encrypted secrets
-- [ ] Daily pg_dump to local disk and S3-compatible storage, with restore drills
-- [ ] Monitoring and alerts
-- [ ] Owner-only container terminal with every session audited
-- [ ] Service templates on top of Docker Compose
+Planned: adopting containers that already run on a server, import from other panels, a public status page, workspace as code, an API.
 
 ## Architecture
 
@@ -69,9 +63,9 @@ More in [docs/DESIGN.md](docs/DESIGN.md) (Arabic) and [docs/threat-model.md](doc
 
 | Phase | Goal |
 |-------|------|
-| 0 | Repository, skeleton, CI, audit log, SSH host key pinning (this repo today) |
-| 1 | Minimal usable panel: login with 2FA, add a server, deploy by digest, rollback |
-| 2 | Core completion: builds and registry, backups with restore drills, monitoring |
+| 0 | Repository, skeleton, CI, audit log, SSH host key pinning (done) |
+| 1 | Minimal usable panel: login with 2FA, add a server, deploy by digest, rollback (written, awaiting real-server trial) |
+| 2 | Core completion: builds and registry, backups with restore drills, monitoring (written, awaiting real-server trial) |
 | 3 | Hardening: long real-world trial on a dedicated server, external security review |
 | 4 | Public announcement, one-line install, signed releases |
 
