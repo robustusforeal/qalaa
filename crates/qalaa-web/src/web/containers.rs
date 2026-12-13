@@ -373,7 +373,7 @@ mod tests {
             ports: String::new(),
             status: String::new(),
         };
-        let html = render(Locale::En, SERVER, "tok-1", true, &[d.clone()]);
+        let html = render(Locale::En, SERVER, "tok-1", true, std::slice::from_ref(&d));
         assert!(html.contains(&format!("action=\"{}\"", adopt_path(SERVER))));
         assert!(html.contains("name=\"csrf\" value=\"tok-1\""));
         assert!(html.contains("name=\"container\" value=\"web\""));
