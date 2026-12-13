@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "qalaa-core"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "qalaa-proxy"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3315,7 +3315,7 @@ dependencies = [
 
 [[package]]
 name = "qalaa-ssh"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "getrandom 0.4.4",
  "qalaa-core",
@@ -3328,7 +3328,7 @@ dependencies = [
 
 [[package]]
 name = "qalaa-web"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "any_spawner",
  "axum",

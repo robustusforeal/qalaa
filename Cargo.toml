@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/qalaa-core", "crates/qalaa-ssh", "crates/qalaa-web", "crates/qalaa-proxy"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 license = "AGPL-3.0-only"
 rust-version = "1.89"
