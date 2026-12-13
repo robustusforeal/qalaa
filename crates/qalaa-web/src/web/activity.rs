@@ -151,7 +151,7 @@ mod tests {
             actor_kind: "user".into(),
             actor_id: "<script>".into(),
             actor_role: None,
-            action: "app.deploy".into(),
+            action: String::from("deploy"),
             resource: "apps/1".into(),
             outcome: outcome.into(),
         }

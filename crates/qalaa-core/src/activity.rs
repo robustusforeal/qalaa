@@ -108,7 +108,7 @@ mod tests {
             actor_kind: "user".into(),
             actor_id: "u1".into(),
             actor_role: None,
-            action: "app.deploy".into(),
+            action: String::from("deploy"),
             resource: resource.into(),
             outcome: "success".into(),
         }
@@ -139,7 +139,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "7,2026-12-13T10:00:00Z,user,u1,,app.deploy,apps/1,success"
+            "7,2026-12-13T10:00:00Z,user,u1,,deploy,apps/1,success"
         );
         assert!(lines[2].contains("'=cmd"));
         assert_eq!(lines.len(), 4);
