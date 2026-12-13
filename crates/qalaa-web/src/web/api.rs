@@ -317,16 +317,17 @@ fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| ApiError::NOT_FOUND)
 }
 
-/// Largest request body the API reads; every body here is a few short fields.
-const MAX_BODY: usize = 4096;
+/// Largest JSON body the handlers read; every body here is a few short fields.
+const MAX_JSON: usize = 4096;
 
 /// Parse a JSON object with only the listed keys. Fields are read one by one with a type
 /// check, so nothing is deserialized into a caller-chosen type.
 fn parse_object(body: &[u8], allowed: &[&str]) -> Result<Map<String, Value>, ApiError> {
-    if body.len() > MAX_BODY {
+    if body.len() > MAX_JSON {
         return Err(ApiError::INVALID);
     }
-    match serde_json::from_slice::<Value>(body) {
+    let text = std::str::from_utf8(body).map_err(|_| ApiError::INVALID)?;
+    match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(m)) if m.keys().all(|k| allowed.contains(&k.as_str())) => Ok(m),
         _ => Err(ApiError::INVALID),
     }
@@ -693,7 +694,7 @@ mod tests {
         assert!(required_str(&empty, "digest").is_err());
         let num = parse_object(br#"{"digest":5}"#, &keys).unwrap();
         assert!(required_str(&num, "digest").is_err());
-        assert!(parse_object(&vec![b' '; MAX_BODY + 1], &keys).is_err());
+        assert!(parse_object(&vec![b' '; MAX_JSON + 1], &keys).is_err());
     }
 
     #[test]
