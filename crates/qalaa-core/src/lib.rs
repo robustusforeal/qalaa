@@ -6,6 +6,7 @@ pub mod backup;
 pub mod build;
 pub mod build_flow;
 pub mod deploy;
+pub mod home;
 pub mod i18n;
 pub mod monitor;
 pub mod proxy_config;

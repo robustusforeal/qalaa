@@ -16,6 +16,7 @@ mod ctx;
 mod deploy;
 mod domains;
 mod health;
+mod home;
 mod hooks;
 mod html;
 mod logs;
@@ -47,6 +48,7 @@ pub use state::{AppState, Config};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(servers::list_get))
+        .route("/home", get(home::get))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/logout", post(auth::logout_post))
