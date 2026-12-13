@@ -68,4 +68,7 @@ pub const LOGS_FOLLOW: &str = "logs.follow";
 pub const DATABASE_CREATE: &str = "database.create";
 pub const DATABASE_CREATE_FINISH: &str = "database.create_finish";
 pub const DATABASE_DELETE: &str = "database.delete";
+pub const TOKEN_CREATE: &str = "token.create";
+pub const TOKEN_REVOKE: &str = "token.revoke";
+pub const TOKEN_DENIED: &str = "token.denied";
 pub const ACTIVITY_EXPORT: &str = "activity.export";
