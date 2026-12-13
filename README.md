@@ -100,6 +100,7 @@ cargo leptos watch -p qalaa-web     # http://127.0.0.1:3000 (English at /en)
 ```
 
 All environment variables are listed in [docs/configuration.md](docs/configuration.md).
+Local Postgres setup and test commands are documented in [docs/development.md](docs/development.md).
 
 Optional email alert (one mail when a deploy or rollback fails, at most one per app per 10 minutes). These are environment variables only, never set in the UI:
 
