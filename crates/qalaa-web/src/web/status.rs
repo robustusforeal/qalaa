@@ -1,0 +1,434 @@
+//! The public status page. `/status` is the admin screen (session, Owner and Admin edit,
+//! everyone with monitoring access reads). `/status/<slug>` is the page itself: no session,
+//! no cookie, read only. It is outside the session middleware on purpose, so it does its own
+//! rate limit and security headers, answers an unknown slug and a switched off page the same
+//! way, and prints only what `PublicPage` holds, every value escaped.
+
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Form, extract::ConnectInfo};
+use qalaa_core::apps;
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::{self, Action};
+use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::status::{
+    Incident, PublicMonitor, PublicPage, State as Health, format_utc, parse_name, parse_slug,
+    parse_title,
+};
+use qalaa_core::status_store::{self, Config};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, who};
+use super::ctx::{Ctx, pick_ip};
+use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::state::AppState;
+
+// ---- the public page --------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct LangQuery {
+    lang: Option<String>,
+}
+
+fn plain(status: StatusCode, msg: &'static str) -> Response {
+    let mut r = (status, msg).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    r
+}
+
+const CSS: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}\
+h1{font-size:1.5rem}.m{border:1px solid #8886;border-radius:.5rem;padding:.75rem 1rem;margin:.75rem 0}\
+.up{color:#0a7d33}.down{color:#b3261e}.unknown{color:#6b6b6b}.s{font-weight:600}small{color:#6b6b6b}";
+
+fn state_key(s: Health) -> (&'static str, &'static str) {
+    match s {
+        Health::Up => ("up", "status.state.up"),
+        Health::Down => ("down", "status.state.down"),
+        Health::Unknown => ("unknown", "status.state.unknown"),
+    }
+}
+
+fn incident_line(l: Locale, i: &Incident) -> String {
+    let end = i
+        .end
+        .map_or_else(|| t(l, "status.incident.ongoing"), format_utc);
+    format!(
+        "<li><span dir=\"ltr\">{} - {}</span></li>",
+        esc(&format_utc(i.start)),
+        esc(&end)
+    )
+}
+
+fn monitor_html(l: Locale, m: &PublicMonitor) -> String {
+    let (class, key) = state_key(m.state);
+    let uptime = m
+        .uptime_pct
+        .map_or_else(|| t(l, "status.uptime.none"), |p| format!("{p:.2}%"));
+    let incidents = if m.incidents.is_empty() {
+        format!(
+            "<p><small>{}</small></p>",
+            esc(&t(l, "status.incident.none"))
+        )
+    } else {
+        let items: String = m.incidents.iter().map(|i| incident_line(l, i)).collect();
+        format!(
+            "<p><small>{}</small></p><ul>{items}</ul>",
+            esc(&t(l, "status.incident.recent"))
+        )
+    };
+    format!(
+        "<section class=\"m\"><h2>{name}</h2><p class=\"s {class}\">{state}</p>\
+         <p>{label} <span dir=\"ltr\">{uptime}</span></p>{incidents}</section>",
+        name = esc(&m.name),
+        state = esc(&t(l, key)),
+        label = esc(&t(l, "status.uptime")),
+        uptime = esc(&uptime),
+    )
+}
+
+/// The whole public document. Pure, so a test can read it.
+pub fn render_public(l: Locale, p: &PublicPage) -> String {
+    let monitors: String = p.monitors.iter().map(|m| monitor_html(l, m)).collect();
+    format!(
+        "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>{title}</title><style>{CSS}</style></head><body><h1>{title}</h1>{monitors}\
+         <p><small>{note} <a href=\"?lang={other}\">{lang_name}</a></small></p></body></html>",
+        lang = l.code(),
+        dir = l.dir(),
+        title = esc(&p.title),
+        note = esc(&t(l, "status.note")),
+        other = l.other().code(),
+        lang_name = esc(&t(l, "nav.language")),
+    )
+}
+
+pub async fn public_get(
+    State(st): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Path(slug): Path<String>,
+    Query(q): Query<LangQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = pick_ip(
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+        peer.map(|Extension(ConnectInfo(a))| a.ip()),
+        st.cfg.trust_proxy,
+    );
+    if let Acquire::Blocked { .. } = st.status_limiter.try_acquire(&ip, Instant::now()) {
+        let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many requests");
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return r;
+    }
+    let Ok(slug) = parse_slug(&slug) else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    let data = match status_store::public_page(&st.pool, &slug).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return plain(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => {
+            tracing::error!("status page failed: {e}");
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let l = if q.lang.as_deref() == Some("en") {
+        Locale::En
+    } else {
+        Locale::Ar
+    };
+    let mut r = (StatusCode::OK, render_public(l, &data)).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    // Shared caches may keep it for 30 seconds, so a flood costs one query per cache.
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=30"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+    );
+    r
+}
+
+// ---- the admin screen -------------------------------------------------------
+
+async fn admin_page(
+    st: &AppState,
+    cx: &Ctx,
+    code: StatusCode,
+    can_manage: bool,
+    error: Option<&str>,
+) -> Response {
+    let l = cx.locale;
+    let loaded = tokio::try_join!(
+        async { status_store::get_config(&st.pool).await },
+        async { status_store::list_selected(&st.pool).await },
+        async { apps::list_apps(&st.pool).await },
+    );
+    let (cfg, chosen, all) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("status admin page failed: {e}");
+            return internal(l);
+        }
+    };
+    let cfg = cfg.unwrap_or(Config {
+        enabled: false,
+        slug: "status".into(),
+        title: t(l, "status.default_title"),
+    });
+    let mut body = String::new();
+    if let Some(key) = error {
+        body.push_str(&alert(l, key));
+    }
+    body.push_str(&format!("<p>{}</p>", esc(&t(l, "status.intro"))));
+    if cfg.enabled {
+        body.push_str(&format!(
+            "<p>{} <a href=\"/status/{s}\" dir=\"ltr\">/status/{s}</a></p>",
+            esc(&t(l, "status.link")),
+            s = esc(&cfg.slug)
+        ));
+    }
+    let dis = if can_manage { "" } else { " disabled" };
+    let mut inner = format!(
+        "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}{dis}> {}</label></p>{}{}",
+        if cfg.enabled { " checked" } else { "" },
+        esc(&t(l, "status.enabled")),
+        field(
+            l,
+            "status.slug",
+            "slug",
+            "text",
+            &cfg.slug,
+            &format!("required maxlength=\"40\" dir=\"ltr\" spellcheck=\"false\"{dis}")
+        ),
+        field(
+            l,
+            "status.page_title",
+            "title",
+            "text",
+            &cfg.title,
+            &format!("required maxlength=\"80\"{dis}")
+        ),
+    );
+    inner.push_str(&format!("<h3>{}</h3>", esc(&t(l, "status.monitors"))));
+    for a in &all {
+        let name = chosen.iter().find(|(id, _)| *id == a.id).map(|(_, n)| n);
+        inner.push_str(&format!(
+            "<p><label><input type=\"checkbox\" name=\"app_{id}\" value=\"on\"{chk}{dis}> \
+             <span dir=\"ltr\">{app}</span></label><br>{pub_name}</p>",
+            id = a.id,
+            chk = if name.is_some() { " checked" } else { "" },
+            app = esc(&a.name),
+            pub_name = field(
+                l,
+                "status.public_name",
+                &format!("name_{}", a.id),
+                "text",
+                name.map_or(a.name.as_str(), String::as_str),
+                &format!("maxlength=\"60\"{dis}")
+            ),
+        ));
+    }
+    if can_manage {
+        inner.push_str(&submit(l, "status.save"));
+        body.push_str(&form("/status", &cx.csrf, &inner));
+    } else {
+        body.push_str(&inner);
+    }
+    page(l, code, "status.title", &nav(cx), &body)
+}
+
+pub async fn admin_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    let a = match authorize(&st, &cx, Action::ViewMonitoring, "status-page").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let can = policy::allowed(a.info.role, Action::ManageMonitoring);
+    admin_page(&st, &cx, StatusCode::OK, can, None).await
+}
+
+type Validated = (Config, Vec<(Uuid, String)>);
+
+/// The form into stored values. The error is the i18n key to show.
+fn validate(
+    fields: &[(String, String)],
+    known: &[(Uuid, String)],
+) -> Result<Validated, &'static str> {
+    let get = |k: &str| {
+        fields
+            .iter()
+            .find(|(n, _)| n == k)
+            .map_or("", |(_, v)| v.as_str())
+    };
+    let cfg = Config {
+        enabled: !get("enabled").is_empty(),
+        slug: parse_slug(get("slug").trim())?,
+        title: parse_title(get("title"))?,
+    };
+    let mut chosen = Vec::new();
+    // Only apps that exist are looked at, in the order of the list, so a forged field
+    // name cannot add anything else.
+    for (id, app_name) in known {
+        if get(&format!("app_{id}")).is_empty() {
+            continue;
+        }
+        let typed = get(&format!("name_{id}"));
+        chosen.push((
+            *id,
+            parse_name(if typed.trim().is_empty() {
+                app_name
+            } else {
+                typed
+            })?,
+        ));
+    }
+    Ok((cfg, chosen))
+}
+
+pub async fn admin_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageMonitoring, "status-page").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let known: Vec<(Uuid, String)> = match apps::list_apps(&st.pool).await {
+        Ok(v) => v.into_iter().map(|a| (a.id, a.name)).collect(),
+        Err(e) => {
+            tracing::error!("status save: apps not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let (cfg, chosen) = match validate(&fields, &known) {
+        Ok(v) => v,
+        Err(key) => {
+            return admin_page(&st, &cx, StatusCode::UNPROCESSABLE_ENTITY, true, Some(key)).await;
+        }
+    };
+    if let Err(e) = status_store::save(&st.pool, &cfg, &chosen).await {
+        tracing::error!("status page not saved: {e}");
+        return internal(cx.locale);
+    }
+    audit(
+        &st,
+        who(a),
+        actions::STATUS_PAGE_SET,
+        "status-page",
+        Outcome::Success,
+        serde_json::json!({
+            "enabled": cfg.enabled,
+            "slug": cfg.slug,
+            "apps": chosen.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>(),
+        }),
+    )
+    .await;
+    redirect("/status")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page_with(name: &str) -> PublicPage {
+        PublicPage {
+            title: "<b>T</b>".into(),
+            monitors: vec![PublicMonitor {
+                name: name.into(),
+                state: Health::Down,
+                uptime_pct: Some(99.5),
+                incidents: vec![Incident {
+                    start: 0,
+                    end: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn everything_a_visitor_sees_is_escaped() {
+        let html = render_public(Locale::En, &page_with("<script>alert(1)</script>"));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("<b>T</b>"));
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("99.50%"));
+        assert!(html.contains("1970-01-01 00:00 UTC"));
+    }
+
+    #[test]
+    fn the_page_has_no_form_link_or_script() {
+        let html = render_public(Locale::Ar, &page_with("x"));
+        assert!(!html.contains("<form") && !html.contains("<script") && !html.contains("/login"));
+        assert!(html.contains("dir=\"rtl\""));
+    }
+
+    #[test]
+    fn only_known_apps_can_be_chosen_and_names_are_checked() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let known = vec![(a, "web".to_owned()), (b, "db".to_owned())];
+        let f = |extra: &[(&str, &str)]| {
+            let mut v: Vec<(String, String)> = vec![
+                ("slug".into(), "status".into()),
+                ("title".into(), "Acme".into()),
+            ];
+            v.extend(
+                extra
+                    .iter()
+                    .map(|(k, x)| ((*k).to_owned(), (*x).to_owned())),
+            );
+            v
+        };
+        let ghost = Uuid::from_u128(9);
+        let (_, chosen) = validate(
+            &f(&[
+                (&format!("app_{a}"), "on"),
+                (&format!("name_{a}"), "Website"),
+                (&format!("app_{ghost}"), "on"),
+            ]),
+            &known,
+        )
+        .unwrap();
+        assert_eq!(chosen, vec![(a, "Website".to_owned())]);
+        // An empty public name falls back to the app name, a bad one is refused.
+        let (_, chosen) = validate(&f(&[(&format!("app_{b}"), "on")]), &known).unwrap();
+        assert_eq!(chosen, vec![(b, "db".to_owned())]);
+        let bad = f(&[(&format!("app_{a}"), "on"), (&format!("name_{a}"), "x\ny")]);
+        assert_eq!(validate(&bad, &known).unwrap_err(), "status.error.name");
+        assert!(parse_slug("BAD").is_err());
+    }
+}

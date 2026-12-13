@@ -40,9 +40,10 @@ Implemented and covered by unit tests (not yet run against a real production ser
 - [x] Monitoring, alerts (email, webhook, chat channels) and log viewing
 - [x] Owner-only container terminal with every session audited
 - [x] Adopt a container that already runs on a server as an app. Registration only: the container is not stopped, renamed or relabelled, its env is not read, and the first deploy replaces it
+- [x] Opt-in public status page for the apps you choose: state, 90 day uptime and recent incidents, no login, nothing internal ([docs/monitoring.md](docs/monitoring.md#public-status-page))
 - [x] Arabic (RTL) and English, with a CI check for missing translation keys
 
-Planned: import from other panels, a public status page, workspace as code, an API.
+Planned: import from other panels, workspace as code, an API.
 
 ## Architecture
 

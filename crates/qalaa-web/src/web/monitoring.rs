@@ -51,10 +51,11 @@ fn at<'a>(m: &'a LatestMap, target: &str, metric: &str) -> Option<&'a Latest> {
 
 fn links(l: Locale) -> String {
     format!(
-        "<p><a href=\"/monitoring\">{}</a> <a href=\"/monitoring/rules\">{}</a> <a href=\"/monitoring/history\">{}</a></p>",
+        "<p><a href=\"/monitoring\">{}</a> <a href=\"/monitoring/rules\">{}</a> <a href=\"/monitoring/history\">{}</a> <a href=\"/status\">{}</a></p>",
         esc(&t(l, "monitoring.title")),
         esc(&t(l, "monitoring.rules")),
         esc(&t(l, "monitoring.history")),
+        esc(&t(l, "status.title")),
     )
 }
 

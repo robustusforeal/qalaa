@@ -16,6 +16,7 @@ pub mod role;
 pub mod runtime;
 pub mod secret;
 pub mod server;
+pub mod status;
 pub mod templates;
 
 #[cfg(feature = "db")]
@@ -48,6 +49,8 @@ pub mod hook;
 pub mod proxy_apply;
 #[cfg(feature = "db")]
 pub mod proxy_store;
+#[cfg(feature = "db")]
+pub mod status_store;
 #[cfg(feature = "db")]
 pub mod store;
 #[cfg(feature = "db")]

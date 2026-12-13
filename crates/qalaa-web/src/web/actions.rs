@@ -73,3 +73,4 @@ pub const TOKEN_REVOKE: &str = "token.revoke";
 pub const TOKEN_DENIED: &str = "token.denied";
 pub const ACTIVITY_EXPORT: &str = "activity.export";
 pub const CONTAINER_ADOPT: &str = "container.adopt";
+pub const STATUS_PAGE_SET: &str = "status.page_set";

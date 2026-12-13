@@ -114,6 +114,8 @@ pub struct AppState {
     pub hook_limiter: Arc<FailureLimiter>,
     /// Failed API bearer attempts per client address. A verified token gives its slot back.
     pub api_limiter: Arc<FailureLimiter>,
+    /// Requests per client address to the public status page.
+    pub status_limiter: Arc<FailureLimiter>,
     /// Wakes the build worker when a build is queued.
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
@@ -139,6 +141,7 @@ impl AppState {
             alerts: Arc::new(Alerts::disabled()),
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             api_limiter: Arc::new(FailureLimiter::new(20, window)),
+            status_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
             terminal_slots: Arc::new(tokio::sync::Semaphore::new(TERMINAL_SESSIONS)),

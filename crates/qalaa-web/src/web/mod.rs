@@ -35,6 +35,7 @@ mod secrets;
 mod servers;
 mod sparkline;
 mod state;
+mod status;
 mod templates;
 mod terminal;
 mod tokens;
@@ -156,6 +157,7 @@ pub fn routes() -> Router<AppState> {
             post(monitoring::rule_delete_post),
         )
         .route("/monitoring/history", get(monitoring::history_get))
+        .route("/status", get(status::admin_get).post(status::admin_post))
         .route("/terminal", get(terminal::servers_get))
         .route("/terminal/term.js", get(terminal::script_get))
         .route("/terminal/reauth", post(terminal::reauth_post))
@@ -189,10 +191,12 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-/// The push webhook. It sits outside the session and CSRF middleware on purpose: a git
+/// The push webhook and the public status page. They sit outside the session and CSRF middleware on purpose: a git
 /// host has no cookie, and the HMAC signature is checked by the handler itself.
 pub fn hook_routes() -> Router<AppState> {
-    Router::new().route("/hooks/git/{app}", post(hooks::git_post))
+    Router::new()
+        .route("/hooks/git/{app}", post(hooks::git_post))
+        .route("/status/{slug}", get(status::public_get))
 }
 
 /// The panel with session, CSRF and security headers applied to every route, plus the

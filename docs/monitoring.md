@@ -188,3 +188,36 @@ tails, database clients and one-off commands do. The terminal pages carry their 
   does not send one yet.
 - A recording sealed with the panel key is readable only while that key exists, like backups.
 - Recordings are kept until you remove them from the database. There is no retention yet.
+
+## Public status page
+
+An opt-in page for visitors without a login. An Owner or Admin turns it on at `/status` (the
+same permission as alert rules), picks a slug and a title, ticks the apps to show and types the
+name visitors see for each. The page is then served at `/status/<slug>`.
+
+What a visitor sees, per chosen app: the name you typed, the current state (operational,
+outage, or no recent data), the uptime over the last 90 days, and up to 5 recent incidents with
+UTC start and end times. Nothing else. There is no field for an app name, server name, host,
+address, image, container, metric value, rule or error text in the data the page is built from,
+and every value is HTML-escaped. The page has no form, link to the panel, script or cookie.
+
+How it is measured:
+
+- **State.** The newest `app_health_ok` sample. A sample older than 5 minutes, or none, shows
+  as "no recent data", never as operational.
+- **Uptime.** The monitor counts every health probe of a chosen app into one row per UTC day
+  (`status_daily`, kept 90 days). Uptime is healthy probes over all probes, rounded down to
+  two decimals. It starts counting when the app is chosen, and says "not enough data" until then.
+  The metrics table cannot answer for 90 days: it keeps raw samples 48 hours and hourly rows 30 days.
+- **Incidents.** Pairs of *firing* and *resolved* rows of the `app_health_ok` alert in the alert
+  history. They exist only while an enabled rule watches `app_health_ok` for that app (the
+  default rule does).
+
+Protections for an endpoint anyone can call: it answers 404 for an unknown slug and for a page
+that is switched off, with the same body; 60 requests per minute per client address, then 429
+with `Retry-After`; `Cache-Control: public, max-age=30` so a cache in front absorbs a flood;
+a content security policy that allows no script, `nosniff`, no framing and no referrer. Every
+change to the page is an audit entry (`status.page_set`, with the slug and the chosen app ids).
+
+Limits: one page per panel, and the rate limit is in memory, which is enough while the panel
+runs as one instance.

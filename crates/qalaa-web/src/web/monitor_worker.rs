@@ -13,6 +13,7 @@ use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::{
     Entity, HealthProbe, Sample, cutoffs, parse::parse_snapshot, restart_delta,
 };
+use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
 use uuid::Uuid;
 
@@ -47,6 +48,9 @@ async fn worker(st: AppState) {
         let now = now_secs();
         if now - last_prune >= PRUNE_EVERY_SECS {
             last_prune = now;
+            if let Err(e) = status_store::prune(&st.pool).await {
+                tracing::error!("status page retention failed: {e}");
+            }
             match mstore::rollup_and_prune(&st.pool, cutoffs(now), now).await {
                 Ok(p) => tracing::info!(
                     "metrics retention: {} rows rolled up, {} raw and {} hourly rows removed",
@@ -94,6 +98,17 @@ async fn collect(server: ServerRecord, probes: Vec<HealthProbe>, now: i64) -> Ve
     }
 }
 
+/// Counts each app health probe into the daily rows behind the public status page.
+async fn count_for_status_page(st: &AppState, samples: &[Sample]) {
+    for s in samples {
+        if let (Entity::App(id), "app_health_ok") = (&s.entity, s.metric)
+            && let Err(e) = status_store::record(&st.pool, *id, s.value >= 1.0).await
+        {
+            tracing::error!("monitoring: status page count of app {id} failed: {e}");
+        }
+    }
+}
+
 async fn round(st: &AppState) {
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
@@ -120,6 +135,7 @@ async fn round(st: &AppState) {
         if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
             tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
         }
+        count_for_status_page(st, &samples).await;
         let prefix = format!("container:{}/", server.id);
         let lowest = mstore::lowest_since(
             &st.pool,
