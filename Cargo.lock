@@ -3276,6 +3276,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qalaa-cli"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "qalaa-core"
 version = "0.1.0-alpha.1"
 dependencies = [

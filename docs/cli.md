@@ -1,0 +1,85 @@
+# Command line: `qalaa`
+
+A small client for the [API](api.md). It lets a terminal or a script list apps, deploy an image
+digest, roll back and read a deployment's status. It calls only endpoints that exist today.
+
+## Build
+
+```sh
+cargo build --release -p qalaa-cli      # target/release/qalaa
+```
+
+No OpenSSL: TLS is rustls. Prebuilt binaries are not part of the releases yet (see Gaps).
+
+## Configuration
+
+| Source | Used for |
+| --- | --- |
+| `QALAA_URL` | the panel address, `https://panel.example.com` |
+| `QALAA_TOKEN` | an API token (`qlk_...`), see [Tokens](api.md#tokens) |
+| `qalaa login` | saves both in a file, for later runs |
+
+The environment wins over the saved file. In CI set the two variables and skip `login`.
+
+```sh
+printf '%s' "$TOKEN" | qalaa login --url https://panel.example.com
+```
+
+`login` reads the token from **stdin**, never from an argument (arguments end up in shell
+history and the process list). Typed by hand, the token is shown as you type. It calls the API
+once and saves nothing if the token does not work.
+
+Rules the tool enforces:
+
+- The address must be `https`. `http` is accepted only for `localhost`, `127.0.0.1` and `[::1]`, so the token never crosses a network in clear text. No credentials, query or fragment in the address.
+- No redirect is followed, so the token cannot be sent to another address.
+- The token is never printed and never part of an error message. It travels only in the `Authorization` header.
+
+### Where the token is saved
+
+`credentials.json` in the config directory (override with `QALAA_CONFIG_DIR`):
+
+| OS | Directory | Protection |
+| --- | --- | --- |
+| Linux, macOS | `$XDG_CONFIG_HOME/qalaa` or `~/.config/qalaa` | directory `0700`, file `0600`; a file readable by others is refused |
+| Windows | `%APPDATA%\qalaa` | the per-user default ACL of the directory |
+
+Follow-up: the OS keychain (Keychain, Credential Manager, Secret Service) is not used yet. To
+remove a saved login, delete the file.
+
+## Commands
+
+```text
+qalaa login [--url URL]
+qalaa apps [--json]
+qalaa status APP [DEPLOYMENT] [--json]
+qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
+qalaa rollback APP --deployment ID [--key KEY] [--wait] [--timeout SECS]
+```
+
+- `APP` and `DEPLOYMENT` are ids (see `qalaa apps`).
+- `deploy` and `rollback` print only the deployment id on stdout, so `dep=$(qalaa deploy ...)` works.
+- `--key` is the idempotency key: a retried job with the same key does not deploy twice ([API](api.md#deploy)).
+- `--wait` polls every 2 seconds until the deployment ends. It exits `1` when the deployment fails or `--timeout` (default 600 seconds) passes.
+- `--json` prints the API answer as it is.
+
+```sh
+export QALAA_URL=https://panel.example.com QALAA_TOKEN=qlk_...
+dep=$(qalaa deploy "$APP_ID" --digest "$DIGEST" --key "$CI_PIPELINE_ID" --wait) || exit 1
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success |
+| 1 | failure: the server refused, cannot be reached, bad configuration, the deployment failed or timed out |
+| 2 | wrong command line |
+
+## Gaps
+
+- **`logs`**: the API has no endpoint for container logs, so there is no `qalaa logs`. It needs a server endpoint first.
+- **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
+- **Apps by name**: commands take ids; the API has no lookup by name.
+- **Binaries**: the release workflow builds `qalaa-web` and `qalaa-proxy` for Linux only. Adding `qalaa` there, and macOS and Windows builds, is a follow-up.
+- **OS keychain**: see above.
