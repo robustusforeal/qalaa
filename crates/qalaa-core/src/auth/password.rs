@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn short_password_is_refused() {
-        assert!(hash("short").is_err());
+        assert!(hash(&super::super::token::new_token().unwrap()[..5]).is_err());
     }
 
     #[test]
