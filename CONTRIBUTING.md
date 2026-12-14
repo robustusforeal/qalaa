@@ -18,7 +18,7 @@ git commit -s -m "fix: refuse empty host key pin"
 
 This appends a line such as `Signed-off-by: Your Name <you@example.com>`. Pull requests with unsigned commits cannot be merged. If you forgot, run `git rebase --signoff main` and push again.
 
-**No copied code.** Do not copy code from Coolify or from any project whose license is not compatible with AGPL-3.0. Ideas are fine, code is not.
+**No copied code.** Do not copy code from any project whose license is not compatible with AGPL-3.0. Ideas are fine, code is not.
 
 ## Build and test
 

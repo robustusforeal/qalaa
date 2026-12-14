@@ -1,4 +1,4 @@
-# Import from Coolify or Dokploy
+# Import from another panel
 
 Apps and their env variables can be brought over from another panel as a starting point. The
 parser is our own and reads only the documented JSON shapes below. Open **Apps**, then
@@ -27,14 +27,14 @@ unique index decides). A changed value in a re-imported file does not overwrite 
 ## Accepted shapes
 
 Detection is per application: an object with `dockerImage`, `appName` or `sourceType` is read as
-Dokploy, any other as Coolify.
+a project export, any other as an application list.
 
-**Dokploy** (a project list such as `project.all`, one project, or one application):
+**Project export** (a list of projects, one project, or one application):
 `name` (or `appName`), `sourceType` (must be `docker` or absent), `dockerImage`,
 `env` (one string of `KEY=value` lines), `ports[0].targetPort`. Applications are found under
 `applications`, also inside `environments[].applications`.
 
-**Coolify** (an application list such as the API `GET /api/v1/applications`, optionally with each
+**Application list** (an application list exported from the panel's API, optionally with each
 application's variables under `environment_variables` or `envs`, or `{"applications": [...]}`):
 `name`, `docker_registry_image_name`, `docker_registry_image_tag` (default `latest`),
 `ports_exposes` (the first port), `health_check_path`, and variables as `{key, value}` objects.

@@ -1,4 +1,4 @@
-//! Reading a Coolify or Dokploy export as a list of apps to register. This is our own
+//! Reading another panel's export as a list of apps to register. This is our own
 //! parser of the documented JSON shapes (see docs/import.md). It is pure: it reads text
 //! and returns a plan. Nothing here opens a network connection or touches a container.
 //! Env values stay inside the plan; they are never shown, logged or echoed back, and the
@@ -45,8 +45,8 @@ pub const UNPINNED_DIGEST: &str =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    Coolify,
-    Dokploy,
+    AppList,
+    ProjectExport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,8 +143,8 @@ fn keep_env(pairs: impl IntoIterator<Item = (String, String)>) -> (Vec<(String, 
     (out, dropped)
 }
 
-/// Dokploy keeps the env as one string of `KEY=value` lines.
-fn dokploy_env(o: &Value) -> Vec<(String, String)> {
+/// A project export keeps the env as one string of `KEY=value` lines.
+fn project_env(o: &Value) -> Vec<(String, String)> {
     text(o, "env")
         .map(|s| {
             s.lines()
@@ -158,8 +158,8 @@ fn dokploy_env(o: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Coolify lists variables as objects with `key` and `value`. Preview-only ones are left out.
-fn coolify_env(o: &Value) -> Vec<(String, String)> {
+/// An application list gives variables as objects with `key` and `value`. Preview-only ones are left out.
+fn app_list_env(o: &Value) -> Vec<(String, String)> {
     let list = ["environment_variables", "envs"]
         .iter()
         .find_map(|k| o.get(*k).and_then(Value::as_array));
@@ -181,9 +181,9 @@ fn source_of(o: &Value) -> Source {
         .iter()
         .any(|k| o.get(*k).is_some())
     {
-        Source::Dokploy
+        Source::ProjectExport
     } else {
-        Source::Coolify
+        Source::AppList
     }
 }
 
@@ -195,12 +195,12 @@ fn read_app(o: &Value) -> Result<(PlannedApp, usize), (&'static str, String)> {
     let fail = |r: &'static str| (r, lbl.clone());
     let raw_name = raw_name.ok_or_else(|| fail("import.skip.no_name"))?;
     let image = match src {
-        Source::Dokploy => {
+        Source::ProjectExport => {
             let docker = o.get("sourceType").and_then(Value::as_str) == Some("docker")
                 || o.get("sourceType").is_none();
             text(o, "dockerImage").filter(|_| docker).map(str::to_owned)
         }
-        Source::Coolify => text(o, "docker_registry_image_name").map(|n| {
+        Source::AppList => text(o, "docker_registry_image_name").map(|n| {
             match text(o, "docker_registry_image_tag") {
                 Some(t)
                     if !n.contains('@') && !n.rsplit('/').next().unwrap_or("").contains(':') =>
@@ -214,13 +214,13 @@ fn read_app(o: &Value) -> Result<(PlannedApp, usize), (&'static str, String)> {
     let image = image.ok_or_else(|| fail("import.skip.no_image"))?;
     let (repo, tag, digest) = split_image(&image).map_err(fail)?;
     let port = match src {
-        Source::Dokploy => port_of(
+        Source::ProjectExport => port_of(
             o.get("ports")
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())
                 .and_then(|p| p.get("targetPort")),
         ),
-        Source::Coolify => {
+        Source::AppList => {
             let first = text(o, "ports_exposes").and_then(|s| s.split(',').next());
             port_of(first.map(|s| Value::String(s.to_owned())).as_ref())
         }
@@ -230,8 +230,8 @@ fn read_app(o: &Value) -> Result<(PlannedApp, usize), (&'static str, String)> {
         .and_then(|h| parse_health_path(h).ok())
         .unwrap_or_else(|| "/".to_owned());
     let pairs = match src {
-        Source::Dokploy => dokploy_env(o),
-        Source::Coolify => coolify_env(o),
+        Source::ProjectExport => project_env(o),
+        Source::AppList => app_list_env(o),
     };
     let (env, dropped) = keep_env(pairs);
     Ok((
@@ -445,7 +445,7 @@ mod tests {
     use super::*;
     use crate::i18n::{AR_JSON, EN_JSON, parse as parse_catalog};
 
-    const COOLIFY: &str = r#"[
+    const APP_LIST: &str = r#"[
       {"uuid":"a1","name":"Web Shop","docker_registry_image_name":"ghcr.io/acme/web",
        "docker_registry_image_tag":"1.4","ports_exposes":"3000,3001","health_check_path":"/healthz",
        "environment_variables":[
@@ -456,7 +456,7 @@ mod tests {
       {"uuid":"a3","name":"Odd Port","docker_registry_image_name":"nginx","ports_exposes":"99999"}
     ]"#;
 
-    const DOKPLOY: &str = r#"[{"name":"Team","environments":[{"name":"production",
+    const PROJECT_EXPORT: &str = r#"[{"name":"Team","environments":[{"name":"production",
       "applications":[
         {"name":"API","appName":"team-api-x1","sourceType":"docker",
          "dockerImage":"registry.example.com:5000/acme/api:2.0","env":"API_URL=http://x\n# c\nMODE=live\nMODE=twice",
@@ -466,8 +466,8 @@ mod tests {
       "compose":[{"name":"stack"}],"postgres":[{"name":"db1"}]}]}]"#;
 
     #[test]
-    fn coolify_apps_are_read_and_the_unusable_are_skipped_with_a_reason() {
-        let p = parse(COOLIFY).unwrap();
+    fn app_list_apps_are_read_and_the_unusable_are_skipped_with_a_reason() {
+        let p = parse(APP_LIST).unwrap();
         assert_eq!(p.apps.len(), 1);
         let a = &p.apps[0];
         assert_eq!(a.name, "web-shop");
@@ -484,8 +484,8 @@ mod tests {
     }
 
     #[test]
-    fn dokploy_projects_environments_and_env_text_are_read() {
-        let p = parse(DOKPLOY).unwrap();
+    fn project_export_projects_environments_and_env_text_are_read() {
+        let p = parse(PROJECT_EXPORT).unwrap();
         let names: Vec<_> = p.apps.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["api", "pinned"]);
         let api = &p.apps[0];
@@ -546,7 +546,7 @@ mod tests {
         let vault =
             SecretBox::from_key_bytes(&crate::auth::token::random_bytes::<32>().unwrap()).unwrap();
         let (user, other, server) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        let p = parse(COOLIFY).unwrap();
+        let p = parse(APP_LIST).unwrap();
         let s = seal_plan(&vault, user, server, 1000, &p.apps).unwrap();
         assert!(!s.contains("prod"));
         let (srv, apps) = open_plan(&vault, user, 1000, &s).unwrap();

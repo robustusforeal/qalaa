@@ -1,4 +1,4 @@
-//! Import from a Coolify or Dokploy export: paste, preview, apply. Apps are only
+//! Import from another panel's export: paste, preview, apply. Apps are only
 //! registered (database rows). Nothing is deployed, started or fetched, and env values
 //! are never shown: the preview shows counts, and the plan reaches the apply step as a
 //! sealed field bound to the user. Needs the same permission as creating an app.

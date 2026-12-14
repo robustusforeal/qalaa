@@ -41,7 +41,7 @@ Implemented and covered by unit tests (not yet run against a real production ser
 - [x] Owner-only container terminal with every session audited
 - [x] Adopt a container that already runs on a server as an app. Registration only: the container is not stopped, renamed or relabelled, its env is not read, and the first deploy replaces it
 - [x] Opt-in public status page for the apps you choose: state, 90 day uptime and recent incidents, no login, nothing internal ([docs/monitoring.md](docs/monitoring.md#public-status-page))
-- [x] Import apps from a Coolify or Dokploy export: preview first, registration only (nothing deployed or fetched), env values sealed, safe to repeat ([docs/import.md](docs/import.md))
+- [x] Import apps from another panel's export: preview first, registration only (nothing deployed or fetched), env values sealed, safe to repeat ([docs/import.md](docs/import.md))
 - [x] Arabic (RTL) and English, with a CI check for missing translation keys
 
 Planned: workspace as code, an API.
