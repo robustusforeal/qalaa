@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn every_link_points_at_a_registered_route() {
-        let routes = include_str!("mod.rs");
+        let routes = include_str!(concat!("mod", ".rs"));
         for h in hrefs() {
             assert!(routes.contains(&format!("\"{h}\"")), "{h} has no route");
         }
