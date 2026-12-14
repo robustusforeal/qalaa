@@ -451,6 +451,7 @@ mod tests {
                 session: None,
                 csrf: "t".into(),
                 ip: "203.0.113.9".into(),
+                side: Default::default(),
             };
             let resp = confirm_page(&cx, &row, &target, None, StatusCode::OK);
             let bytes = rt

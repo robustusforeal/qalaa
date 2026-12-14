@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::backups;
-use qalaa_core::home::{HomeSummary, attention, setup_steps};
+use qalaa_core::home::{HomeSummary, attention, setup_steps, steps_left};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::{apps, store};
 
@@ -48,6 +48,25 @@ async fn summary(st: &AppState) -> Result<HomeSummary, sqlx::Error> {
             .filter(|t| is_stale(t.enabled, t.next_run_at, now))
             .count(),
     })
+}
+
+/// Setup steps still open, from four plain counts. The sidebar asks on every page, so
+/// this reads counts and never lists rows. Same rule as the home page: `steps_left`.
+pub async fn setup_left(pool: &sqlx::PgPool) -> Result<usize, sqlx::Error> {
+    let (servers, apps, targets, users): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM servers), (SELECT count(*) FROM apps), \
+         (SELECT count(*) FROM backup_targets t JOIN apps a ON a.id = t.app_id), \
+         (SELECT count(*) FROM users)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(steps_left(&HomeSummary {
+        servers: servers as usize,
+        apps: apps as usize,
+        backup_targets: targets as usize,
+        users: users as usize,
+        ..HomeSummary::default()
+    }))
 }
 
 pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
@@ -120,7 +139,7 @@ fn render(l: Locale, s: &HomeSummary) -> String {
     format!(
         "<section><h3>{}</h3><ul>{counts}</ul></section>\
          <section><h3>{}</h3>{attn}</section>\
-         <section><h3>{} ({done}/{})</h3><ol>{guide}</ol></section>",
+         <section id=\"setup\"><h3>{} ({done}/{})</h3><ol>{guide}</ol></section>",
         esc(&t(l, "home.counts")),
         esc(&t(l, "home.attention")),
         esc(&t(l, "home.setup")),

@@ -104,6 +104,11 @@ pub fn setup_steps(s: &HomeSummary) -> Vec<SetupStep> {
     ]
 }
 
+/// How many setup steps are still open. The sidebar shows this next to the guide link.
+pub fn steps_left(s: &HomeSummary) -> usize {
+    setup_steps(s).iter().filter(|x| !x.done).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +148,13 @@ mod tests {
         let done: Vec<bool> = setup_steps(&s(1, 0, 1, 1)).iter().map(|x| x.done).collect();
         assert_eq!(done, vec![true, false, true, false]);
         assert!(setup_steps(&s(1, 1, 1, 2)).iter().all(|x| x.done));
+    }
+
+    #[test]
+    fn steps_left_counts_the_open_steps() {
+        assert_eq!(steps_left(&s(0, 0, 0, 1)), 4);
+        assert_eq!(steps_left(&s(1, 0, 1, 1)), 2);
+        assert_eq!(steps_left(&s(1, 1, 1, 2)), 0);
     }
 
     #[test]

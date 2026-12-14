@@ -5,6 +5,8 @@ use axum::response::{IntoResponse, Response};
 use qalaa_core::appearance::{Appearance, Density, Theme};
 use qalaa_core::i18n::{Locale, t};
 
+use super::sidebar::SIDE_MARK;
+
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -19,6 +21,10 @@ pub fn esc(s: &str) -> String {
     }
     o
 }
+
+/// The default policy plus our own scripts, for pages that carry the sidebar.
+const SIDE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
+    form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The page text for one appearance. The theme and density become fixed words on `<html>`,
 /// the accent a validated color inside the stylesheet, the name escaped text.
@@ -42,12 +48,23 @@ pub fn page_html(
     } else {
         esc(ap.name())
     };
+    // A sidebar sits beside the page; the small bar before sign-in stays in the header.
+    let (side, bar, open, close) = if nav.starts_with(SIDE_MARK) {
+        (
+            format!("<script src=\"/sidebar.js\"></script>{nav}"),
+            "",
+            "<div class=\"shell\">",
+            "</div>",
+        )
+    } else {
+        (String::new(), nav, "", "")
+    };
     format!(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"{theme}{density}><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{title} - {app}</title><style>{css}</style></head><body><main>\
-         <header><div><h1>{app}</h1></div>{nav}</header><h2>{title}</h2>{body}\
-         <footer>{footer}</footer></main></body></html>",
+         <title>{title} - {app}</title><style>{css}</style></head><body>{open}{side}<main>\
+         <header><div><h1>{app}</h1></div>{bar}</header><h2>{title}</h2>{body}\
+         <footer>{footer}</footer></main>{close}</body></html>",
         lang = locale.code(),
         dir = locale.dir(),
         title = esc(&t(locale, title_key)),
@@ -66,6 +83,13 @@ pub fn page(
 ) -> Response {
     let html = page_html(&super::appearance::current(), locale, title_key, nav, body);
     let mut r = (status, html).into_response();
+    if nav.starts_with(SIDE_MARK) {
+        // The sidebar script is a file of ours; the default policy allows no script at all.
+        r.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(SIDE_CSP),
+        );
+    }
     r.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -160,6 +184,19 @@ mod tests {
         let d = page_html(&Appearance::default(), Locale::Ar, "error.title", "", "");
         assert!(!d.contains(" data-theme=\"") && !d.contains(" data-density=\""));
         assert!(d.contains("dir=\"rtl\"") && d.contains("--accent:#2f6fdb;"));
+    }
+
+    #[test]
+    fn a_sidebar_moves_beside_the_page_and_the_small_bar_stays_in_the_header() {
+        let ap = Appearance::default();
+        let side = format!("{SIDE_MARK} aria-label=\"m\"></nav>");
+        let h = page_html(&ap, Locale::En, "error.title", &side, "");
+        assert!(h.contains(
+            "<div class=\"shell\"><script src=\"/sidebar.js\"></script><nav class=\"side\""
+        ));
+        assert!(h.contains("</main></div>") && !h.contains("</h1></div><nav"));
+        let bar = page_html(&ap, Locale::En, "error.title", "<nav>x</nav>", "");
+        assert!(bar.contains("</div><nav>x</nav></header>") && !bar.contains("sidebar.js"));
     }
 
     #[test]

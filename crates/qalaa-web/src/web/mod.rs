@@ -35,6 +35,7 @@ mod s3;
 mod secrets;
 mod servers;
 mod sessions;
+mod sidebar;
 mod sparkline;
 mod state;
 mod status;
@@ -119,6 +120,7 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/templates", get(templates::list_get))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/logs.js", get(logs::script_get))
+        .route("/sidebar.js", get(sidebar::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))

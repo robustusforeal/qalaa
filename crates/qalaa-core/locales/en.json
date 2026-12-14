@@ -844,5 +844,18 @@
   "sessions.end_others": "End all other sessions",
   "sessions.ended": "The session ended.",
   "sessions.ended_others": "All other sessions ended.",
-  "sessions.empty": "No other sessions are active."
+  "sessions.empty": "No other sessions are active.",
+  "side.label": "Main menu",
+  "side.toggle": "Collapse or expand the menu",
+  "side.servers": "Servers",
+  "side.deploy": "Deploy",
+  "side.observe": "Observe",
+  "side.settings": "Settings",
+  "side.terminal_sessions": "Terminal recordings",
+  "side.templates": "Templates",
+  "side.import": "Import",
+  "side.databases": "Databases",
+  "side.status": "Status page",
+  "side.steps_left": "steps left",
+  "side.help": "Help"
 }

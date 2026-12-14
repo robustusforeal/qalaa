@@ -844,5 +844,18 @@
   "sessions.end_others": "إنهاء جميع الجلسات الأخرى",
   "sessions.ended": "انتهت الجلسة.",
   "sessions.ended_others": "انتهت جميع الجلسات الأخرى.",
-  "sessions.empty": "لا توجد جلسات أخرى نشطة."
+  "sessions.empty": "لا توجد جلسات أخرى نشطة.",
+  "side.label": "القائمة الرئيسية",
+  "side.toggle": "طي القائمة أو توسيعها",
+  "side.servers": "الخوادم",
+  "side.deploy": "النشر",
+  "side.observe": "المتابعة",
+  "side.settings": "الإعدادات",
+  "side.terminal_sessions": "تسجيلات الطرفية",
+  "side.templates": "القوالب",
+  "side.import": "استيراد",
+  "side.databases": "قواعد البيانات",
+  "side.status": "صفحة الحالة",
+  "side.steps_left": "خطوات متبقية",
+  "side.help": "المساعدة"
 }

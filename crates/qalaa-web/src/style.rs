@@ -88,6 +88,45 @@ padding:.6rem;block-size:30em;max-inline-size:100%;overflow:auto;white-space:pre
 font-family:ui-monospace,monospace;font-size:.9rem;outline:none;border-radius:var(--r)}\
 pre#term:focus{border-color:var(--accent);outline:3px solid var(--focus);outline-offset:2px}\
 svg{color:var(--accent);vertical-align:middle}\
+.shell{display:flex;align-items:flex-start;min-block-size:100vh}\
+.shell>main{flex:1 1 auto;min-inline-size:0}\
+nav.side{flex:0 0 15rem;position:sticky;inset-block-start:0;max-block-size:100vh;overflow-y:auto;\
+display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:space-between;\
+gap:.5rem;padding:.5rem;background:var(--surface);border-inline-end:1px solid var(--border);\
+min-block-size:100vh}\
+.side ul{list-style:none;margin:0;padding:0}\
+.side .gh{margin:.75rem .5rem .25rem;font-size:.8rem;font-weight:600;color:var(--muted);\
+text-transform:uppercase;letter-spacing:.04em}\
+.side a,.side button{display:flex;align-items:center;gap:.6rem;inline-size:100%;min-block-size:44px;\
+padding-inline:.6rem;border:0;border-inline-start:3px solid transparent;border-radius:var(--r);\
+background:transparent;color:var(--text);font:inherit;font-weight:500;text-align:start;\
+text-decoration:none;cursor:pointer}\
+.side a:hover,.side button:hover{background:var(--bg);box-shadow:none}\
+.side a[aria-current=page]{background:var(--bg);font-weight:700;border-inline-start-color:var(--accent)}\
+.side :focus-visible{outline-offset:-3px}\
+.side [hidden]{display:none}\
+.side .ic{flex:none}\
+.side .out{margin:0}\
+.side .badge{margin-inline-start:auto;min-inline-size:1.5rem;padding:0 .4rem;border-radius:1rem;\
+background:var(--accent);color:var(--accent-ink);font-size:.8rem;font-weight:700;text-align:center}\
+.sr,html[data-side=min] .side .lbl{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;\
+clip-path:inset(50%);white-space:nowrap}\
+html[data-side=min] nav.side{flex-basis:4rem}\
+html[data-side=min] .side .gh{margin-block:.25rem;border-block-start:1px solid var(--border)}\
+html[data-side=min] .side .badge{position:absolute;margin:0;min-inline-size:0;padding:0 .25rem;\
+transform:translate(.9rem,-.8rem)}\
+.side .fold-ic{transition:transform .15s}\
+html[dir=rtl] .side .fold-ic{transform:scaleX(-1)}\
+html[data-side=min] .side .fold-ic{transform:scaleX(-1)}\
+html[dir=rtl][data-side=min] .side .fold-ic{transform:none}\
+@media (max-width:40rem){.shell{flex-direction:column;align-items:stretch}\
+nav.side{position:static;flex-basis:auto;max-block-size:none;min-block-size:0;border-inline-end:0;\
+border-block-end:1px solid var(--border)}\
+.side ul,.side #side-body{display:flex;flex-wrap:wrap}\
+.side .grp{display:flex;flex-wrap:wrap;align-items:center}\
+.side a,.side button{inline-size:auto}\
+.side .fold{display:none}\
+html[data-side=min] .side .lbl{position:static;inline-size:auto;block-size:auto;clip-path:none}}\
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}";
 
 /// The whole stylesheet for the chosen appearance.

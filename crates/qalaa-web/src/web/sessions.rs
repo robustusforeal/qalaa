@@ -171,6 +171,7 @@ mod tests {
             session: None,
             csrf: "csrf-value".into(),
             ip: "127.0.0.1".into(),
+            side: Default::default(),
         }
     }
 

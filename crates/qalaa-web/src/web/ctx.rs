@@ -32,6 +32,14 @@ pub struct Ctx {
     /// Token to embed in forms: session-bound when logged in, double-submit otherwise.
     pub csrf: String,
     pub ip: String,
+    /// What the sidebar needs besides the role: the page being shown and the setup steps left.
+    pub side: Side,
+}
+
+#[derive(Clone, Default)]
+pub struct Side {
+    pub path: String,
+    pub setup_left: usize,
 }
 
 /// `Set-Cookie` value. Always HttpOnly and SameSite=Strict.
@@ -226,11 +234,24 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         req = Request::from_parts(parts, Body::from(bytes));
     }
 
+    let side = Side {
+        path: req.uri().path().to_owned(),
+        setup_left: match &session {
+            Some(a) if a.info.stage == store::Stage::Full => {
+                super::home::setup_left(&st.pool).await.unwrap_or_else(|e| {
+                    tracing::error!("setup steps count failed: {e}");
+                    0
+                })
+            }
+            _ => 0,
+        },
+    };
     req.extensions_mut().insert(Ctx {
         locale,
         session,
         csrf: csrf.clone(),
         ip,
+        side,
     });
     let mut resp = next.run(req).await;
     if new_csrf_cookie {

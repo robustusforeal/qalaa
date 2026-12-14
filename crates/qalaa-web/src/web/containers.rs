@@ -350,6 +350,7 @@ mod tests {
             locale: Locale::En,
             csrf: "tok".into(),
             ip: "203.0.113.9".into(),
+            side: Default::default(),
             session: None,
         }
     }

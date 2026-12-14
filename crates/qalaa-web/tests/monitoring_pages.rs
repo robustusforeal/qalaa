@@ -64,6 +64,7 @@ impl Fixture {
             locale: Locale::En,
             csrf: "t".into(),
             ip: "203.0.113.9".into(),
+            side: Default::default(),
             session: Some(Authed {
                 id_hash: self.id_hash,
                 info: SessionInfo {
@@ -140,7 +141,7 @@ async fn the_monitoring_pages_render_for_a_viewer_and_show_the_default_rules() {
     for path in ["/monitoring", "/monitoring/rules", "/monitoring/history"] {
         let (s, html) = f.get(Role::Viewer, path).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert!(html.contains("<nav>"), "{path}");
+        assert!(html.contains("<nav"), "{path}");
     }
     let (_, rules) = f.get(Role::Viewer, "/monitoring/rules").await;
     assert!(rules.contains("Disk use") && rules.contains("Days left on the TLS certificate"));

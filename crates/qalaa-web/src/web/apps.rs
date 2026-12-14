@@ -602,6 +602,7 @@ mod tests {
             locale: Locale::En,
             csrf: "t".into(),
             ip: "203.0.113.9".into(),
+            side: Default::default(),
             session: None,
         };
         let tpl = templates::find("searxng").unwrap();

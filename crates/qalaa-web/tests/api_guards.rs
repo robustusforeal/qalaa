@@ -197,6 +197,7 @@ fn full_session(role: Role) -> Ctx {
         locale: Locale::En,
         csrf: "t".into(),
         ip: "203.0.113.9".into(),
+        side: Default::default(),
         session: Some(Authed {
             id_hash: [0; 32],
             info: SessionInfo {

@@ -173,7 +173,8 @@ pub fn clear_session_cookie(st: &AppState) -> String {
     expired_cookie(SESSION_COOKIE, st.cfg.cookie_secure)
 }
 
-/// Navigation bar for a full session. Logout is a POST form with the CSRF token.
+/// The sidebar for a full session (logout is a POST form with the CSRF token), or just the
+/// language link before sign-in.
 pub fn nav(cx: &Ctx) -> String {
     let l = cx.locale;
     let Some(a) = cx.session.as_ref().filter(|a| a.info.stage == Stage::Full) else {
@@ -183,68 +184,5 @@ pub fn nav(cx: &Ctx) -> String {
             esc(&t(l, "nav.language"))
         );
     };
-    let users = if policy::allowed(a.info.role, Action::ManageUsers) {
-        format!("<a href=\"/users\">{}</a> ", esc(&t(l, "nav.users")))
-    } else {
-        String::new()
-    };
-    let users = if policy::allowed(a.info.role, Action::ManageAlerts) {
-        format!(
-            "{users}<a href=\"/alerts\">{}</a> ",
-            esc(&t(l, "nav.alerts"))
-        )
-    } else {
-        users
-    };
-    let users = if policy::allowed(a.info.role, Action::ViewLogs) {
-        format!(
-            "{users}<a href=\"/activity\">{}</a> ",
-            esc(&t(l, "nav.activity"))
-        )
-    } else {
-        users
-    };
-    let users = if policy::allowed(a.info.role, Action::ManageAppearance) {
-        format!(
-            "{users}<a href=\"/settings/appearance\">{}</a> ",
-            esc(&t(l, "nav.appearance"))
-        )
-    } else {
-        users
-    };
-    let users = if policy::allowed(a.info.role, Action::ManageTokens) {
-        format!(
-            "{users}<a href=\"/settings/tokens\">{}</a> ",
-            esc(&t(l, "nav.tokens"))
-        )
-    } else {
-        users
-    };
-    let users = format!(
-        "{users}<a href=\"/settings/sessions\">{}</a> ",
-        esc(&t(l, "nav.sessions"))
-    );
-    let users = if policy::allowed(a.info.role, Action::OpenTerminal) {
-        format!(
-            "{users}<a href=\"/terminal\">{}</a> ",
-            esc(&t(l, "nav.terminal"))
-        )
-    } else {
-        users
-    };
-    format!(
-        "<nav><a href=\"/home\">{home}</a> <a href=\"/\">{servers}</a> <a href=\"/apps\">{apps}</a> <a href=\"/registries\">{registries}</a> <a href=\"/backups\">{backups}</a> <a href=\"/monitoring\">{monitoring}</a> {users}<a href=\"?lang={other}\">{lang}</a> \
-         <form method=\"post\" action=\"/logout\" style=\"display:inline\">\
-         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button type=\"submit\">{out}</button></form></nav>",
-        home = esc(&t(l, "nav.home")),
-        servers = esc(&t(l, "nav.servers")),
-        apps = esc(&t(l, "nav.apps")),
-        registries = esc(&t(l, "nav.registries")),
-        backups = esc(&t(l, "nav.backups")),
-        monitoring = esc(&t(l, "nav.monitoring")),
-        other = l.other().code(),
-        lang = esc(&t(l, "nav.language")),
-        csrf = esc(&cx.csrf),
-        out = esc(&t(l, "nav.logout")),
-    )
+    super::sidebar::render(l, a.info.role, &cx.side.path, cx.side.setup_left, &cx.csrf)
 }
