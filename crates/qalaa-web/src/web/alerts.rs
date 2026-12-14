@@ -326,6 +326,7 @@ impl Alerts {
     }
 
     pub async fn send(&self, mail: &Mail) -> Result<(), String> {
+        qalaa_core::egress::check().map_err(str::to_owned)?;
         let smtp = self.smtp.as_ref().ok_or("alerts are off")?;
         let mut b = Message::builder()
             .from(smtp.from.clone())

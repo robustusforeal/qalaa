@@ -180,6 +180,25 @@ pub async fn create_owner(
     Ok(SetupOutcome::Created(id))
 }
 
+/// The built-in demo user. A viewer whose stored hash is not a valid password hash, so no
+/// password can ever match it: the only way in is the demo sign-in button.
+pub const DEMO_USERNAME: &str = "demo";
+
+/// Creates the demo user when missing and returns its id.
+pub async fn ensure_demo_user(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, '!', 'viewer') \
+         ON CONFLICT (username) DO NOTHING",
+    )
+    .bind(DEMO_USERNAME)
+    .execute(pool)
+    .await?;
+    sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(DEMO_USERNAME)
+        .fetch_one(pool)
+        .await
+}
+
 // ---- sessions --------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

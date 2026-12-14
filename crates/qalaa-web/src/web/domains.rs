@@ -48,6 +48,9 @@ fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
 // ---- DNS -------------------------------------------------------------------
 
 async fn resolve(name: &str) -> HashSet<IpAddr> {
+    if qalaa_core::egress::check().is_err() {
+        return HashSet::new();
+    }
     if let Ok(ip) = name.parse::<IpAddr>() {
         return HashSet::from([ip]);
     }

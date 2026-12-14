@@ -100,7 +100,7 @@ pub fn origin_ok(headers: &HeaderMap) -> bool {
         .is_some_and(|h| !h.is_empty() && h.eq_ignore_ascii_case(host))
 }
 
-fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bool) {
+pub(super) fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bool) {
     let from_query = query.and_then(|q| {
         q.split('&').find_map(|kv| match kv {
             "lang=en" => Some(Locale::En),

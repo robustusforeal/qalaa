@@ -26,6 +26,8 @@ pub struct Config {
     pub build_concurrency: usize,
     /// The panel's own SSH private key. Created on first need; the one path everything uses.
     pub ssh_key_path: PathBuf,
+    /// `QALAA_DEMO`: public read-only demo. See docs/demo.md.
+    pub demo: bool,
 }
 
 impl Default for Config {
@@ -38,6 +40,7 @@ impl Default for Config {
             invite_ttl: Duration::from_secs(72 * 3600),
             build_concurrency: 2,
             ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
+            demo: false,
         }
     }
 }
@@ -55,6 +58,7 @@ impl Config {
         Self {
             cookie_secure: env_bool("QALAA_COOKIE_SECURE", true),
             trust_proxy: env_bool("QALAA_TRUST_PROXY", false),
+            demo: env_bool("QALAA_DEMO", false),
             build_concurrency: std::env::var("QALAA_BUILD_CONCURRENCY")
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
@@ -118,6 +122,8 @@ pub struct AppState {
     pub status_limiter: Arc<FailureLimiter>,
     /// Searches per signed-in user.
     pub search_limiter: Arc<FailureLimiter>,
+    /// Requests per client address in demo mode.
+    pub demo_limiter: Arc<FailureLimiter>,
     /// Wakes the build worker when a build is queued.
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
@@ -145,6 +151,7 @@ impl AppState {
             api_limiter: Arc::new(FailureLimiter::new(20, window)),
             status_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             search_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
+            demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
             terminal_slots: Arc::new(tokio::sync::Semaphore::new(TERMINAL_SESSIONS)),

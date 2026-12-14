@@ -111,6 +111,7 @@ impl Handler for ProbeHandler {
 /// Connects once without trusting anything and returns the host key fingerprint
 /// (`SHA256:...`) for the operator to confirm and pin.
 pub async fn fetch_host_key_fingerprint(host: &str, port: u16) -> Result<String, RuntimeError> {
+    qalaa_core::egress::check().map_err(|m| RuntimeError::Connection(m.into()))?;
     let addr = target::resolve_checked(host, port).await?;
     let seen = Arc::new(std::sync::Mutex::new(None));
     let config = Arc::new(client::Config {
@@ -195,6 +196,8 @@ impl SshDocker {
         limit: Duration,
         pty: Option<(u32, u32)>,
     ) -> Result<(client::Handle<PinnedHandler>, russh::Channel<client::Msg>), RuntimeError> {
+        // The one place every command, log stream and terminal dials from.
+        qalaa_core::egress::check().map_err(|m| RuntimeError::Connection(m.into()))?;
         let passphrase = match &self.keys.passphrase_file {
             Some(p) => Some(read_trimmed(p)?),
             None => None,

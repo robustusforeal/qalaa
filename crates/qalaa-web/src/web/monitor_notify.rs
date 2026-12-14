@@ -22,6 +22,9 @@ pub struct SystemResolver;
 
 impl Resolve for SystemResolver {
     async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
+        if let Err(m) = qalaa_core::egress::check() {
+            return Err(std::io::Error::other(m));
+        }
         Ok(tokio::net::lookup_host((host, port))
             .await?
             .map(|a| a.ip())
@@ -73,6 +76,7 @@ fn https_only(url: &str) -> Result<&str, String> {
 /// One JSON POST to a public address: the address is checked now and the connection goes
 /// to the addresses that check approved. No redirects, no proxy, short timeouts.
 async fn post_json(url: &str, headers: &[(&str, String)], body: String) -> Result<(), String> {
+    qalaa_core::egress::check().map_err(str::to_owned)?;
     let (parsed, addrs) = webhook::check(url, &SystemResolver)
         .await
         .map_err(|e| e.to_string())?;

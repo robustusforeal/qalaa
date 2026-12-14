@@ -17,6 +17,7 @@ mod common;
 mod containers;
 mod ctx;
 mod databases;
+mod demo;
 mod deploy;
 mod domains;
 mod health;
@@ -70,6 +71,7 @@ pub fn routes() -> Router<AppState> {
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/logout", post(auth::logout_post))
+        .route("/demo/enter", post(auth::demo_enter_post))
         .route("/2fa/verify", get(auth::verify_get).post(auth::verify_post))
         .route("/2fa/enrol", get(auth::enrol_get).post(auth::enrol_post))
         .route(
@@ -220,11 +222,17 @@ pub fn hook_routes() -> Router<AppState> {
 /// webhook route, which has its own signature check, and `/api/v1`, which accepts only a
 /// bearer token and never reads a cookie.
 pub fn app(state: AppState) -> Router {
-    routes()
+    let demo = state.cfg.demo;
+    let router = routes()
         .layer(middleware::from_fn_with_state(state.clone(), ctx::ctx_mw))
         .merge(hook_routes())
         .merge(api::routes())
-        .with_state(state)
+        .with_state(state.clone());
+    if demo {
+        // Outermost, so it also covers the webhook and API routes that skip the panel layer.
+        return router.layer(middleware::from_fn_with_state(state, demo::gate_mw));
+    }
+    router
 }
 
 /// Starts the build worker. Call once, after migrations.

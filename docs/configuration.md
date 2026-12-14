@@ -17,6 +17,7 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_TRUST_PROXY` | no | `false` | When `true`, the client IP (for rate limits and the audit log) is the right-most `X-Forwarded-For` entry. Set it only when exactly one reverse proxy sits in front and always adds that header, otherwise clients can forge their address. Same value forms as above. |
 | `QALAA_SSH_KEY_PATH` | no | `/var/lib/qalaa/ssh/target_ed25519` | Where the panel's own SSH private key lives. Created with mode 600 the first time an Owner or Admin opens the key page. See [install.md](install.md). |
 | `QALAA_BUILD_CONCURRENCY` | no | `2` | Builds that may run at once across apps, from 1 to 8. A value outside the range is clamped, and a value that is not a number falls back to 2. See [builds.md](builds.md). |
+| `QALAA_DEMO` | no | `false` | Public read-only demo. Every write is refused on the server, no outgoing connection is opened, and no worker starts. Never set it on a panel that manages real servers. See [demo.md](demo.md). Same value forms as above. |
 | `QALAA_SMTP_URL` | no | none | SMTP server for email alerts, for example `smtps://user:PASSWORD@mail.example.com:465`. It holds a password: prefer `QALAA_SMTP_URL_FILE`. Alerts stay off unless this and `QALAA_ALERT_TO` are both set. |
 | `QALAA_SMTP_URL_FILE` | no | none | Path of a file that holds the SMTP URL. Used only when `QALAA_SMTP_URL` is not set. |
 | `QALAA_ALERT_TO` | no | none | Alert recipients, separated by commas. |

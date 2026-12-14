@@ -68,6 +68,7 @@ fn complete_xml(parts: &[(u32, String)]) -> String {
 
 impl S3Store {
     pub async fn connect(cfg: &StorageConfig) -> Result<Self, StoreError> {
+        qalaa_core::egress::check().map_err(fail)?;
         let v = &cfg.view;
         let (host, port) =
             split_endpoint(&v.endpoint).ok_or_else(|| fail("the endpoint is not valid"))?;

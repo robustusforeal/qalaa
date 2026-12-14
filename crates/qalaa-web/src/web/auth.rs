@@ -86,7 +86,7 @@ fn digest_label(normalized: &str) -> String {
     format!("unknown:{:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3])
 }
 
-fn login_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
+fn login_page(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
     let inner = format!(
         "{}{}{}{}",
@@ -114,8 +114,38 @@ fn login_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response
         status,
         "login.title",
         &nav(cx),
-        &form("/login", &cx.csrf, &inner),
+        &format!("{}{}", form("/login", &cx.csrf, &inner), demo_entry(st, cx)),
     )
+}
+
+/// The sign-in button of the public demo. Empty outside demo mode.
+fn demo_entry(st: &AppState, cx: &Ctx) -> String {
+    if !st.cfg.demo {
+        return String::new();
+    }
+    form("/demo/enter", &cx.csrf, &submit(cx.locale, "demo.enter"))
+}
+
+/// Signs the visitor in as the built-in read-only demo user. Not a password login: the
+/// demo user has no usable password.
+pub async fn demo_enter_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+) -> Response {
+    if !st.cfg.demo {
+        return not_found(cx.locale);
+    }
+    let id = match store::ensure_demo_user(&st.pool).await {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::error!("demo user unavailable: {e}");
+            return internal(cx.locale);
+        }
+    };
+    match start_session(&st, id, Stage::Full, cx.session.as_ref()).await {
+        Ok(c) => with_cookies(redirect("/"), &[c]),
+        Err(()) => internal(cx.locale),
+    }
 }
 
 // ---- setup -----------------------------------------------------------------
@@ -290,7 +320,7 @@ pub async fn login_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     if matches!(store::user_count(&st.pool).await, Ok(0)) {
         return redirect("/setup");
     }
-    login_page(&cx, StatusCode::OK, None)
+    login_page(&st, &cx, StatusCode::OK, None)
 }
 
 pub async fn login_post(
@@ -302,7 +332,12 @@ pub async fn login_post(
     let uk = user_key(&f.username);
     let tried = digest_label(&uk["user:".len()..]);
     if !reserve(&st, &ik, &uk, &tried).await {
-        return login_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
+        return login_page(
+            &st,
+            &cx,
+            StatusCode::TOO_MANY_REQUESTS,
+            Some("login.too_many"),
+        );
     }
     let user = match store::find_user_by_name(&st.pool, &uk["user:".len()..]).await {
         Ok(u) => u,
@@ -330,7 +365,7 @@ pub async fn login_post(
             serde_json::json!({ "account": account, "stage": "password" }),
         )
         .await;
-        return login_page(&cx, StatusCode::UNAUTHORIZED, Some("login.error"));
+        return login_page(&st, &cx, StatusCode::UNAUTHORIZED, Some("login.error"));
     };
     // A never-enrolled account can only enrol in the session born from its setup token or
     // invite. Knowing the password alone must not let anyone choose its second factor.
@@ -345,7 +380,12 @@ pub async fn login_post(
         )
         .await;
         // Reached only after the password verified, so naming the real cause leaks nothing.
-        return login_page(&cx, StatusCode::UNAUTHORIZED, Some("login.not_enrolled"));
+        return login_page(
+            &st,
+            &cx,
+            StatusCode::UNAUTHORIZED,
+            Some("login.not_enrolled"),
+        );
     }
     refund(&st, &ik, &uk);
     match start_session(&st, u.id, Stage::PasswordOk, cx.session.as_ref()).await {

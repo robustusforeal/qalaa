@@ -888,5 +888,11 @@
   "search.group.domains": "Domains",
   "search.group.actions": "Quick actions",
   "search.act.deploy": "Deploy",
-  "search.act.logs": "Logs of"
+  "search.act.logs": "Logs of",
+  "demo.banner": "You're looking at a demo. Install Qalaa on your own server with one command.",
+  "demo.banner.link": "Install guide",
+  "demo.enter": "Continue to the demo",
+  "demo.disabled.title": "Disabled in the demo",
+  "demo.disabled": "Disabled in the demo. Nothing can be changed here. Install Qalaa on your own server to use this.",
+  "demo.back": "Back to the panel"
 }

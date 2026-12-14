@@ -8,6 +8,7 @@ pub mod build;
 pub mod build_flow;
 pub mod database;
 pub mod deploy;
+pub mod egress;
 pub mod home;
 pub mod home_cards;
 pub mod i18n;

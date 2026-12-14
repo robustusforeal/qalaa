@@ -32,6 +32,13 @@ mod server {
         let cfg = Config::from_env();
         cfg.validate(addr)?;
 
+        if cfg.demo {
+            // Before anything else can dial out. The one way back is a restart without the flag.
+            qalaa_core::egress::disable();
+            qalaa_core::store::ensure_demo_user(&pool).await?;
+            tracing::warn!("DEMO MODE: read only, outgoing connections and workers are off");
+        }
+
         let stale = qalaa_core::apps::fail_interrupted(&pool).await?;
         if stale > 0 {
             tracing::warn!(
@@ -55,10 +62,19 @@ mod server {
                 shell,
             ))
             .with_state(leptos);
-        let state = AppState::new(pool, vault, cfg).with_alerts(web::Alerts::from_env());
-        web::start_build_worker(state.clone()).await?;
-        web::start_backup_worker(state.clone()).await?;
-        web::start_monitor_worker(state.clone()).await?;
+        let demo = cfg.demo;
+        let alerts = if demo {
+            web::Alerts::disabled()
+        } else {
+            web::Alerts::from_env()
+        };
+        let state = AppState::new(pool, vault, cfg).with_alerts(alerts);
+        // The workers reach servers, S3 and webhooks: none of them starts in the demo.
+        if !demo {
+            web::start_build_worker(state.clone()).await?;
+            web::start_backup_worker(state.clone()).await?;
+            web::start_monitor_worker(state.clone()).await?;
+        }
         let app = web::app(state).fallback_service(not_found);
 
         tracing::info!("listening on {addr}");
