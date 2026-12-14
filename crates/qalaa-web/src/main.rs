@@ -6,9 +6,29 @@ mod server {
 
     use leptos::prelude::*;
     use qalaa_core::auth::crypto::SecretBox;
+    use qalaa_core::demo;
     use qalaa_core::secret::Secret;
     use qalaa_web::shell;
     use qalaa_web::web::{self, AppState, Config};
+
+    /// `qalaa-web demo-seed`: wipes the demo data and writes it again. Only when `QALAA_DEMO=1`
+    /// and the database holds no user but the demo viewer, because it deletes what is there.
+    async fn demo_seed(
+        pool: &sqlx::PgPool,
+        vault: &SecretBox,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if !Config::from_env().demo {
+            return Err("demo-seed needs QALAA_DEMO=1".into());
+        }
+        if !demo::seed::is_demo_database(pool).await? {
+            return Err("this database has real users: demo-seed refuses to wipe it".into());
+        }
+        let r = demo::seed::seed(pool, vault, demo::tasks::unix_now())
+            .await
+            .map_err(|e| e.to_string())?;
+        println!("demo seeded: {r:?}");
+        Ok(())
+    }
 
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::fmt()
@@ -26,6 +46,10 @@ mod server {
         qalaa_core::db::migrate(&pool).await?;
         web::load_appearance(&pool).await?;
 
+        if std::env::args().nth(1).as_deref() == Some("demo-seed") {
+            return demo_seed(&pool, &vault).await;
+        }
+
         // Loopback by default: put a TLS proxy in front before exposing the panel.
         let bind = std::env::var("QALAA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
         let addr: SocketAddr = bind.parse()?;
@@ -37,9 +61,21 @@ mod server {
             qalaa_core::egress::disable();
             qalaa_core::store::ensure_demo_user(&pool).await?;
             tracing::warn!("DEMO MODE: read only, outgoing connections and workers are off");
+            // A first start of an empty demo fills itself; a panel that has real users never does.
+            if demo::seed::is_empty(&pool).await? && demo::seed::is_demo_database(&pool).await? {
+                let r = demo::seed::seed(&pool, &vault, demo::tasks::unix_now())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                tracing::info!("demo seeded: {} servers, {} apps", r.servers, r.apps);
+            }
         }
 
-        let stale = qalaa_core::apps::fail_interrupted(&pool).await?;
+        // The sample deployment of the demo stays "deploying"; a real panel closes it.
+        let stale = if cfg.demo {
+            0
+        } else {
+            qalaa_core::apps::fail_interrupted(&pool).await?
+        };
         if stale > 0 {
             tracing::warn!(
                 "{stale} deploy(s) were interrupted by the last stop and are marked failed"
@@ -74,6 +110,9 @@ mod server {
             web::start_build_worker(state.clone()).await?;
             web::start_backup_worker(state.clone()).await?;
             web::start_monitor_worker(state.clone()).await?;
+        }
+        if demo {
+            tokio::spawn(demo::tasks::run(state.pool.clone(), state.vault.clone()));
         }
         let app = web::app(state).fallback_service(not_found);
 

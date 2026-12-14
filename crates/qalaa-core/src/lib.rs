@@ -7,6 +7,8 @@ pub mod backup;
 pub mod build;
 pub mod build_flow;
 pub mod database;
+#[cfg(feature = "db")]
+pub mod demo;
 pub mod deploy;
 pub mod egress;
 pub mod home;

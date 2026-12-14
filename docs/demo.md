@@ -1,6 +1,6 @@
 # Demo mode
 
-`QALAA_DEMO=1` turns the panel into a public, read-only demo. A visitor opens every page and changes nothing. This page is the guarantee and the list of places that enforce it. This is phase 1 (enforcement). The sample data, the metrics generator and the nightly reset come later.
+`QALAA_DEMO=1` turns the panel into a public, read-only demo. A visitor opens every page and changes nothing. This page is the guarantee and the list of places that enforce it. Phase 1 is the enforcement. Phase 2 is the sample data, the metrics generator, the canned logs and the nightly reset (the sections near the end).
 
 Never set it on a panel that manages real servers. Use a database of its own.
 
@@ -37,3 +37,58 @@ Registry pulls, git clones and webhooks to a git host all run on a target server
 - `crates/qalaa-web/tests/demo_routes.rs` reads the route tables in `web/mod.rs` and `web/api.rs`, and sends every write route to a demo router. It fails if a route is registered in any other file.
 - `crates/qalaa-web/tests/demo_flow.rs` (needs `QALAA_TEST_DATABASE_URL`) covers the sign-in button, the viewer, and that the entry does not exist outside demo mode.
 - Unit tests of the gate and the banner are in `web/demo.rs`.
+
+## Sample data (phase 2)
+
+The content lives in one file, `crates/qalaa-core/src/demo/content.rs`: 12 servers in 3 regions, 15 apps (one failed, one deploying, three managed databases), domains with certificates, four backup targets with 30 days of history (the newest backups of one fail), a firing monitor, alert channels, a status page and 30 days of activity. Every host ends in `.demo.invalid`, a reserved name that no lookup can resolve. Every key, token and password is random, made at seed time with the panel's own vault. None is written in the source, and nothing real is ever stored.
+
+On the home page "Needs attention" shows two items: the failed backup and the app whose health monitor fires.
+
+### Run it locally with one command
+
+```sh
+export QALAA_DATABASE_URL=postgres://qalaa:qalaa@localhost:5432/qalaa_demo   # a database of its own
+export QALAA_SECRET_KEY=$(head -c 32 /dev/urandom | base64)
+QALAA_DEMO=1 qalaa-web
+```
+
+The first start of an empty demo database seeds itself. To wipe and fill it again by hand:
+
+```sh
+QALAA_DEMO=1 qalaa-web demo-seed
+```
+
+`demo-seed` refuses unless `QALAA_DEMO=1`, and refuses when the database holds any user other than the demo viewer, so it cannot empty a real panel by mistake. It runs in one transaction: either the whole demo is replaced or nothing changes. It prints the counts and exits, so it also works as a container health or reset command.
+
+### Moving charts
+
+In demo mode one background task writes a sample of CPU, memory, disk, server reachability, app health and certificate days every minute for every server, through the same `monitor::insert_samples` path the real worker uses. It opens no connection but the panel's own database. The numbers come from `demo/wave.rs`: a daily rhythm, a slow wander and occasional spikes, a pure function of the time, so the 30 days of history written at seed time (hourly rows beyond 48 hours, raw rows inside) join the live samples without a seam. One server runs hot. Short outages and failed probes appear in the history only, so the live view stays green.
+
+### Canned logs
+
+The app log page shows generated sample lines instead of calling SSH, and the log of a failed deployment shows the text stored with the sample deployment. The web terminal stays refused, and so does live log following (a WebSocket). Neither writes an audit row.
+
+### Nightly reset
+
+The panel reseeds itself every day at 03:00 UTC while it runs in demo mode (the same task as the samples, so the two never overlap). No timer is needed. To reset from outside, for example on every deploy, run the seed in the container:
+
+```sh
+docker exec qalaa-demo qalaa-web demo-seed
+```
+
+or a systemd timer:
+
+```ini
+# /etc/systemd/system/qalaa-demo-reset.timer
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+[Install]
+WantedBy=timers.target
+```
+
+with a service whose `ExecStart` is the `docker exec` line above. The reset keeps the demo viewer and its sessions, so a visitor who is signed in stays signed in.
+
+### Tests
+
+- `qalaa-core` unit tests: the number generator (bounded 0 to 100, repeatable, spikes happen, smooth), the content invariants (unique names, the reserved domain, nothing that looks like a key) and the fleet.
+- `crates/qalaa-core/tests/demo_seed.rs` (needs `QALAA_TEST_DATABASE_URL`): counts after a seed, one or two "Needs attention" items, 30-day uptime, a live tick, and that seeding twice gives the same counts.

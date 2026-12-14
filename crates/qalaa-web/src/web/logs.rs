@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::actions;
-use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::common::{audit, authorize, internal, nav, need_full, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, esc, page};
 use super::servers::docker_of;
@@ -100,7 +100,12 @@ pub async fn logs_get(
     Query(q): Query<TailQuery>,
 ) -> Response {
     let resource = format!("app:{id}");
-    let a = match authorize(&st, &cx, Action::ViewLogs, &resource).await {
+    // The demo shows canned text to its viewer, who may not read real logs.
+    let a = match if st.cfg.demo {
+        need_full(&cx)
+    } else {
+        authorize(&st, &cx, Action::ViewLogs, &resource).await
+    } {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -140,28 +145,37 @@ pub async fn logs_get(
             &format!("<p>{}</p>", esc(&t(l, "logs.no_container"))),
         );
     };
-    let server = match store::get_server(&st.pool, app.server_id).await {
-        Ok(Some(s)) => s,
-        Ok(None) => return not_found(l),
-        Err(e) => {
-            tracing::error!("logs: server lookup failed: {e}");
-            return internal(l);
+    let logs = if st.cfg.demo {
+        // No SSH and no audit row: the demo reads and writes nothing outside its own database.
+        let now = qalaa_core::demo::tasks::unix_now();
+        qalaa_ssh::LogText {
+            text: qalaa_core::demo::canned::app_log(&app.name, tail, now),
+            truncated: false,
         }
-    };
-    audit(
-        &st,
-        who(a),
-        actions::LOGS_VIEW,
-        &resource,
-        Outcome::Success,
-        serde_json::json!({ "server": server.name, "container": container, "tail": tail }),
-    )
-    .await;
-    let logs = match docker_of(&server).container_logs(&container, tail).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("logs of {container} on {} not read: {e}", server.name);
-            return shown(StatusCode::BAD_GATEWAY, &tail_text, &alert(l, "logs.error"));
+    } else {
+        let server = match store::get_server(&st.pool, app.server_id).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return not_found(l),
+            Err(e) => {
+                tracing::error!("logs: server lookup failed: {e}");
+                return internal(l);
+            }
+        };
+        audit(
+            &st,
+            who(a),
+            actions::LOGS_VIEW,
+            &resource,
+            Outcome::Success,
+            serde_json::json!({ "server": server.name, "container": container, "tail": tail }),
+        )
+        .await;
+        match docker_of(&server).container_logs(&container, tail).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("logs of {container} on {} not read: {e}", server.name);
+                return shown(StatusCode::BAD_GATEWAY, &tail_text, &alert(l, "logs.error"));
+            }
         }
     };
     let note = if logs.truncated {

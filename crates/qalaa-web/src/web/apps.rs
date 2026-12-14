@@ -490,7 +490,7 @@ pub async fn detail_get(
     let rows: String = history
         .iter()
         .map(|d| {
-            let why = match (&d.error_code, can_manage) {
+            let why = match (&d.error_code, can_manage || st.cfg.demo) {
                 (Some(code), true) => format!(
                     "{}<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}\n{}</pre></details>",
                     esc(&t(l, &format!("deploy.code.{code}"))),
