@@ -220,6 +220,10 @@ pub fn nav(cx: &Ctx) -> String {
     } else {
         users
     };
+    let users = format!(
+        "{users}<a href=\"/settings/sessions\">{}</a> ",
+        esc(&t(l, "nav.sessions"))
+    );
     let users = if policy::allowed(a.info.role, Action::OpenTerminal) {
         format!(
             "{users}<a href=\"/terminal\">{}</a> ",

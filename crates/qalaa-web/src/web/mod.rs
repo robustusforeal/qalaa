@@ -34,6 +34,7 @@ mod rollback;
 mod s3;
 mod secrets;
 mod servers;
+mod sessions;
 mod sparkline;
 mod state;
 mod status;
@@ -185,6 +186,12 @@ pub fn routes() -> Router<AppState> {
             get(tokens::get).post(tokens::create_post),
         )
         .route("/settings/tokens/{id}/revoke", post(tokens::revoke_post))
+        .route("/settings/sessions", get(sessions::get))
+        .route(
+            "/settings/sessions/end-others",
+            post(sessions::end_others_post),
+        )
+        .route("/settings/sessions/{handle}/end", post(sessions::end_post))
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))

@@ -291,6 +291,106 @@ pub async fn revoke_session(pool: &PgPool, id_hash: &[u8]) -> Result<(), sqlx::E
     Ok(())
 }
 
+/// One of a user's own sessions, as shown on the sessions page. `handle` is a one-way
+/// public label derived from the stored hash: it names the row but is never a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionItem {
+    pub handle: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub current: bool,
+}
+
+/// SQL for the public handle: 16 hex chars of SHA-256 over a fixed label plus the stored hash.
+macro_rules! handle_sql {
+    () => {
+        "encode(substr(sha256(convert_to('qalaa.session-handle', 'UTF8') || id_hash), 1, 8), 'hex')"
+    };
+}
+
+/// True for the shape `list_user_sessions` hands out; anything else cannot name a session.
+pub fn is_session_handle(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The user's own live full sessions, newest activity first.
+pub async fn list_user_sessions(
+    pool: &PgPool,
+    user_id: Uuid,
+    current: &[u8],
+    idle_secs: f64,
+    absolute_secs: f64,
+) -> Result<Vec<SessionItem>, sqlx::Error> {
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        handle_sql!(),
+        " AS handle, id_hash = $2 AS current,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created,
+                to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS seen
+         FROM sessions
+         WHERE user_id = $1 AND stage = 'full'
+           AND last_seen_at > now() - make_interval(secs => $3)
+           AND created_at   > now() - make_interval(secs => $4)
+         ORDER BY last_seen_at DESC"
+    ))
+    .bind(user_id)
+    .bind(current)
+    .bind(idle_secs)
+    .bind(absolute_secs)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(SessionItem {
+                handle: r.try_get("handle")?,
+                created_at: r.try_get("created")?,
+                last_seen_at: r.try_get("seen")?,
+                current: r.try_get("current")?,
+            })
+        })
+        .collect()
+}
+
+/// Ends one of the user's own sessions other than the current one. A handle that is
+/// unknown, belongs to someone else or is the current session all give `false`.
+pub async fn revoke_user_session(
+    pool: &PgPool,
+    user_id: Uuid,
+    handle: &str,
+    current: &[u8],
+) -> Result<bool, sqlx::Error> {
+    if !is_session_handle(handle) {
+        return Ok(false);
+    }
+    let done = sqlx::query(concat!(
+        "DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2 AND ",
+        handle_sql!(),
+        " = $3"
+    ))
+    .bind(user_id)
+    .bind(current)
+    .bind(handle)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Ends every session of the user except the current one. Returns how many ended.
+pub async fn revoke_other_sessions(
+    pool: &PgPool,
+    user_id: Uuid,
+    current: &[u8],
+) -> Result<u64, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2")
+            .bind(user_id)
+            .bind(current)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+    )
+}
+
 /// Records that this session just proved its user again (password or second factor).
 pub async fn mark_reauth(pool: &PgPool, id_hash: &[u8]) -> Result<bool, sqlx::Error> {
     Ok(
@@ -570,4 +670,18 @@ pub async fn remove_server(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error>
         .await?
         .rows_affected();
     Ok(n == 1)
+}
+
+#[cfg(test)]
+mod session_handle_tests {
+    use super::is_session_handle;
+
+    #[test]
+    fn only_sixteen_lowercase_hex_chars_name_a_session() {
+        assert!(is_session_handle("0123456789abcdef"));
+        assert!(!is_session_handle("0123456789ABCDEF"));
+        assert!(!is_session_handle("0123456789abcde"));
+        assert!(!is_session_handle("0123456789abcdeg"));
+        assert!(!is_session_handle(""));
+    }
 }

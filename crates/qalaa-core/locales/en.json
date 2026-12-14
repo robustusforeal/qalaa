@@ -830,5 +830,17 @@
   "import.skip.no_name": "It has no name",
   "import.skip.duplicate_in_file": "Another entry in the file gives the same app name",
   "import.skip.unsupported": "Compose stacks and databases are not imported",
-  "import.skip.exists": "An app with this name already exists"
+  "import.skip.exists": "An app with this name already exists",
+  "nav.sessions": "Sessions",
+  "sessions.title": "My sessions",
+  "sessions.intro": "The browsers and devices signed in to your account. End any you do not recognise.",
+  "sessions.col.started": "Started",
+  "sessions.col.seen": "Last seen",
+  "sessions.col.handle": "Reference",
+  "sessions.current": "This session",
+  "sessions.end": "End session",
+  "sessions.end_others": "End all other sessions",
+  "sessions.ended": "The session ended.",
+  "sessions.ended_others": "All other sessions ended.",
+  "sessions.empty": "No other sessions are active."
 }

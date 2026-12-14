@@ -44,6 +44,7 @@ Implemented and covered by unit tests (not yet run against a real production ser
 - [x] Import apps from another panel's export: preview first, registration only (nothing deployed or fetched), env values sealed, safe to repeat ([docs/import.md](docs/import.md))
 - [x] Arabic (RTL) and English, with a CI check for missing translation keys
 - [x] `qalaa` command line tool for the API: `login`, `apps`, `status`, `deploy`, `rollback` ([docs/cli.md](docs/cli.md))
+- [x] See and end your own sessions: list with the current one marked, end one or all others ([docs/sessions.md](docs/sessions.md))
 
 Planned: workspace as code, an API.
 

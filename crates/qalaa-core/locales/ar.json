@@ -830,5 +830,17 @@
   "import.skip.no_name": "لا اسم له",
   "import.skip.duplicate_in_file": "عنصر آخر في الملف يعطي اسم التطبيق نفسه",
   "import.skip.unsupported": "حزم Compose وقواعد البيانات لا تُستورد",
-  "import.skip.exists": "يوجد تطبيق بهذا الاسم"
+  "import.skip.exists": "يوجد تطبيق بهذا الاسم",
+  "nav.sessions": "الجلسات",
+  "sessions.title": "جلساتي",
+  "sessions.intro": "المتصفحات والأجهزة المسجّل دخولها إلى حسابك. أنهِ أي جلسة لا تعرفها.",
+  "sessions.col.started": "بدأت",
+  "sessions.col.seen": "آخر نشاط",
+  "sessions.col.handle": "المرجع",
+  "sessions.current": "هذه الجلسة",
+  "sessions.end": "إنهاء الجلسة",
+  "sessions.end_others": "إنهاء جميع الجلسات الأخرى",
+  "sessions.ended": "انتهت الجلسة.",
+  "sessions.ended_others": "انتهت جميع الجلسات الأخرى.",
+  "sessions.empty": "لا توجد جلسات أخرى نشطة."
 }
