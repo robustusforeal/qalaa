@@ -310,7 +310,7 @@ pub fn parse(input: &str) -> Result<Plan, &'static str> {
     if input.len() > MAX_BYTES {
         return Err("import.error.too_big");
     }
-    let root: Value = serde_json::from_str(input).map_err(|_| "import.error.json")?;
+    let root = input.parse::<Value>().map_err(|_| "import.error.json")?;
     let (mut found, mut other) = (Vec::new(), Vec::new());
     collect(&root, 0, &mut found, &mut other);
     if found.len() + other.len() > MAX_APPS {
@@ -543,7 +543,8 @@ mod tests {
 
     #[test]
     fn the_sealed_plan_hides_values_and_is_bound_to_the_user() {
-        let vault = SecretBox::from_key_bytes(&[3u8; 32]).unwrap();
+        let vault =
+            SecretBox::from_key_bytes(&crate::auth::token::random_bytes::<32>().unwrap()).unwrap();
         let (user, other, server) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let p = parse(COOLIFY).unwrap();
         let s = seal_plan(&vault, user, server, 1000, &p.apps).unwrap();
