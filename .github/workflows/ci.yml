@@ -64,6 +64,13 @@ jobs:
           cargo test -p qalaa-core i18n
           cargo test -p qalaa-web --test i18n_keys
 
+  deploy-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Test deploy action
+        run: node --test .github/actions/deploy/index.test.js
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,27 @@
+name: Qalaa Deploy
+description: Deploy an image digest to a Qalaa app and wait for its result
+inputs:
+  url:
+    description: HTTPS URL of the Qalaa panel
+    required: true
+  token:
+    description: Qalaa API token from a GitHub Actions secret
+    required: true
+  app:
+    description: Qalaa app UUID
+    required: true
+  digest:
+    description: Image digest (sha256 followed by 64 hex characters)
+    required: true
+  timeout:
+    description: Maximum wait in seconds
+    required: false
+    default: '600'
+outputs:
+  deployment:
+    description: Deployment UUID
+  url:
+    description: Link to the app page in Qalaa
+runs:
+  using: node24
+  main: index.js

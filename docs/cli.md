@@ -76,6 +76,8 @@ dep=$(qalaa deploy "$APP_ID" --digest "$DIGEST" --key "$CI_PIPELINE_ID" --wait) 
 | 1 | failure: the server refused, cannot be reached, bad configuration, the deployment failed or timed out |
 | 2 | wrong command line |
 
+GitHub Actions users can use the [deploy action](../.github/actions/deploy/README.md) to call the same API and fail the job when a deployment fails.
+
 ## Gaps
 
 - **`logs`**: the API has no endpoint for container logs, so there is no `qalaa logs`. It needs a server endpoint first.
