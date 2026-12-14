@@ -29,7 +29,8 @@ async fn state(demo: bool) -> AppState {
     };
     AppState::new(
         pool,
-        SecretBox::from_key_bytes(&[9u8; 32]).expect("key"),
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap())
+            .expect("key"),
         cfg,
     )
 }
@@ -119,7 +120,8 @@ async fn the_demo_user_has_no_password_that_works() {
         .unwrap()
         .expect("exists");
     assert_eq!(u.role, qalaa_core::role::Role::Viewer);
-    for guess in ["", "!", "demo", "a-long-test-password"] {
+    let random = qalaa_core::auth::token::new_token().unwrap();
+    for guess in ["", "!", store::DEMO_USERNAME, random.as_str()] {
         assert!(!qalaa_core::auth::password::verify(guess, &u.password_hash));
     }
     // Idempotent.
