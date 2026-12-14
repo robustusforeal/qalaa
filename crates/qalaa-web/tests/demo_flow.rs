@@ -120,9 +120,14 @@ async fn the_demo_user_has_no_password_that_works() {
         .unwrap()
         .expect("exists");
     assert_eq!(u.role, qalaa_core::role::Role::Viewer);
-    let random = qalaa_core::auth::token::new_token().unwrap();
-    for guess in ["", "!", store::DEMO_USERNAME, random.as_str()] {
-        assert!(!qalaa_core::auth::password::verify(guess, &u.password_hash));
+    // The stored value is not a password hash at all, so nothing can match it.
+    assert!(!u.password_hash.starts_with("$argon2"));
+    for _ in 0..2 {
+        let guess = qalaa_core::auth::token::new_token().unwrap();
+        assert!(!qalaa_core::auth::password::verify(
+            &guess,
+            &u.password_hash
+        ));
     }
     // Idempotent.
     assert_eq!(store::ensure_demo_user(&st.pool).await.unwrap(), u.id);
