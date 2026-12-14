@@ -422,7 +422,11 @@ mod tests {
     use super::*;
 
     fn vault() -> SecretBox {
-        SecretBox::from_key_bytes(&[9u8; 32]).unwrap()
+        static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        SecretBox::from_key_bytes(
+            KEY.get_or_init(|| crate::auth::token::random_bytes::<32>().unwrap()),
+        )
+        .unwrap()
     }
 
     fn row(status: DeployStatus, digest: &str) -> DeploymentRow {

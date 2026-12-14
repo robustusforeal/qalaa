@@ -64,7 +64,9 @@ mod tests {
     use super::*;
 
     fn sb() -> SecretBox {
-        SecretBox::from_key_bytes(&[7u8; 32]).unwrap()
+        static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        let key = KEY.get_or_init(|| super::super::token::random_bytes::<32>().unwrap());
+        SecretBox::from_key_bytes(key).unwrap()
     }
 
     #[test]
@@ -92,6 +94,8 @@ mod tests {
 
     #[test]
     fn bad_key_length_is_refused() {
-        assert!(SecretBox::from_key_bytes(&[1u8; 16]).is_err());
+        assert!(
+            SecretBox::from_key_bytes(&super::super::token::random_bytes::<16>().unwrap()).is_err()
+        );
     }
 }

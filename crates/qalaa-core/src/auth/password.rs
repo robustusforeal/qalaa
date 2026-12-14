@@ -43,7 +43,11 @@ pub fn verify(password: &str, phc: &str) -> bool {
 /// Burns the same time as a real verification, for logins naming an unknown user.
 pub fn verify_dummy(password: &str) {
     static DUMMY: OnceLock<String> = OnceLock::new();
-    let phc = DUMMY.get_or_init(|| hash("dummy-password-for-timing").unwrap_or_default());
+    let phc = DUMMY.get_or_init(|| {
+        super::token::new_token()
+            .and_then(|p| hash(&p))
+            .unwrap_or_default()
+    });
     let _ = verify(password, phc);
 }
 
@@ -53,10 +57,12 @@ mod tests {
 
     #[test]
     fn hash_is_argon2id_and_verifies() {
-        let h = hash("correct horse battery").unwrap();
+        let pw = super::super::token::new_token().unwrap();
+        let wrong = super::super::token::new_token().unwrap();
+        let h = hash(&pw).unwrap();
         assert!(h.starts_with("$argon2id$"));
-        assert!(verify("correct horse battery", &h));
-        assert!(!verify("wrong horse battery!", &h));
+        assert!(verify(&pw, &h));
+        assert!(!verify(&wrong, &h));
     }
 
     #[test]
@@ -66,6 +72,9 @@ mod tests {
 
     #[test]
     fn garbage_hash_never_verifies() {
-        assert!(!verify("whatever-long-password", "not-a-phc-string"));
+        assert!(!verify(
+            &super::super::token::new_token().unwrap(),
+            "not-a-phc-string"
+        ));
     }
 }

@@ -22,7 +22,11 @@ pub async fn pool() -> PgPool {
 }
 
 pub fn vault() -> SecretBox {
-    SecretBox::from_key_bytes(&[5u8; 32]).unwrap()
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    SecretBox::from_key_bytes(
+        KEY.get_or_init(|| qalaa_core::auth::token::random_bytes::<32>().unwrap()),
+    )
+    .unwrap()
 }
 
 /// A fresh server and app with unique names, so tests never collide.

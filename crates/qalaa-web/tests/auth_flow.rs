@@ -20,7 +20,11 @@ use qalaa_web::web::{AppState, Config, app};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const PW: &str = "a-long-test-password";
+/// Random per run, so no password literal flows into a hash call.
+fn pw() -> &'static str {
+    static PW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PW.get_or_init(|| qalaa_core::auth::token::new_token().unwrap())
+}
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -40,7 +44,8 @@ async fn env() -> Env {
         .execute(&pool)
         .await
         .expect("wipe");
-    let vault = SecretBox::from_key_bytes(&[9u8; 32]).expect("key");
+    let vault = SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap())
+        .expect("key");
     let state = AppState::new(pool.clone(), vault, Config::default());
     Env {
         pool,
@@ -160,7 +165,7 @@ async fn make_user(e: &Env, name: &str, role: Role) -> (Uuid, Vec<u8>) {
         "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id",
     )
     .bind(name)
-    .bind(password::hash(PW).unwrap())
+    .bind(password::hash(pw()).unwrap())
     .bind(role.as_str())
     .fetch_one(&e.pool)
     .await
@@ -174,7 +179,7 @@ async fn make_user(e: &Env, name: &str, role: Role) -> (Uuid, Vec<u8>) {
 
 async fn full_login(e: &Env, name: &str, secret: &[u8]) -> Client {
     let mut c = Client::new(&e.state);
-    assert_eq!(c.login(name, PW).await.location(), "/2fa/verify");
+    assert_eq!(c.login(name, pw()).await.location(), "/2fa/verify");
     c.get("/2fa/verify").await;
     let code = totp::code_now(secret).unwrap();
     assert_eq!(
@@ -200,8 +205,8 @@ async fn setup_creates_the_owner_once_then_is_404() {
             &[
                 ("token", "nope"),
                 ("username", "boss"),
-                ("password", PW),
-                ("confirm", PW),
+                ("password", pw()),
+                ("confirm", pw()),
             ],
         )
         .await;
@@ -214,8 +219,8 @@ async fn setup_creates_the_owner_once_then_is_404() {
             &[
                 ("token", "the-setup-token"),
                 ("username", "boss"),
-                ("password", PW),
-                ("confirm", PW),
+                ("password", pw()),
+                ("confirm", pw()),
             ],
         )
         .await;
@@ -246,8 +251,8 @@ async fn setup_creates_the_owner_once_then_is_404() {
             &[
                 ("token", "the-setup-token"),
                 ("username", "x1x"),
-                ("password", PW),
-                ("confirm", PW),
+                ("password", pw()),
+                ("confirm", pw()),
             ],
         )
         .await;
@@ -274,7 +279,7 @@ async fn wrong_password_and_wrong_totp_get_the_same_message() {
     );
 
     let mut c = Client::new(&e.state);
-    assert_eq!(c.login("alice", PW).await.location(), "/2fa/verify");
+    assert_eq!(c.login("alice", pw()).await.location(), "/2fa/verify");
     c.get("/2fa/verify").await;
     let good = totp::code_now(&secret).unwrap();
     let bad = if good == "000000" { "000001" } else { "000000" };
@@ -303,7 +308,7 @@ async fn failed_logins_trigger_the_rate_limit() {
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     }
     let blocked = c
-        .post("/login", &[("username", "bob"), ("password", PW)])
+        .post("/login", &[("username", "bob"), ("password", pw())])
         .await;
     assert_eq!(
         blocked.status,
@@ -371,7 +376,11 @@ async fn invites_are_single_use_and_expire() {
     let ok = c
         .post(
             "/invite/good-invite",
-            &[("username", "newbie"), ("password", PW), ("confirm", PW)],
+            &[
+                ("username", "newbie"),
+                ("password", pw()),
+                ("confirm", pw()),
+            ],
         )
         .await;
     assert_eq!(ok.location(), "/2fa/enrol");
@@ -393,7 +402,7 @@ async fn invites_are_single_use_and_expire() {
     let r = again
         .post(
             "/invite/old-invite",
-            &[("username", "late"), ("password", PW), ("confirm", PW)],
+            &[("username", "late"), ("password", pw()), ("confirm", pw())],
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
@@ -411,7 +420,7 @@ async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
         "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id",
     )
     .bind(name)
-    .bind(password::hash(PW).unwrap())
+    .bind(password::hash(pw()).unwrap())
     .bind(role.as_str())
     .fetch_one(&e.pool)
     .await
@@ -424,7 +433,7 @@ async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment(
     let e = env().await;
     make_unenrolled(&e, "pending1", Role::Admin).await;
     let mut c = Client::new(&e.state);
-    let r = c.login("pending1", PW).await;
+    let r = c.login("pending1", pw()).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     assert!(r.body.contains(&t(Locale::Ar, "login.not_enrolled")));
     assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
@@ -452,7 +461,7 @@ async fn a_new_invite_resets_an_unenrolled_account_and_the_invite_session_can_en
     let ok = c
         .post(
             "/invite/redo",
-            &[("username", "half"), ("password", PW), ("confirm", PW)],
+            &[("username", "half"), ("password", pw()), ("confirm", pw())],
         )
         .await;
     assert_eq!(ok.location(), "/2fa/enrol");
@@ -473,7 +482,11 @@ async fn a_new_invite_resets_an_unenrolled_account_and_the_invite_session_can_en
     let r = x
         .post(
             "/invite/evil",
-            &[("username", "owner2"), ("password", PW), ("confirm", PW)],
+            &[
+                ("username", "owner2"),
+                ("password", pw()),
+                ("confirm", pw()),
+            ],
         )
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
@@ -537,7 +550,7 @@ async fn a_totp_code_cannot_be_replayed_and_recovery_codes_work_once() {
         .unwrap();
     // First login with the recovery code.
     let mut c = Client::new(&e.state);
-    c.login("dave", PW).await;
+    c.login("dave", pw()).await;
     c.get("/2fa/verify").await;
     assert_eq!(
         c.post("/2fa/verify", &[("code", &code)]).await.location(),
@@ -545,7 +558,7 @@ async fn a_totp_code_cannot_be_replayed_and_recovery_codes_work_once() {
     );
     // Second use of the same code is refused.
     let mut c2 = Client::new(&e.state);
-    c2.login("dave", PW).await;
+    c2.login("dave", pw()).await;
     c2.get("/2fa/verify").await;
     assert_eq!(
         c2.post("/2fa/verify", &[("code", &code)]).await.status,
@@ -558,7 +571,7 @@ async fn a_totp_code_cannot_be_replayed_and_recovery_codes_work_once() {
         "/"
     );
     let mut c3 = Client::new(&e.state);
-    c3.login("dave", PW).await;
+    c3.login("dave", pw()).await;
     c3.get("/2fa/verify").await;
     assert_eq!(
         c3.post("/2fa/verify", &[("code", &good)]).await.status,
