@@ -1,0 +1,177 @@
+//! Hand-rolled argument parsing: five commands do not need a parser dependency.
+
+use crate::CliError;
+use std::collections::HashMap;
+use std::time::Duration;
+
+pub const USAGE: &str = "\
+qalaa: command line for the Qalaa /api/v1
+
+Usage:
+  qalaa login [--url URL]                 read a token from stdin, check it, save it
+  qalaa apps [--json]                     list apps
+  qalaa status APP [DEPLOYMENT] [--json]  an app with its latest deployments, or one deployment
+  qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
+  qalaa rollback APP --deployment ID [--key KEY] [--wait] [--timeout SECS]
+
+Environment:
+  QALAA_URL      panel address, e.g. https://panel.example.com
+  QALAA_TOKEN    API token (takes precedence over the saved one)
+  QALAA_CONFIG_DIR  where `login` saves the token
+
+Exit code: 0 success, 1 failure, 2 wrong usage.
+";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Login {
+        url: Option<String>,
+    },
+    Apps {
+        json: bool,
+    },
+    Status {
+        app: String,
+        deployment: Option<String>,
+        json: bool,
+    },
+    Deploy {
+        app: String,
+        digest: String,
+        key: Option<String>,
+        wait: Option<Duration>,
+    },
+    Rollback {
+        app: String,
+        deployment: String,
+        key: Option<String>,
+        wait: Option<Duration>,
+    },
+}
+
+struct Parsed {
+    pos: Vec<String>,
+    opts: HashMap<String, String>,
+}
+
+impl Parsed {
+    fn flag(&self, name: &str) -> bool {
+        self.opts.contains_key(name)
+    }
+    fn value(&self, name: &str) -> Option<String> {
+        self.opts.get(name).cloned()
+    }
+    fn required(&self, name: &str) -> Result<String, CliError> {
+        self.value(name)
+            .ok_or_else(|| CliError::Usage(format!("--{name} is required")))
+    }
+    /// `Some(timeout)` when `--wait` was given.
+    fn wait(&self) -> Result<Option<Duration>, CliError> {
+        if !self.flag("wait") {
+            return Ok(None);
+        }
+        let secs = match self.value("timeout") {
+            None => 600,
+            Some(t) => t
+                .parse::<u64>()
+                .ok()
+                .filter(|s| *s > 0)
+                .ok_or_else(|| CliError::Usage("--timeout is a number of seconds".into()))?,
+        };
+        Ok(Some(Duration::from_secs(secs)))
+    }
+    fn positionals(&self, min: usize, max: usize, what: &str) -> Result<&[String], CliError> {
+        if self.pos.len() < min || self.pos.len() > max {
+            return Err(CliError::Usage(format!("expected {what}")));
+        }
+        Ok(&self.pos)
+    }
+}
+
+/// `valued` options take a value (`--x v` or `--x=v`), `bools` do not.
+fn split(args: &[String], valued: &[&str], bools: &[&str]) -> Result<Parsed, CliError> {
+    let mut p = Parsed {
+        pos: Vec::new(),
+        opts: HashMap::new(),
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let Some(rest) = a.strip_prefix("--") else {
+            p.pos.push(a.clone());
+            continue;
+        };
+        let (name, inline) = match rest.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (rest, None),
+        };
+        if valued.contains(&name) {
+            let v = match inline {
+                Some(v) => v,
+                None => it
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| CliError::Usage(format!("--{name} needs a value")))?,
+            };
+            p.opts.insert(name.to_string(), v);
+        } else if bools.contains(&name) && inline.is_none() {
+            p.opts.insert(name.to_string(), String::new());
+        } else {
+            return Err(CliError::Usage(format!("unknown option --{name}")));
+        }
+    }
+    Ok(p)
+}
+
+pub fn parse(args: &[String]) -> Result<Command, CliError> {
+    let Some((cmd, rest)) = args.split_first() else {
+        return Ok(Command::Help);
+    };
+    match cmd.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::Help),
+        "login" => {
+            let p = split(rest, &["url"], &[])?;
+            p.positionals(0, 0, "no arguments (the token is read from stdin)")?;
+            Ok(Command::Login {
+                url: p.value("url"),
+            })
+        }
+        "apps" => {
+            let p = split(rest, &[], &["json"])?;
+            p.positionals(0, 0, "no arguments")?;
+            Ok(Command::Apps {
+                json: p.flag("json"),
+            })
+        }
+        "status" => {
+            let p = split(rest, &[], &["json"])?;
+            let pos = p.positionals(1, 2, "APP [DEPLOYMENT]")?;
+            Ok(Command::Status {
+                app: pos[0].clone(),
+                deployment: pos.get(1).cloned(),
+                json: p.flag("json"),
+            })
+        }
+        "deploy" => {
+            let p = split(rest, &["digest", "key", "timeout"], &["wait"])?;
+            let pos = p.positionals(1, 1, "APP")?;
+            Ok(Command::Deploy {
+                app: pos[0].clone(),
+                digest: p.required("digest")?,
+                key: p.value("key"),
+                wait: p.wait()?,
+            })
+        }
+        "rollback" => {
+            let p = split(rest, &["deployment", "key", "timeout"], &["wait"])?;
+            let pos = p.positionals(1, 1, "APP")?;
+            Ok(Command::Rollback {
+                app: pos[0].clone(),
+                deployment: p.required("deployment")?,
+                key: p.value("key"),
+                wait: p.wait()?,
+            })
+        }
+        other => Err(CliError::Usage(format!("unknown command {other}"))),
+    }
+}
