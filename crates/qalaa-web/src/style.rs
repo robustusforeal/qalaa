@@ -105,6 +105,18 @@ background:var(--surface);border:1px solid var(--border);border-radius:var(--r);
 padding-block:.5rem;border-block-end:1px solid var(--border)}\
 .attn-act{display:flex;align-items:center;gap:.5rem}\
 .attn-act form{margin:0}\
+.dot{display:inline-block;inline-size:.6rem;block-size:.6rem;border-radius:50%;background:var(--line)}\
+.dot-up{background:#1a7f37}.dot-down{background:var(--danger)}\
+.loads{min-inline-size:12rem}\
+.ld{display:flex;align-items:center;gap:.4rem;font-size:.85rem;white-space:nowrap}\
+.ld-l{inline-size:3.6rem;color:var(--muted)}\
+.ld-n{min-inline-size:3rem}\
+.bar{display:inline-block;inline-size:4rem;block-size:.5rem;border-radius:.25rem;background:var(--border);overflow:hidden}\
+.bar i{display:block;block-size:100%;background:var(--accent)}\
+.bar i.lv-warn,.ld-n.lv-warn{background:var(--warn)}.bar i.lv-crit,.ld-n.lv-crit{background:var(--danger)}\
+.ld-n.lv-warn{background:none;color:var(--warn);font-weight:600}.ld-n.lv-crit{background:none;color:var(--danger);font-weight:700}\
+.pager{display:flex;flex-wrap:wrap;gap:.75rem}\
+.muted{color:var(--muted)}\
 @media (max-width:60rem){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\
 @media (max-width:30rem){.cards{grid-template-columns:minmax(0,1fr)}}\
 .shell{display:flex;align-items:flex-start;min-block-size:100vh}\

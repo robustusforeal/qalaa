@@ -21,6 +21,7 @@ mod deploy;
 mod domains;
 mod health;
 mod home;
+mod home_table;
 mod hooks;
 mod html;
 mod import;

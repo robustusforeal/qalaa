@@ -7,6 +7,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::home_cards::{AppFact, CertFact, Facts, FiringFact, ServerFact, TargetFact};
+use crate::home_servers::ServerRow;
 use crate::monitor::store::latest;
 use crate::{apps, backups, store};
 
@@ -211,6 +212,65 @@ async fn uptime_30_days(pool: &PgPool) -> Result<Option<f64>, sqlx::Error> {
     .fetch_one(pool)
     .await?;
     Ok(pct)
+}
+
+/// One row per server for the home table: the newest stored sample of each metric (not
+/// older than ten minutes), the apps of the server and the last good backup. One query,
+/// no server contact. `now` is unix seconds.
+pub async fn load_server_rows(pool: &PgPool, now: i64) -> Result<Vec<ServerRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT s.id, s.name,
+            (SELECT value FROM metrics m WHERE m.target = 'server:' || s.id::text
+                AND m.metric = 'server_up' AND m.at > now() - interval '10 minutes'
+              ORDER BY m.at DESC LIMIT 1) AS up,
+            (SELECT value FROM metrics m WHERE m.target = 'server:' || s.id::text
+                AND m.metric = 'cpu_pct' AND m.at > now() - interval '10 minutes'
+              ORDER BY m.at DESC LIMIT 1) AS cpu,
+            (SELECT value FROM metrics m WHERE m.target = 'server:' || s.id::text
+                AND m.metric = 'mem_pct' AND m.at > now() - interval '10 minutes'
+              ORDER BY m.at DESC LIMIT 1) AS mem,
+            (SELECT max(d.value) FROM (
+                SELECT DISTINCT ON (m.target) m.value FROM metrics m
+                 WHERE starts_with(m.target, 'server:' || s.id::text || '/disk:')
+                   AND m.metric = 'disk_pct' AND m.at > now() - interval '10 minutes'
+                 ORDER BY m.target, m.at DESC) d) AS disk,
+            (SELECT count(*) FROM apps a WHERE a.server_id = s.id) AS apps_total,
+            (SELECT count(*) FROM apps a WHERE a.server_id = s.id AND
+                (SELECT m.value FROM metrics m WHERE m.target = 'app:' || a.id::text
+                    AND m.metric = 'app_health_ok' AND m.at > now() - interval '10 minutes'
+                  ORDER BY m.at DESC LIMIT 1) >= 1) AS apps_running,
+            (SELECT count(*) FROM apps a WHERE a.server_id = s.id AND EXISTS
+                (SELECT 1 FROM metrics m WHERE m.target = 'app:' || a.id::text
+                    AND m.metric = 'app_health_ok'
+                    AND m.at > now() - interval '10 minutes')) AS apps_probed,
+            (SELECT max(extract(epoch FROM COALESCE(b.finished_at, b.created_at)))::bigint
+               FROM backups b JOIN backup_targets t ON t.id = b.target_id
+              WHERE t.server_id = s.id AND b.status = 'succeeded') AS last_backup,
+            EXISTS (SELECT 1 FROM backup_targets t WHERE t.server_id = s.id
+                       AND t.enabled AND extract(epoch FROM t.next_run_at) < $1) AS overdue
+           FROM servers s ORDER BY s.name",
+    )
+    .bind(now as f64)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            let up: Option<f64> = r.try_get("up")?;
+            Ok(ServerRow {
+                id: r.try_get("id")?,
+                name: r.try_get("name")?,
+                up: up.map(|v| v >= 1.0),
+                cpu: r.try_get("cpu")?,
+                mem: r.try_get("mem")?,
+                disk: r.try_get("disk")?,
+                apps_total: r.try_get::<i64, _>("apps_total")? as usize,
+                apps_running: r.try_get::<i64, _>("apps_running")? as usize,
+                apps_probed: r.try_get::<i64, _>("apps_probed")? as usize,
+                last_backup: r.try_get("last_backup")?,
+                backup_overdue: r.try_get("overdue")?,
+            })
+        })
+        .collect()
 }
 
 // ---- dismissals ------------------------------------------------------------

@@ -10,6 +10,7 @@ pub mod database;
 pub mod deploy;
 pub mod home;
 pub mod home_cards;
+pub mod home_servers;
 pub mod i18n;
 pub mod monitor;
 pub mod proxy_config;

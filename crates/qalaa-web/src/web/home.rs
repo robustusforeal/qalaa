@@ -4,7 +4,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Form;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::auth::policy::Action;
@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 use super::common::{authorize, nav};
 use super::ctx::Ctx;
+use super::home_table::{self, TableQuery};
 use super::html::{alert, esc, form, hidden, page, redirect};
 use super::state::AppState;
 
@@ -44,22 +45,29 @@ pub async fn setup_left(pool: &sqlx::PgPool) -> Result<usize, sqlx::Error> {
     }))
 }
 
-pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+pub async fn get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<TableQuery>,
+) -> Response {
     let a = match authorize(&st, &cx, Action::ViewServers, "home").await {
         Ok(a) => a,
         Err(r) => return r,
     };
     let l = cx.locale;
     let loaded = async {
-        let facts = home_store::load_facts(&st.pool, now_secs()).await?;
+        let now = now_secs();
+        let facts = home_store::load_facts(&st.pool, now).await?;
         let dismissed = home_store::dismissals(&st.pool, a.info.user_id).await?;
-        Ok::<_, sqlx::Error>((facts, dismissed))
+        let rows = home_store::load_server_rows(&st.pool, now).await?;
+        Ok::<_, sqlx::Error>((facts, dismissed, rows))
     }
     .await;
     match loaded {
-        Ok((facts, dismissed)) => {
+        Ok((facts, dismissed, rows)) => {
             let items = home_cards::visible(home_cards::problems(&facts), &dismissed);
-            let body = render(l, &a.info.username, &cx.csrf, &facts, &items);
+            let table = home_table::render(l, rows, q.view(), facts.now);
+            let body = render(l, &a.info.username, &cx.csrf, &facts, &items, &table);
             page(l, StatusCode::OK, "home.title", &nav(&cx), &body)
         }
         Err(e) => {
@@ -217,7 +225,7 @@ fn item_html(l: Locale, csrf: &str, p: &Problem) -> String {
     )
 }
 
-fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem]) -> String {
+fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table: &str) -> String {
     let (key, with_number) = home_cards::summary_key(items.len());
     let line = if with_number {
         format!("{} {}", items.len(), esc(&t(l, key)))
@@ -258,7 +266,7 @@ fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem]) -> St
 
     format!(
         "<section><h2>{}, {}</h2><p class=\"sum\">{line}</p></section>\
-         {}\
+         {}{table}\
          <section><h3>{}</h3>{attn}</section>\
          <section id=\"setup\"><h3>{} ({done}/{})</h3><ol>{guide}</ol></section>",
         esc(&t(l, "home.hello")),
@@ -297,7 +305,7 @@ mod tests {
             users: 1,
             ..Facts::default()
         };
-        let html = render(Locale::En, "owner", "tok", &f, &problems(&f));
+        let html = render(Locale::En, "owner", "tok", &f, &problems(&f), "");
         assert!(html.contains("href=\"/servers/new\""));
         assert!(html.contains("(0/4)"));
     }
@@ -306,7 +314,7 @@ mod tests {
     fn an_item_has_a_review_link_and_a_dismiss_form_with_csrf() {
         let f = down_server();
         let items = problems(&f);
-        let html = render(Locale::En, "owner", "tok123", &f, &items);
+        let html = render(Locale::En, "owner", "tok123", &f, &items, "");
         assert!(html.contains("<strong>edge</strong>"));
         assert!(html.contains("action=\"/home/dismiss\""));
         assert!(html.contains("name=\"csrf\" value=\"tok123\""));
@@ -321,7 +329,7 @@ mod tests {
             users: 2,
             ..Facts::default()
         };
-        let html = render(Locale::En, "owner", "tok", &f, &[]);
+        let html = render(Locale::En, "owner", "tok", &f, &[], "");
         assert!(html.contains("All good"));
         assert!(html.contains("Nothing needs your attention"));
     }
@@ -335,14 +343,14 @@ mod tests {
 
     #[test]
     fn the_name_is_escaped() {
-        let html = render(Locale::En, "<b>x</b>", "t", &Facts::default(), &[]);
+        let html = render(Locale::En, "<b>x</b>", "t", &Facts::default(), &[], "");
         assert!(!html.contains("<b>x</b>"));
     }
 
     #[test]
     fn arabic_renders_without_missing_keys() {
         let f = down_server();
-        let html = render(Locale::Ar, "owner", "t", &f, &problems(&f));
+        let html = render(Locale::Ar, "owner", "t", &f, &problems(&f), "");
         let key_prefix = ["home", "."].concat();
         assert!(!html.contains(&key_prefix));
     }
