@@ -64,9 +64,10 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     };
     let add = if policy::allowed(a.info.role, Action::ManageApps) {
         format!(
-            "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a></p>",
+            "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a> | <a href=\"/apps/import\">{}</a></p>",
             esc(&t(l, "apps.add")),
-            esc(&t(l, "templates.link"))
+            esc(&t(l, "templates.link")),
+            esc(&t(l, "import.link"))
         )
     } else {
         String::new()

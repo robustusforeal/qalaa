@@ -1,0 +1,276 @@
+//! Import from a Coolify or Dokploy export: paste, preview, apply. Apps are only
+//! registered (database rows). Nothing is deployed, started or fetched, and env values
+//! are never shown: the preview shows counts, and the plan reaches the apply step as a
+//! sealed field bound to the user. Needs the same permission as creating an app.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Form;
+use axum::extract::{Extension, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::import::{self, ApplyError, PlannedApp, Skipped, UNPINNED_DIGEST};
+use qalaa_core::store::{self, ServerRecord};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::common::{audit, authorize, internal, nav, who};
+use super::ctx::Ctx;
+use super::html::{alert, esc, form, hidden, page, submit, textarea};
+use super::state::AppState;
+
+#[derive(Deserialize)]
+pub struct PreviewForm {
+    server: String,
+    #[serde(default)]
+    json: String,
+}
+
+#[derive(Deserialize)]
+pub struct ApplyForm {
+    plan: String,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn input_form(
+    cx: &Ctx,
+    status: StatusCode,
+    servers: &[ServerRecord],
+    error: Option<&str>,
+) -> Response {
+    let l = cx.locale;
+    let options: String = servers
+        .iter()
+        .map(|s| format!("<option value=\"{}\">{}</option>", s.id, esc(&s.name)))
+        .collect();
+    let inner = format!(
+        "<p>{}</p>{}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}",
+        esc(&t(l, "import.intro")),
+        error.map(|k| alert(l, k)).unwrap_or_default(),
+        esc(&t(l, "import.field.server")),
+        textarea(
+            l,
+            "import.field.json",
+            "json",
+            "",
+            "required rows=\"14\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
+        ),
+        submit(l, "import.preview"),
+    );
+    page(
+        l,
+        status,
+        "import.title",
+        &nav(cx),
+        &form("/apps/import", &cx.csrf, &inner),
+    )
+}
+
+async fn servers_or_page(st: &AppState, cx: &Ctx) -> Result<Vec<ServerRecord>, Response> {
+    match store::list_server_records(&st.pool).await {
+        Ok(s) if s.is_empty() => Err(page(
+            cx.locale,
+            StatusCode::OK,
+            "import.title",
+            &nav(cx),
+            &alert(cx.locale, "import.no_servers"),
+        )),
+        Ok(s) => Ok(s),
+        Err(e) => {
+            tracing::error!("list servers failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    if let Err(r) = authorize(&st, &cx, Action::ManageApps, "apps").await {
+        return r;
+    }
+    match servers_or_page(&st, &cx).await {
+        Ok(s) => input_form(&cx, StatusCode::OK, &s, None),
+        Err(r) => r,
+    }
+}
+
+fn skipped_table(l: Locale, skipped: &[Skipped]) -> String {
+    if skipped.is_empty() {
+        return String::new();
+    }
+    let rows: String = skipped
+        .iter()
+        .map(|s| {
+            format!(
+                "<tr><td>{}</td><td>{}</td></tr>",
+                esc(&s.label),
+                esc(&t(l, s.reason))
+            )
+        })
+        .collect();
+    format!(
+        "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+        esc(&t(l, "import.skipped")),
+        esc(&t(l, "import.col.name")),
+        esc(&t(l, "import.col.reason")),
+    )
+}
+
+pub async fn preview_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<PreviewForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageApps, "apps").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let servers = match servers_or_page(&st, &cx).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let server = Uuid::parse_str(f.server.trim())
+        .ok()
+        .filter(|id| servers.iter().any(|s| s.id == *id));
+    let Some(server) = server else {
+        return input_form(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &servers,
+            Some("apps.invalid.server"),
+        );
+    };
+    let plan = match import::parse(&f.json) {
+        Ok(p) => p,
+        Err(key) => return input_form(&cx, StatusCode::UNPROCESSABLE_ENTITY, &servers, Some(key)),
+    };
+    let rows: String = plan
+        .apps
+        .iter()
+        .map(|p| {
+            format!(
+                "<tr><td class=\"mono\">{}</td><td class=\"mono\" dir=\"ltr\">{}:{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&p.name),
+                esc(&p.repo),
+                esc(&p.tag),
+                p.port,
+                p.env.len(),
+            )
+        })
+        .collect();
+    let mut body = String::new();
+    if plan.apps.is_empty() {
+        body.push_str(&format!("<p>{}</p>", esc(&t(l, "import.nothing"))));
+    } else {
+        body.push_str(&format!(
+            "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+            esc(&t(l, "import.will_create")),
+            esc(&t(l, "import.col.name")),
+            esc(&t(l, "import.col.image")),
+            esc(&t(l, "import.col.port")),
+            esc(&t(l, "import.col.env")),
+        ));
+        if plan.apps.iter().any(|p| p.digest == UNPINNED_DIGEST) {
+            body.push_str(&format!("<p>{}</p>", esc(&t(l, "import.unpinned"))));
+        }
+    }
+    if plan.dropped_env > 0 {
+        body.push_str(&format!(
+            "<p>{} {}</p>",
+            esc(&t(l, "import.dropped_env")),
+            plan.dropped_env
+        ));
+    }
+    body.push_str(&skipped_table(l, &plan.skipped));
+    if !plan.apps.is_empty() {
+        let Some(sealed) = import::seal_plan(&st.vault, a.info.user_id, server, now(), &plan.apps)
+        else {
+            tracing::error!("sealing an import plan failed");
+            return internal(l);
+        };
+        let inner = format!("{}{}", hidden("plan", &sealed), submit(l, "import.apply"));
+        body.push_str(&form("/apps/import/apply", &cx.csrf, &inner));
+    }
+    page(l, StatusCode::OK, "import.preview.title", &nav(&cx), &body)
+}
+
+fn detail(
+    server: Uuid,
+    planned: &[PlannedApp],
+    created: &[(Uuid, String)],
+    skipped: &[Skipped],
+) -> serde_json::Value {
+    serde_json::json!({
+        "server": server,
+        "planned": planned.len(),
+        "created": created.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
+        "skipped": skipped.len(),
+    })
+}
+
+pub async fn apply_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<ApplyForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageApps, "apps").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let Some((server, planned)) = import::open_plan(&st.vault, a.info.user_id, now(), &f.plan)
+    else {
+        return page(
+            l,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "import.title",
+            &nav(&cx),
+            &alert(l, "import.plan_expired"),
+        );
+    };
+    match import::apply(&st.pool, &st.vault, server, &planned).await {
+        Ok(done) => {
+            audit(
+                &st,
+                who(a),
+                actions::APP_IMPORT,
+                &format!("server:{server}"),
+                Outcome::Success,
+                detail(server, &planned, &done.created, &done.skipped),
+            )
+            .await;
+            let list: String = done
+                .created
+                .iter()
+                .map(|(id, name)| format!("<li><a href=\"/apps/{id}\">{}</a></li>", esc(name)))
+                .collect();
+            let created = if done.created.is_empty() {
+                format!("<p>{}</p>", esc(&t(l, "import.done.none")))
+            } else {
+                format!(
+                    "<h3>{}</h3><ul>{list}</ul>",
+                    esc(&t(l, "import.done.created"))
+                )
+            };
+            let body = format!("{created}{}", skipped_table(l, &done.skipped));
+            page(l, StatusCode::OK, "import.done.title", &nav(&cx), &body)
+        }
+        Err(ApplyError::NoServer) => page(
+            l,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "import.title",
+            &nav(&cx),
+            &alert(l, "apps.invalid.server"),
+        ),
+        Err(ApplyError::Store) => internal(l),
+    }
+}

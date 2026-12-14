@@ -46,6 +46,8 @@ pub mod health_store;
 #[cfg(feature = "db")]
 pub mod hook;
 #[cfg(feature = "db")]
+pub mod import;
+#[cfg(feature = "db")]
 pub mod proxy_apply;
 #[cfg(feature = "db")]
 pub mod proxy_store;

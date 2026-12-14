@@ -23,6 +23,7 @@ mod health;
 mod home;
 mod hooks;
 mod html;
+mod import;
 mod logs;
 mod monitor_notify;
 mod monitor_worker;
@@ -112,6 +113,8 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
+        .route("/apps/import", get(import::get).post(import::preview_post))
+        .route("/apps/import/apply", post(import::apply_post))
         .route("/apps/templates", get(templates::list_get))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/logs.js", get(logs::script_get))
