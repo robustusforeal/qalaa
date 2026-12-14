@@ -95,6 +95,18 @@ background:var(--surface);border:1px solid var(--border);border-radius:var(--r);
 #q-list a{display:block;padding:.5rem .75rem;color:var(--text);text-decoration:none;border-radius:var(--r)}\
 #q-list a:hover,#q-list a[aria-selected=true]{background:var(--bg);text-decoration:underline}\
 #q-list .qh{padding:.5rem .75rem .1rem;font-size:.8rem;font-weight:600;color:var(--muted)}\
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem;margin-block:1rem}\
+.card{background:var(--surface);border:1px solid var(--border);border-radius:.5rem;padding:1rem}\
+.card h3{margin:0;font-size:.9rem;font-weight:600}\
+.card .big{margin:.25rem 0;font-size:1.75rem;font-weight:700}\
+.card .sub{margin:0;min-block-size:1.25rem;font-size:.85rem}\
+.attn{list-style:none;margin:0;padding:0}\
+.attn-item{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;\
+padding-block:.5rem;border-block-end:1px solid var(--border)}\
+.attn-act{display:flex;align-items:center;gap:.5rem}\
+.attn-act form{margin:0}\
+@media (max-width:60rem){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}\
+@media (max-width:30rem){.cards{grid-template-columns:minmax(0,1fr)}}\
 .shell{display:flex;align-items:flex-start;min-block-size:100vh}\
 .shell>main{flex:1 1 auto;min-inline-size:0}\
 nav.side{flex:0 0 15rem;position:sticky;inset-block-start:0;max-block-size:100vh;overflow-y:auto;\

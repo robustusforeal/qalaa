@@ -66,6 +66,7 @@ pub fn routes() -> Router<AppState> {
             post(containers::adopt_post),
         )
         .route("/home", get(home::get))
+        .route("/home/dismiss", post(home::dismiss_post))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/logout", post(auth::logout_post))

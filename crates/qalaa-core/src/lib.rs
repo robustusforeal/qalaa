@@ -9,6 +9,7 @@ pub mod build_flow;
 pub mod database;
 pub mod deploy;
 pub mod home;
+pub mod home_cards;
 pub mod i18n;
 pub mod monitor;
 pub mod proxy_config;
@@ -44,6 +45,8 @@ pub mod db;
 pub mod deploy_flow;
 #[cfg(feature = "db")]
 pub mod health_store;
+#[cfg(feature = "db")]
+pub mod home_store;
 #[cfg(feature = "db")]
 pub mod hook;
 #[cfg(feature = "db")]
