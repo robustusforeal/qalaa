@@ -88,6 +88,13 @@ padding:.6rem;block-size:30em;max-inline-size:100%;overflow:auto;white-space:pre
 font-family:ui-monospace,monospace;font-size:.9rem;outline:none;border-radius:var(--r)}\
 pre#term:focus{border-color:var(--accent);outline:3px solid var(--focus);outline-offset:2px}\
 svg{color:var(--accent);vertical-align:middle}\
+.srch{position:relative;margin:0;flex:1 1 14rem;max-inline-size:24rem}\
+.srch input{inline-size:100%}\
+#q-list{position:absolute;inset-inline:0;z-index:5;margin:.25rem 0 0;padding:.25rem;list-style:none;\
+background:var(--surface);border:1px solid var(--border);border-radius:var(--r);max-block-size:60vh;overflow-y:auto}\
+#q-list a{display:block;padding:.5rem .75rem;color:var(--text);text-decoration:none;border-radius:var(--r)}\
+#q-list a:hover,#q-list a[aria-selected=true]{background:var(--bg);text-decoration:underline}\
+#q-list .qh{padding:.5rem .75rem .1rem;font-size:.8rem;font-weight:600;color:var(--muted)}\
 .shell{display:flex;align-items:flex-start;min-block-size:100vh}\
 .shell>main{flex:1 1 auto;min-inline-size:0}\
 nav.side{flex:0 0 15rem;position:sticky;inset-block-start:0;max-block-size:100vh;overflow-y:auto;\

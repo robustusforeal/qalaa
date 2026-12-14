@@ -309,6 +309,16 @@ pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &
     )
 }
 
+/// The pages this role may open whose label holds `q`, as `(href, label)` in sidebar order.
+/// Same list and same permission test as the sidebar itself.
+pub fn page_hits(locale: Locale, role: Role, q: &str) -> Vec<(&'static str, String)> {
+    all_links()
+        .filter(|l| visible(l, role))
+        .map(|l| (l.href, t(locale, l.key)))
+        .filter(|(_, label)| qalaa_core::search::matches(label, q))
+        .collect()
+}
+
 pub async fn script_get() -> Response {
     let mut r = SIDEBAR_JS.into_response();
     r.headers_mut().insert(
@@ -325,6 +335,27 @@ mod tests {
 
     fn hrefs() -> Vec<&'static str> {
         all_links().map(|l| l.href).collect()
+    }
+
+    #[test]
+    fn page_hits_match_the_localized_label_and_respect_the_role() {
+        let en = page_hits(Locale::En, Role::Owner, "SERV");
+        assert!(en.iter().any(|(h, _)| *h == "/"));
+        let ar = page_hits(Locale::Ar, Role::Owner, "التطبيقات");
+        assert!(ar.iter().any(|(h, _)| *h == "/apps"));
+        assert!(
+            page_hits(Locale::En, Role::Owner, "users")
+                .iter()
+                .any(|(h, _)| *h == "/users")
+        );
+        for role in [Role::Viewer, Role::Admin] {
+            assert!(
+                !page_hits(Locale::En, role, "users")
+                    .iter()
+                    .any(|(h, _)| *h == "/users")
+            );
+        }
+        assert!(page_hits(Locale::En, Role::Owner, "zzzz").is_empty());
     }
 
     #[test]

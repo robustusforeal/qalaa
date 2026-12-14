@@ -857,5 +857,17 @@
   "side.databases": "قواعد البيانات",
   "side.status": "صفحة الحالة",
   "side.steps_left": "خطوات متبقية",
-  "side.help": "المساعدة"
+  "side.help": "المساعدة",
+  "search.title": "بحث",
+  "search.label": "ابحث في اللوحة",
+  "search.placeholder": "بحث (Ctrl+K)",
+  "search.submit": "بحث",
+  "search.empty": "لا توجد نتائج.",
+  "search.group.pages": "الصفحات",
+  "search.group.servers": "الخوادم",
+  "search.group.apps": "التطبيقات",
+  "search.group.domains": "النطاقات",
+  "search.group.actions": "إجراءات سريعة",
+  "search.act.deploy": "نشر",
+  "search.act.logs": "سجلات"
 }

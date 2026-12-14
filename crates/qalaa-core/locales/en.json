@@ -857,5 +857,17 @@
   "side.databases": "Databases",
   "side.status": "Status page",
   "side.steps_left": "steps left",
-  "side.help": "Help"
+  "side.help": "Help",
+  "search.title": "Search",
+  "search.label": "Search the panel",
+  "search.placeholder": "Search (Ctrl+K)",
+  "search.submit": "Search",
+  "search.empty": "Nothing found.",
+  "search.group.pages": "Pages",
+  "search.group.servers": "Servers",
+  "search.group.apps": "Apps",
+  "search.group.domains": "Domains",
+  "search.group.actions": "Quick actions",
+  "search.act.deploy": "Deploy",
+  "search.act.logs": "Logs of"
 }

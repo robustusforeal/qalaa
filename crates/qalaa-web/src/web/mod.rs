@@ -32,6 +32,7 @@ mod registries;
 mod restore;
 mod rollback;
 mod s3;
+mod search;
 mod secrets;
 mod servers;
 mod sessions;
@@ -121,6 +122,9 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/logs.js", get(logs::script_get))
         .route("/sidebar.js", get(sidebar::script_get))
+        .route("/search", get(search::page_get))
+        .route("/search.json", get(search::json_get))
+        .route("/search.js", get(search::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
         .route("/apps/{id}/deploy", post(deploy::deploy_post))

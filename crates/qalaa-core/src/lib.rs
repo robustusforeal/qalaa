@@ -14,6 +14,7 @@ pub mod monitor;
 pub mod proxy_config;
 pub mod role;
 pub mod runtime;
+pub mod search;
 pub mod secret;
 pub mod server;
 pub mod status;

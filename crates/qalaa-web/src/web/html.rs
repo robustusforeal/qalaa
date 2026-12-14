@@ -24,7 +24,18 @@ pub fn esc(s: &str) -> String {
 
 /// The default policy plus our own scripts, for pages that carry the sidebar.
 const SIDE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// The search form in the top bar. A plain GET form, so it works without script.
+fn search_box(locale: Locale) -> String {
+    let label = esc(&t(locale, "search.label"));
+    format!(
+        "<form method=\"get\" action=\"/search\" role=\"search\" class=\"srch\">\
+         <input type=\"search\" id=\"q-box\" name=\"q\" maxlength=\"64\" autocomplete=\"off\" \
+         aria-label=\"{label}\" placeholder=\"{ph}\"></form><script src=\"/search.js\"></script>",
+        ph = esc(&t(locale, "search.placeholder")),
+    )
+}
 
 /// The page text for one appearance. The theme and density become fixed words on `<html>`,
 /// the accent a validated color inside the stylesheet, the name escaped text.
@@ -52,12 +63,12 @@ pub fn page_html(
     let (side, bar, open, close) = if nav.starts_with(SIDE_MARK) {
         (
             format!("<script src=\"/sidebar.js\"></script>{nav}"),
-            "",
+            search_box(locale),
             "<div class=\"shell\">",
             "</div>",
         )
     } else {
-        (String::new(), nav, "", "")
+        (String::new(), nav.to_owned(), "", "")
     };
     format!(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"{theme}{density}><head><meta charset=\"utf-8\">\

@@ -116,6 +116,8 @@ pub struct AppState {
     pub api_limiter: Arc<FailureLimiter>,
     /// Requests per client address to the public status page.
     pub status_limiter: Arc<FailureLimiter>,
+    /// Searches per signed-in user.
+    pub search_limiter: Arc<FailureLimiter>,
     /// Wakes the build worker when a build is queued.
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
@@ -142,6 +144,7 @@ impl AppState {
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             api_limiter: Arc::new(FailureLimiter::new(20, window)),
             status_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
+            search_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
             terminal_slots: Arc::new(tokio::sync::Semaphore::new(TERMINAL_SESSIONS)),
