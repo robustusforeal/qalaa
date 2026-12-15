@@ -93,6 +93,7 @@ const DYNAMIC_PREFIXES: &[&str] = &[
     "jobs.code.",
     "jobs.status.",
     "jobs.trigger.",
+    "logsearch.range.",
     "metric.",
     "recover.code.",
     "recover.state.",

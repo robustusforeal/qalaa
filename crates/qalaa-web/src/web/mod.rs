@@ -32,6 +32,7 @@ mod import;
 mod jobs;
 mod limits;
 mod logs;
+mod logs_search;
 mod maintenance;
 mod monitor_notify;
 mod monitor_worker;
@@ -45,6 +46,7 @@ mod registries;
 mod restore;
 mod rollback;
 mod s3;
+mod scope;
 mod search;
 mod secrets;
 mod security;
@@ -163,6 +165,7 @@ pub fn routes() -> Router<AppState> {
         .route("/search.js", get(search::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
+        .route("/logs/search", get(logs_search::get))
         .route(
             "/apps/{id}/move",
             get(move_app::form_get).post(move_app::move_post),
@@ -284,9 +287,15 @@ pub fn routes() -> Router<AppState> {
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))
         .route(
+            "/users/{id}/apps",
+            get(users::apps_get).post(users::apps_post),
+        )
+        .route(
             "/invite/{token}",
             get(users::accept_get).post(users::accept_post),
         )
+        // Last, so it wraps every route above: a limited user is held to the chosen apps.
+        .route_layer(middleware::from_fn(scope::gate))
 }
 
 /// The push webhook and the public status page. They sit outside the session and CSRF middleware on purpose: a git

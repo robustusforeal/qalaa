@@ -214,11 +214,12 @@ fn server_table(l: Locale, name: &str, rows: Vec<Row>) -> String {
 }
 
 pub async fn ranking_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
-    if let Err(r) = authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
-        return r;
-    }
+    let a = match authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let l = cx.locale;
-    let (servers, all): (_, Vec<AppRecord>) = match tokio::try_join!(
+    let (servers, mut all): (_, Vec<AppRecord>) = match tokio::try_join!(
         store::list_server_records(&st.pool),
         apps::list_apps(&st.pool)
     ) {
@@ -228,6 +229,13 @@ pub async fn ranking_get(State(st): State<AppState>, Extension(cx): Extension<Ct
             return internal(l);
         }
     };
+    // A limited user ranks only the chosen apps, and sees only the servers they run on.
+    let limited = a.info.scope.is_limited();
+    all.retain(|app| a.info.scope.allows(app.id));
+    let servers: Vec<_> = servers
+        .into_iter()
+        .filter(|s| !limited || all.iter().any(|app| app.server_id == s.id))
+        .collect();
     let targets: Vec<String> = all.iter().map(|a| format!("app:{}", a.id)).collect();
     let avg = match mstore::usage_average(&st.pool, &targets, &METRICS, RANK_SECS).await {
         Ok(m) => m,

@@ -42,6 +42,7 @@ fn as_role(role: Role) -> axum::Router {
                 stage: Stage::Full,
                 csrf_token: "t".into(),
                 totp_enrolled: true,
+                scope: Default::default(),
             },
         }),
     };

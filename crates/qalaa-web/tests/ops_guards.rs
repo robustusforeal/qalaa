@@ -45,6 +45,7 @@ fn as_role(role: Role) -> axum::Router {
                 stage: Stage::Full,
                 csrf_token: "t".into(),
                 totp_enrolled: true,
+                scope: Default::default(),
             },
         }),
     };
@@ -318,6 +319,9 @@ fn every_key_built_at_run_time_is_translated() {
         "jobs.invalid.command",
     ] {
         keys.push(k.to_owned());
+    }
+    for w in qalaa_core::logsearch::Window::ALL {
+        keys.push(format!("logsearch.range.{}", w.as_str()));
     }
     for c in qalaa_core::recovery::CODES {
         keys.push(format!("recover.code.{c}"));

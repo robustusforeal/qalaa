@@ -110,6 +110,9 @@ pub async fn logs_get(
         Err(r) => return r,
     };
     let l = cx.locale;
+    if !a.info.scope.allows(id) {
+        return not_found(l);
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
@@ -246,6 +249,9 @@ pub async fn ws_get(
         .await;
         return plain(StatusCode::FORBIDDEN, "forbidden");
     }
+    if !a.info.scope.allows(id) {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return plain(StatusCode::NOT_FOUND, "not found"),
@@ -288,7 +294,7 @@ pub async fn ws_get(
 
 /// Whether the browser session behind a follow may still read logs. A failed check
 /// counts as no.
-async fn still_allowed(st: &AppState, id_hash: &[u8; 32]) -> bool {
+async fn still_allowed(st: &AppState, id_hash: &[u8; 32], app: Uuid) -> bool {
     matches!(
         store::touch_session(
             &st.pool,
@@ -297,7 +303,9 @@ async fn still_allowed(st: &AppState, id_hash: &[u8; 32]) -> bool {
             st.cfg.absolute_timeout.as_secs_f64(),
         )
         .await,
-        Ok(Some(i)) if i.stage == Stage::Full && policy::allowed(i.role, Action::ViewLogs)
+        Ok(Some(i)) if i.stage == Stage::Full
+            && policy::allowed(i.role, Action::ViewLogs)
+            && i.scope.allows(app)
     )
 }
 
@@ -383,7 +391,7 @@ async fn run_follow(st: AppState, mut socket: WebSocket, f: Follow) {
                 }
                 if last_recheck.elapsed() >= RECHECK_EVERY {
                     last_recheck = Instant::now();
-                    if !still_allowed(&st, &f.id_hash).await {
+                    if !still_allowed(&st, &f.id_hash, f.app.id).await {
                         break "session_ended";
                     }
                 }

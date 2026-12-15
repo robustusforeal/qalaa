@@ -6,9 +6,11 @@ use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use qalaa_core::apps;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::auth::scope::AppScope;
 use qalaa_core::auth::token::{hash_token, new_token};
 use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::{Locale, t};
@@ -68,7 +70,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                 )
             };
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&u.username),
                 esc(&t(l, &format!("role.{}", u.role.as_str()))),
                 esc(&t(
@@ -79,6 +81,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                         "users.factor_off"
                     }
                 )),
+                apps_cell(l, u),
                 change
             )
         })
@@ -93,20 +96,167 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         ),
     );
     let body = format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
+        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
          <h3>{}</h3><p>{}</p>{invite}",
         esc(&t(l, "login.username")),
         esc(&t(l, "users.col.role")),
         esc(&t(l, "users.col.factor")),
+        esc(&t(l, "users.col.apps")),
         esc(&t(l, "users.invite_title")),
         esc(&t(l, "users.invite_help")),
     );
     page(l, StatusCode::OK, "users.title", &nav(&cx), &body)
 }
 
+/// "All apps", or "Limited (n)" with a link to the page that changes it. The Owner has no
+/// limit and no link.
+fn apps_cell(l: Locale, u: &store::UserListItem) -> String {
+    if u.role == Role::Owner {
+        return esc(&t(l, "users.apps_all"));
+    }
+    let state = match u.scope.ids() {
+        None => t(l, "users.apps_all"),
+        Some(ids) => format!("{} ({})", t(l, "users.apps_limited"), ids.len()),
+    };
+    format!(
+        "{} <a href=\"/users/{}/apps\">{}</a>",
+        esc(&state),
+        u.id,
+        esc(&t(l, "users.apps_edit"))
+    )
+}
+
 #[derive(Deserialize)]
 pub struct RoleForm {
     role: String,
+}
+
+/// The checkbox list of apps for one user. Owner only.
+pub async fn apps_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("user:{id}");
+    if let Err(r) = authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        return r;
+    }
+    let l = cx.locale;
+    let (users, all) =
+        match tokio::try_join!(store::list_users(&st.pool), apps::list_apps(&st.pool)) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("user apps page failed: {e}");
+                return internal(l);
+            }
+        };
+    let Some(user) = users.iter().find(|u| u.id == id && u.role != Role::Owner) else {
+        return not_found(l);
+    };
+    let boxes: String = all
+        .iter()
+        .map(|a| {
+            let on = if user.scope.allows(a.id) {
+                " checked"
+            } else {
+                ""
+            };
+            format!(
+                "<p><label><input type=\"checkbox\" name=\"app\" value=\"{}\"{on}> {}</label></p>",
+                a.id,
+                esc(&a.name)
+            )
+        })
+        .collect();
+    let on = if user.scope.is_limited() {
+        " checked"
+    } else {
+        ""
+    };
+    let inner = format!(
+        "<p>{}</p><p><label><input type=\"checkbox\" name=\"limit\" value=\"1\"{on}> {}</label></p>{boxes}\
+         <button type=\"submit\">{}</button>",
+        esc(&t(l, "users.apps_help")),
+        esc(&t(l, "users.apps_limit_label")),
+        esc(&t(l, "users.apps_save")),
+    );
+    let body = format!(
+        "<h3>{}: {}</h3>{}",
+        esc(&t(l, "users.apps_title")),
+        esc(&user.username),
+        form(&format!("/users/{id}/apps"), &cx.csrf, &inner)
+    );
+    page(l, StatusCode::OK, "users.apps_title", &nav(&cx), &body)
+}
+
+/// Saves the limit. Unticked "limit" lifts it; ticked limits the user to the ticked apps
+/// that exist (none ticked means no app at all). The user's sessions end, so the new limit
+/// applies at once, and the change is audited.
+pub async fn apps_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let resource = format!("user:{id}");
+    let a = match authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let limited = fields.iter().any(|(k, v)| k == "limit" && v == "1");
+    let mut chosen = Vec::new();
+    for (_, v) in fields.iter().filter(|(k, _)| k == "app") {
+        match Uuid::parse_str(v) {
+            Ok(app) => chosen.push(app),
+            Err(_) => {
+                return page(
+                    l,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "users.title",
+                    &nav(&cx),
+                    &alert(l, "error.bad_request"),
+                );
+            }
+        }
+    }
+    let scope = if limited {
+        // Only apps that exist: an id made up in the form grants nothing.
+        let known = match apps::list_apps(&st.pool).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("user apps save failed: {e}");
+                return internal(l);
+            }
+        };
+        let keep = known
+            .iter()
+            .map(|a| a.id)
+            .filter(|i| chosen.contains(i))
+            .collect();
+        AppScope::Only(keep)
+    } else {
+        AppScope::Unlimited
+    };
+    match store::set_app_scope(&st.pool, id, &scope).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::USER_APPS_CHANGE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "limited": scope.is_limited(), "apps": scope.ids() }),
+            )
+            .await;
+            redirect("/users")
+        }
+        Ok(false) => not_found(l),
+        Err(e) => {
+            tracing::error!("set app scope failed: {e}");
+            internal(l)
+        }
+    }
 }
 
 fn invitable(raw: &str) -> Option<Role> {

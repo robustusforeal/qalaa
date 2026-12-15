@@ -145,6 +145,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/logs/search",
+                key: "nav.logsearch",
+                icon: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-6-6M7 8h6M7 12h4",
+                needs: Some(Action::ViewLogs),
+                also: &[],
+            },
+            Link {
                 href: "/alerts",
                 key: "nav.alerts",
                 icon: "M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0",

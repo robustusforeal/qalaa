@@ -50,7 +50,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let list = match apps::list_apps(&st.pool).await {
         Ok(v) => v
             .into_iter()
-            .filter(|a| !hidden.contains(&a.id))
+            .filter(|app| !hidden.contains(&app.id) && a.info.scope.allows(app.id))
             .collect::<Vec<_>>(),
         Err(e) => {
             tracing::error!("list apps failed: {e}");
