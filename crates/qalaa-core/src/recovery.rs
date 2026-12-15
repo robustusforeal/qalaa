@@ -226,10 +226,16 @@ pub const CODES: &[&str] = &[
     "internal",
     "backup_missing",
     "interrupted",
+    "backup_failed",
+    "backup_timeout",
+    "stop_failed",
+    "no_container",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
+    /// A move only: a fresh backup of a target on the old server, taken before anything else.
+    Backup,
     /// The app record moves to the new server.
     Move,
     /// The app is deployed there from the digest it last ran, with no domain switched.
@@ -239,19 +245,25 @@ pub enum StepKind {
     Health,
     /// The app's domains are switched to the new server. Last, and only after Health.
     Domains,
+    /// A move only: the old copy is stopped, not deleted, once the new one serves.
+    Stop,
 }
 
 impl StepKind {
-    pub const ALL: [StepKind; 5] = [
+    pub const ALL: [StepKind; 7] = [
+        StepKind::Backup,
         StepKind::Move,
         StepKind::Deploy,
         StepKind::Restore,
         StepKind::Health,
         StepKind::Domains,
+        StepKind::Stop,
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
+            StepKind::Backup => "backup",
+            StepKind::Stop => "stop",
             StepKind::Move => "move",
             StepKind::Deploy => "deploy",
             StepKind::Restore => "restore",
@@ -313,6 +325,40 @@ pub fn seeds(plan: &[PlanApp]) -> Vec<Seed> {
             out.push(row(StepKind::Domains, None, None, "", None));
         }
     }
+    out
+}
+
+/// The checklist of moving one live app. Every PostgreSQL target is backed up first (so the
+/// copy is current) and restored on the new server; other targets are listed as not copied.
+/// The record flips to the new server inside the Domains step, so a failure before it leaves
+/// the app on the old server; the old copy is stopped last.
+pub fn move_seeds(a: &PlanApp) -> Vec<Seed> {
+    let row = |kind, target, label: &str, skip| Seed {
+        app: a.app,
+        app_name: a.name.clone(),
+        kind,
+        target,
+        backup: None,
+        label: label.to_owned(),
+        skip,
+    };
+    let copied: Vec<&DataItem> = a
+        .data
+        .iter()
+        .filter(|d| d.data != Data::Unsupported)
+        .collect();
+    let mut out: Vec<Seed> = copied
+        .iter()
+        .map(|d| row(StepKind::Backup, Some(d.target), &d.label, None))
+        .collect();
+    out.push(row(StepKind::Deploy, None, "", None));
+    for d in &a.data {
+        let skip = (d.data == Data::Unsupported).then_some("unsupported_kind");
+        out.push(row(StepKind::Restore, Some(d.target), &d.label, skip));
+    }
+    out.push(row(StepKind::Health, None, "", None));
+    out.push(row(StepKind::Domains, None, "", None));
+    out.push(row(StepKind::Stop, None, "", None));
     out
 }
 
@@ -544,6 +590,39 @@ mod tests {
             kinds.iter().position(|k| *k == StepKind::Restore)
                 < kinds.iter().position(|k| *k == StepKind::Health)
         );
+    }
+
+    #[test]
+    fn a_move_backs_up_first_switches_late_and_stops_the_old_copy_last() {
+        let plan = build_plan(
+            vec![app(
+                1,
+                "web",
+                false,
+                vec![
+                    target(10, Kind::Postgres, vec![]),
+                    target(11, Kind::Volume, vec![cand(1, 1)]),
+                ],
+            )],
+            5,
+        );
+        let s = move_seeds(&plan[0]);
+        let shape: Vec<(StepKind, Option<&str>)> = s.iter().map(|x| (x.kind, x.skip)).collect();
+        assert_eq!(
+            shape,
+            [
+                (StepKind::Backup, None),
+                (StepKind::Deploy, None),
+                (StepKind::Restore, None),
+                (StepKind::Restore, Some("unsupported_kind")),
+                (StepKind::Health, None),
+                (StepKind::Domains, None),
+                (StepKind::Stop, None),
+            ]
+        );
+        // A restore never names a backup: it takes the one the first step just made.
+        assert!(s.iter().all(|x| x.backup.is_none()));
+        assert_eq!(s[0].target, Some(id(10)));
     }
 
     #[test]

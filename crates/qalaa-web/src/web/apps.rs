@@ -12,6 +12,7 @@ use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::auth::token::new_token;
 use qalaa_core::deploy::{AppName, Digest, ImageRepo, parse_env, parse_health_path, parse_port};
 use qalaa_core::i18n::{Locale, t};
+use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::templates::{self, Template};
 use serde::Deserialize;
@@ -404,13 +405,23 @@ pub async fn new_post(
 
 // ---- detail ----------------------------------------------------------------
 
-pub fn deploy_form(cx: &Ctx, app: &AppRecord) -> String {
+/// `offer_override`: a freeze window applies now and the viewer is the Owner, who may
+/// deploy anyway by ticking the box.
+pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool) -> String {
     let l = cx.locale;
+    let override_box = if offer_override {
+        format!(
+            "<p><label><input type=\"checkbox\" name=\"override_freeze\" value=\"on\"> {}</label></p>",
+            esc(&t(l, "gate.override"))
+        )
+    } else {
+        String::new()
+    };
     // A fresh key per page view: a double click or a replayed POST reuses it and cannot
     // start a second deploy, while a new page view is a new, deliberate attempt.
     let key = new_token().unwrap_or_default();
     let inner = format!(
-        "{}{}{}",
+        "{}{}{override_box}{}",
         field(
             l,
             "deploy.digest",
@@ -479,10 +490,12 @@ pub async fn detail_get(
         ),
     );
     let deploy = if can_manage {
+        let offer = a.info.role == Role::Owner
+            && super::approvals::frozen_now(&st, id).await.unwrap_or(false);
         format!(
             "<h3>{}</h3>{}",
             esc(&t(l, "deploy.title")),
-            deploy_form(&cx, &app)
+            deploy_form(&cx, &app, offer)
         )
     } else {
         String::new()
@@ -530,14 +543,20 @@ pub async fn detail_get(
     };
     let domains = super::domains::section(&st, &cx, &app, can_manage).await;
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
+    let gate = super::approvals::section(&st, &cx, &app, a).await;
     let rollback = super::rollback::section(&st, &cx, &app, can_manage).await;
     let health = super::health::section(&st, &cx, &app, can_manage).await;
+    let auto_rollback = super::autorollback::section(&st, &cx, &app, can_manage).await;
     let limits = super::limits::section(&st, &cx, &app, can_manage).await;
     let maintenance = super::maintenance::section(&st, &cx, &app, can_manage).await;
     let jobs = super::jobs::section(&st, &cx, &app, can_manage).await;
-    let logs_link = super::logs::link(l, app.id, a.info.role);
+    let logs_link = format!(
+        "{}{}",
+        super::logs::link(l, app.id, a.info.role),
+        super::move_app::link(l, app.id, a.info.role)
+    );
     let body = format!(
-        "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{rollback}{health}{limits}{maintenance}{jobs}{secrets}{domains}<h3>{}</h3>{hist}",
+        "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{gate}{rollback}{auto_rollback}{health}{limits}{maintenance}{jobs}{secrets}{domains}<h3>{}</h3>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),

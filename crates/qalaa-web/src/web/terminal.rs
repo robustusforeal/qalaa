@@ -18,7 +18,6 @@ use axum::response::{IntoResponse, Response};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
-use qalaa_core::auth::token::ct_eq;
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord, Stage};
 use qalaa_core::terminal::{self, Deny, NewSession, Progress, Recorder, Stream};
@@ -353,13 +352,12 @@ pub async fn terminal_get(
 
 #[derive(Deserialize, Default)]
 pub struct WsQuery {
-    #[serde(default)]
-    csrf: String,
     cols: Option<u32>,
     rows: Option<u32>,
 }
 
 struct Params {
+    csrf: String,
     id: Uuid,
     user: Uuid,
     username: String,
@@ -388,16 +386,17 @@ pub async fn ws_get(
         Ok(a) => a,
         Err(r) => return r,
     };
-    // 2. Same origin and the session's own token. A WebSocket handshake is a GET, so the
-    //    form middleware did not check it.
-    if !ws_origin_ok(&headers) || !ct_eq(&q.csrf, &cx.csrf) || q.csrf.is_empty() {
+    // 2. Same origin. A WebSocket handshake is a GET, so the form middleware did not check
+    //    it. The session's token must be the first message (checked in `run_session`),
+    //    never part of the URL, where proxy access logs would keep it.
+    if !ws_origin_ok(&headers) {
         audit(
             &st,
             who(a),
             actions::AUTHZ_DENIED,
             "terminal",
             Outcome::Denied,
-            serde_json::json!({ "needed": "origin_and_token" }),
+            serde_json::json!({ "needed": "origin" }),
         )
         .await;
         return plain(StatusCode::FORBIDDEN, "forbidden");
@@ -431,6 +430,7 @@ pub async fn ws_get(
         return plain(StatusCode::BAD_REQUEST, "not a WebSocket request");
     };
     let params = Params {
+        csrf: cx.csrf.clone(),
         id: Uuid::new_v4(),
         user: a.info.user_id,
         username: a.info.username.clone(),
@@ -499,6 +499,23 @@ async fn still_owner(st: &AppState, id_hash: &[u8; 32]) -> bool {
 
 async fn run_session(st: AppState, mut socket: WebSocket, p: Params) {
     let _slot = p.permit;
+    let first = match tokio::time::timeout(super::logs::FIRST_MESSAGE_WAIT, socket.recv()).await {
+        Ok(Some(Ok(m))) => Some(m),
+        _ => None,
+    };
+    if !super::logs::first_message_ok(first.as_ref(), &p.csrf) {
+        audit(
+            &st,
+            Some((p.user, qalaa_core::role::Role::Owner)),
+            actions::AUTHZ_DENIED,
+            "terminal",
+            Outcome::Denied,
+            serde_json::json!({ "needed": "token" }),
+        )
+        .await;
+        let _ = socket.send(close_frame(1008, "forbidden")).await;
+        return;
+    }
     let started = Instant::now();
     let started_unix = now_secs();
     let resource = format!("container:{}/{}", p.server.id, p.container);

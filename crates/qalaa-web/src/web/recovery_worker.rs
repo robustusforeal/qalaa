@@ -23,7 +23,7 @@ use qalaa_core::{database_store, health_store};
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::prepare;
+use super::backup_worker::{prepare, server_of};
 use super::common::audit;
 use super::databases;
 use super::deploy::{self, Job};
@@ -37,6 +37,9 @@ const DB_RETRY_CAP: Duration = Duration::from_secs(60);
 /// A scheduled backup of a moved target waits this long, so none is taken of data that
 /// has not been restored yet (and its retention cannot prune the backup being restored).
 const BACKUP_HOLD_SECS: i64 = 6 * 3600;
+/// A move waits this long for the fresh backup of one target, checking every few seconds.
+const BACKUP_WAIT: Duration = Duration::from_secs(30 * 60);
+const BACKUP_POLL: Duration = Duration::from_secs(3);
 
 fn fail(code: &'static str, detail: impl Into<String>) -> Failed {
     Failed {
@@ -176,7 +179,11 @@ async fn close(st: &AppState, rec: &Recovery) {
     audit(
         st,
         None,
-        actions::RECOVERY_FINISH,
+        if rec.kind == "move" {
+            actions::APP_MOVE_FINISH
+        } else {
+            actions::RECOVERY_FINISH
+        },
         &format!("server:{}", rec.from_server_id),
         if failed == 0 {
             Outcome::Success
@@ -194,10 +201,15 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
     let Some(app) = steps.first().map(|s| s.app_id) else {
         return;
     };
-    let mut container = steps
-        .iter()
-        .find(|s| s.kind == StepKind::Deploy && s.status == "ok")
-        .and_then(|s| s.note.clone());
+    let noted = |kind| {
+        steps
+            .iter()
+            .find(|s| s.kind == kind && s.status == "ok")
+            .and_then(|s| s.note.clone())
+    };
+    let mut container = noted(StepKind::Deploy);
+    // A move: the container the app ran on the old server, noted by the Domains step.
+    let mut old = noted(StepKind::Domains);
     let mut broken = steps.iter().any(|s| s.status == "failed");
     for s in steps.iter().filter(|s| s.status == "pending") {
         if broken {
@@ -208,7 +220,7 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
             broken = true;
             break;
         }
-        let res = exec(st, rec, s, container.as_deref()).await;
+        let res = exec(st, rec, s, container.as_deref(), old.as_deref()).await;
         let how = match &res {
             Ok(Done::Ok(note)) => Ended::Ok {
                 note: note.as_deref(),
@@ -235,6 +247,7 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
         }
         match res {
             Ok(Done::Ok(note)) if s.kind == StepKind::Deploy => container = note,
+            Ok(Done::Ok(note)) if s.kind == StepKind::Domains => old = note,
             Ok(_) => {}
             Err(f) => {
                 tracing::error!(
@@ -267,17 +280,22 @@ async fn exec(
     rec: &Recovery,
     s: &Step,
     container: Option<&str>,
+    old: Option<&str>,
 ) -> Result<Done, Failed> {
     match s.kind {
+        StepKind::Backup => backup_first(st, rec, s).await,
         StepKind::Move => move_app(st, rec, s).await,
         StepKind::Deploy => deploy_app(st, rec, s).await,
         StepKind::Restore => restore_data(st, rec, s).await,
         StepKind::Health => check_health(st, rec, s, container).await,
+        StepKind::Domains if rec.kind == "move" => switch_move(st, rec, s, container).await,
         StepKind::Domains => switch_domains(st, rec, s, container).await,
+        StepKind::Stop => stop_old(st, rec, old).await,
     }
 }
 
-/// The app and the new server, for every step after the move.
+/// The app and the new server, for every step after the move. A live move keeps the app
+/// record on the old server until the routes switch, so the app may be on either.
 async fn on_new_server(
     st: &AppState,
     rec: &Recovery,
@@ -287,10 +305,12 @@ async fn on_new_server(
         .await
         .map_err(|e| internal("the app could not be read", &e))?
         .ok_or_else(|| fail("no_app", "the app no longer exists"))?;
-    if app.server_id != rec.to_server_id {
+    let placed = app.server_id == rec.to_server_id
+        || (rec.kind == "move" && app.server_id == rec.from_server_id);
+    if !placed {
         return Err(fail("moved_elsewhere", "the app is not on the new server"));
     }
-    let server = store::get_server(&st.pool, app.server_id)
+    let server = store::get_server(&st.pool, rec.to_server_id)
         .await
         .map_err(|e| internal("the server could not be read", &e))?
         .ok_or_else(|| fail("no_server", "the new server no longer exists"))?;
@@ -338,8 +358,12 @@ async fn deploy_app(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Fai
             .await;
     let dep = match begun {
         Ok(Begin::Started(dep)) => {
+            // A move deploys next to the running copy: the old container belongs to another
+            // server and is stopped by the last step, never by this deploy.
+            let mut seen = app.clone();
+            seen.current_container = None;
             let job = Job {
-                app: app.clone(),
+                app: seen,
                 server,
                 dep,
                 digest,
@@ -378,12 +402,24 @@ async fn deploy_app(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Fai
 }
 
 async fn restore_data(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Failed> {
-    let (Some(backup_id), Some(target_id)) = (s.backup_id, s.target_id) else {
-        return Err(fail("internal", "the step has no backup"));
+    let Some(target_id) = s.target_id else {
+        return Err(fail("internal", "the step has no target"));
+    };
+    // A move names no backup: it restores the one its first step just made.
+    let backup_id = match s.backup_id {
+        Some(b) => b,
+        None if rec.kind == "move" => backups::latest_succeeded(&st.pool, target_id)
+            .await
+            .map_err(|e| internal("the backup could not be read", &e))?
+            .map(|b| b.id)
+            .ok_or_else(|| fail("backup_missing", "the move made no backup"))?,
+        None => return Err(fail("internal", "the step has no backup")),
     };
     let (_, server) = on_new_server(st, rec, s.app_id).await?;
     let (target, _cfg, objects) = prepare(st, target_id).await?;
-    if target.app_id != s.app_id || target.server_id != rec.to_server_id {
+    let placed = target.server_id == rec.to_server_id
+        || (rec.kind == "move" && target.server_id == rec.from_server_id);
+    if target.app_id != s.app_id || !placed {
         return Err(fail(
             "moved_elsewhere",
             "the backup target is not on the new server",
@@ -511,6 +547,111 @@ async fn switch_domains(
     if applied == deploy::NO_ROUTES {
         return Ok(Done::Skipped("no_domains"));
     }
+    Ok(Done::Ok(None))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// A move, first step: a fresh backup of one target on the old server, so the copy is current.
+/// Waits for the backup worker, which runs it like any "back up now".
+async fn backup_first(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Failed> {
+    let target = s
+        .target_id
+        .ok_or_else(|| fail("internal", "the step has no target"))?;
+    let since = now_ms();
+    // False means a backup of this target is already waiting or running: that one counts.
+    backups::enqueue_backup_now(&st.pool, target, rec.requested_by)
+        .await
+        .map_err(|e| internal("the backup could not be queued", &e))?;
+    let deadline = tokio::time::Instant::now() + BACKUP_WAIT;
+    loop {
+        tokio::time::sleep(BACKUP_POLL).await;
+        match recovery_store::backup_outcome(&st.pool, target, since).await {
+            Ok(Some(Ok(()))) => return Ok(Done::Ok(None)),
+            Ok(Some(Err(code))) => return Err(fail("backup_failed", code)),
+            Ok(None) => {}
+            Err(e) => tracing::error!("recovery {}: backup outcome not read: {e}", rec.id),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(fail("backup_timeout", "the backup did not end in time"));
+        }
+    }
+}
+
+/// A move, Domains step: the record flips to the new server, then the new server's proxy
+/// routes the domains. If the proxy fails the record flips back, so the app stays where it
+/// was. The answer's note is the container the app ran on the old server.
+async fn switch_move(
+    st: &AppState,
+    rec: &Recovery,
+    s: &Step,
+    container: Option<&str>,
+) -> Result<Done, Failed> {
+    let (app, server) = on_new_server(st, rec, s.app_id).await?;
+    let container = container.ok_or_else(|| fail("internal", "no container to route to"))?;
+    let (from, to) = (rec.from_server_id, rec.to_server_id);
+    // No other change of the old server's routes may rebuild them from the record while the
+    // app is recorded on the new server, or a put-back would not bring its routes back.
+    let _old_routes = st.proxy_locks.lock(from).await;
+    // Taken up again after the flip: the container now recorded is the new one.
+    let old = (app.server_id == from)
+        .then(|| app.current_container.clone())
+        .flatten();
+    match recovery_store::switch_server(&st.pool, app.id, from, to, Some(container), 0).await {
+        Ok(Moved::Yes | Moved::AlreadyThere) => {}
+        Ok(Moved::No) => return Err(fail("moved_elsewhere", "the app is not on the old server")),
+        Ok(Moved::Busy) => return Err(fail("deploy_busy", "a deploy of this app is running")),
+        Err(e) => return Err(internal("the app could not be moved", &e)),
+    }
+    let applied =
+        deploy::apply_routes_recorded(st, &docker_of(&server), app.id, server.id, container).await;
+    let (outcome, result) = match &applied {
+        Ok(a) => (Outcome::Success, a.clone()),
+        Err((label, _)) => (Outcome::Failure, (*label).to_owned()),
+    };
+    audit(
+        st,
+        None,
+        actions::PROXY_APPLY,
+        &format!("app:{}", app.id),
+        outcome,
+        serde_json::json!({ "move": rec.id, "result": result }),
+    )
+    .await;
+    if let Err((_, why)) = applied {
+        // Put back with retries: a record left on the new server would strand the app.
+        let back = retried(rec.id, "the app was not put back", || {
+            recovery_store::switch_server(&st.pool, app.id, to, from, old.as_deref(), 0)
+        })
+        .await;
+        if back != Some(Moved::Yes) {
+            tracing::error!("move {}: the app could not be put back: {back:?}", rec.id);
+            return Err(fail(
+                "internal",
+                format!(
+                    "{why}; the app is still recorded on the new server and must be moved back by hand"
+                ),
+            ));
+        }
+        return Err(fail("proxy_failed", why));
+    }
+    Ok(Done::Ok(old))
+}
+
+/// A move, last step: the old copy is stopped. It is not removed: the owner removes it.
+async fn stop_old(st: &AppState, rec: &Recovery, old: Option<&str>) -> Result<Done, Failed> {
+    let Some(old) = old else {
+        return Ok(Done::Skipped("no_container"));
+    };
+    let from = server_of(st, rec.from_server_id).await?;
+    docker_of(&from)
+        .stop(old)
+        .await
+        .map_err(|e| fail("stop_failed", e.to_string()))?;
     Ok(Done::Ok(None))
 }
 

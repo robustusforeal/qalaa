@@ -285,6 +285,19 @@ async fn begin(
     }
 }
 
+/// Whether a deployment of the app already exists under this idempotency key. A retry of a
+/// request that started a deploy must reach `begin_*`, which replays it, and not any rule
+/// that would ask again.
+pub async fn key_used(pool: &PgPool, app: Uuid, key: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments WHERE app_id = $1 AND idempotency_key = $2)",
+    )
+    .bind(app)
+    .bind(key)
+    .fetch_one(pool)
+    .await
+}
+
 /// `pending` to `running`. False if the row was not pending.
 pub async fn mark_running(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query(

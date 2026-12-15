@@ -55,7 +55,7 @@ async fn server(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Respo
     }
 }
 
-async fn reachable(rec: &ServerRecord) -> bool {
+pub(super) async fn reachable(rec: &ServerRecord) -> bool {
     matches!(
         tokio::time::timeout(REACH_TIMEOUT, docker_of(rec).engine_version()).await,
         Ok(Ok(_))

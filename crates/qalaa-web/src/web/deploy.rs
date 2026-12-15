@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 use super::actions;
 use super::alerts::{self, FailureAlert, Kind};
+use super::approvals::{self, Verdict};
+use super::autorollback;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, page, redirect};
@@ -35,6 +37,9 @@ const PROXY_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct DeployForm {
     digest: String,
     key: String,
+    /// A checkbox the Owner can tick during a freeze window.
+    #[serde(default)]
+    override_freeze: String,
 }
 
 pub(super) fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
@@ -90,6 +95,19 @@ pub async fn deploy_post(
             return internal(cx.locale);
         }
     };
+    let ask = !f.override_freeze.is_empty();
+    match approvals::check(&st, id, &digest, a.info.user_id, who(a), ask, key).await {
+        Ok(Verdict::Go) => {}
+        Ok(Verdict::OtherPending) => {
+            return refused(&cx, StatusCode::CONFLICT, "gate.other_pending");
+        }
+        Ok(Verdict::Frozen) => return refused(&cx, StatusCode::CONFLICT, "gate.frozen"),
+        Ok(Verdict::Pending(_)) => return redirect(&format!("/apps/{id}")),
+        Err(e) => {
+            tracing::error!("deploy rules check failed: {e}");
+            return internal(cx.locale);
+        }
+    }
     let begin = apps::begin_deployment(&st.pool, id, digest.as_str(), key, a.info.user_id).await;
     match begin {
         Ok(Begin::Started(dep)) => {
@@ -151,8 +169,9 @@ impl Recorded {
     }
 }
 
-pub(super) async fn run_job(st: AppState, job: Job) {
-    run_job_with(st, job, false).await;
+/// Runs the job. True when it succeeded and the outcome was recorded.
+pub(super) async fn run_job(st: AppState, job: Job) -> bool {
+    run_job_with(st, job, false).await
 }
 
 /// The same run for a recovery: with `hold` the container is started and health checked,
@@ -161,13 +180,13 @@ pub(super) async fn run_job_held(st: AppState, job: Job) {
     run_job_with(st, job, true).await;
 }
 
-async fn run_job_with(st: AppState, job: Job, hold: bool) {
+async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
     let resource = format!("app:{}", job.app.id);
     match apps::mark_running(&st.pool, job.dep).await {
         Ok(true) => {}
         other => {
             tracing::error!("deployment {} could not start: {other:?}", job.dep);
-            return;
+            return false;
         }
     }
     let container = AppName::parse(&job.app.name)
@@ -188,6 +207,7 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) {
     } else {
         apps::finish_deployment(&st.pool, &finish, ok).await
     };
+    let landed = matches!(recorded, Ok(true));
     match recorded {
         Ok(true) => {}
         // The row stays pending or running until the next start marks it interrupted.
@@ -209,7 +229,11 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) {
     .await;
     if !ok {
         alert_failure(&st, &job, &res, rollback);
+    } else if landed && !hold && !rollback {
+        // A rollback is never watched: two bad versions must not bounce each other.
+        autorollback::watch_after_deploy(&st, job.app.id, job.dep, &job.digest, &container);
     }
+    ok && landed
 }
 
 /// Queues the one failure mail. Runs after the outcome is recorded, in its own task, so

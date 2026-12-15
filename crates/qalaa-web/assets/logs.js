@@ -50,12 +50,12 @@
   function start() {
     var scheme = window.location.protocol === "https:" ? "wss://" : "ws://";
     var csrf = pre.getAttribute("data-csrf") || "";
-    ws = new window.WebSocket(
-      scheme + window.location.host + wsPath + "?csrf=" + encodeURIComponent(csrf)
-    );
+    // The token goes in the first message, not the URL, so proxy access logs never keep it.
+    ws = new window.WebSocket(scheme + window.location.host + wsPath);
     ws.binaryType = "arraybuffer";
     var decoder = new window.TextDecoder("utf-8");
     ws.onopen = function () {
+      ws.send(csrf);
       button.textContent = button.getAttribute("data-stop") || "stop";
     };
     ws.onmessage = function (ev) {
