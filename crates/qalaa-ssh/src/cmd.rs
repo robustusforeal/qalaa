@@ -210,11 +210,12 @@ fn rel_path(p: &str) -> Result<String, RuntimeError> {
 }
 
 /// Writes stdin to `path` through a temp file in the same directory and an atomic
-/// rename. The temp file is removed if anything fails.
+/// rename. The temp file is removed if anything fails. The file is owner-only (mode 600):
+/// it holds password hashes, and the proxy runs as the user the panel logs in as.
 pub fn write_file(path: &str, content: &[u8]) -> Result<Start, RuntimeError> {
     let p = rel_path(path)?;
     let script = format!(
-        "p={p}; mkdir -p \"$(dirname \"$p\")\" && umask 022 && cat > \"$p.tmp\" && \
+        "p={p}; mkdir -p \"$(dirname \"$p\")\" && umask 077 && cat > \"$p.tmp\" && \
          mv -f \"$p.tmp\" \"$p\" || {{ rm -f \"$p.tmp\"; exit 1; }}"
     );
     Ok(Start {
@@ -548,7 +549,12 @@ mod tests {
             !w.script.contains("version"),
             "content never enters the command"
         );
+        let umask = w.script.find("umask 077").unwrap();
         let tmp = w.script.find("cat > \"$p.tmp\"").unwrap();
+        assert!(
+            umask < tmp,
+            "owner-only mode must be set before the file exists"
+        );
         let mv = w.script.find("mv -f \"$p.tmp\" \"$p\"").unwrap();
         assert!(tmp < mv);
         assert!(

@@ -12,7 +12,8 @@ use qalaa_core::proxy_config::Upstream;
 
 use crate::acme::Challenges;
 use crate::router::{
-    AUTH_CHALLENGE, AuthCache, Client, Decision, Listener, RETRY_AFTER_SECS, decide, finish_auth,
+    AUTH_CHALLENGE, AUTH_FAILURE_WINDOW, AuthCache, Client, Decision, Listener, RETRY_AFTER_SECS,
+    decide, finish_auth,
 };
 use crate::routes::{RouteStore, normalize_host};
 use crate::tls::SniCerts;
@@ -138,6 +139,10 @@ impl ProxyHttp for QalaaProxy {
             Decision::Unauthorized => {
                 let h = [("WWW-Authenticate", AUTH_CHALLENGE.to_owned())];
                 respond(session, 401, "text/plain", "unauthorized\n".into(), &h).await?
+            }
+            Decision::TooManyRequests => {
+                let h = [("Retry-After", AUTH_FAILURE_WINDOW.as_secs().to_string())];
+                respond(session, 429, "text/plain", "too many attempts\n".into(), &h).await?
             }
             Decision::Maintenance(html) => {
                 let h = [

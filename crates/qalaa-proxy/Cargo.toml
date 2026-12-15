@@ -9,8 +9,8 @@ rust-version.workspace = true
 # Everything except the Pingora service is platform neutral, so its logic is testable on
 # Windows too.
 [dependencies]
-# `db` is needed for the Argon2 password check shared with the panel (`auth::password`).
-qalaa-core = { workspace = true, features = ["db"] }
+# `password` is the Argon2 check shared with the panel, without sqlx.
+qalaa-core = { workspace = true, features = ["password"] }
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true

@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use subtle::ConstantTimeEq;
 
-use crate::auth::password;
+use crate::passhash;
 use crate::proxy_config::BasicAuth;
 
 /// Longest `Authorization` header value looked at. A longer one is refused unread.
@@ -34,7 +34,7 @@ pub fn check(auth: &BasicAuth, header: Option<&str>) -> bool {
         return false;
     };
     let user_ok = bool::from(user.as_bytes().ct_eq(auth.user.as_bytes()));
-    let pass_ok = password::verify(&pass, &auth.hash);
+    let pass_ok = passhash::verify(&pass, &auth.hash);
     user_ok & pass_ok
 }
 
@@ -45,7 +45,7 @@ mod tests {
     fn auth() -> BasicAuth {
         BasicAuth {
             user: "ops".into(),
-            hash: password::hash("correct horse battery").unwrap(),
+            hash: passhash::hash("correct horse battery").unwrap(),
         }
     }
 

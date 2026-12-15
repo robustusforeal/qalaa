@@ -18,6 +18,7 @@ pub mod i18n;
 pub mod limits;
 pub mod monitor;
 pub mod proxy_config;
+pub mod ratelimit;
 pub mod role;
 pub mod runtime;
 pub mod search;
@@ -58,7 +59,9 @@ pub mod home_store;
 pub mod hook;
 #[cfg(feature = "db")]
 pub mod import;
-#[cfg(feature = "db")]
+#[cfg(feature = "password")]
+pub mod passhash;
+#[cfg(feature = "password")]
 pub mod proxy_access;
 #[cfg(feature = "db")]
 pub mod proxy_apply;

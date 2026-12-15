@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use qalaa_core::proxy_access;
 use qalaa_core::proxy_config::{BasicAuth, Route, Upstream, sha256_hex};
+use qalaa_core::ratelimit::{Acquire, FailureLimiter};
 
 use crate::acme::Challenges;
 use crate::routes::Active;
@@ -36,16 +37,45 @@ pub struct Client<'a> {
 const AUTH_CACHE_TTL: Duration = Duration::from_secs(60);
 const AUTH_CACHE_MAX: usize = 1024;
 
-/// Remembers successful basic auth checks, keyed by the stored hash and the exact header.
-/// Changing the password changes the hash, so the old entries stop matching at once.
-#[derive(Default)]
+/// Wrong-credential attempts one client address may make per window before it is
+/// answered 429 without any hashing.
+pub const AUTH_MAX_FAILURES: usize = 10;
+pub const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthResult {
+    Ok,
+    Bad,
+    /// Too many recent failures from this address: refused before Argon2 ran.
+    TooMany,
+}
+
+/// Remembers successful basic auth checks, keyed by the stored hash and the exact header,
+/// and limits failed attempts per client address. Changing the password changes the hash,
+/// so the old entries stop matching at once.
 pub struct AuthCache {
     ok: Mutex<HashMap<String, Instant>>,
+    failures: FailureLimiter,
+}
+
+impl Default for AuthCache {
+    fn default() -> Self {
+        Self::new(AUTH_MAX_FAILURES, AUTH_FAILURE_WINDOW)
+    }
 }
 
 impl AuthCache {
-    pub fn check(&self, auth: &BasicAuth, header: Option<&str>) -> bool {
-        let Some(h) = header else { return false };
+    pub fn new(max_failures: usize, window: Duration) -> Self {
+        Self {
+            ok: Mutex::default(),
+            failures: FailureLimiter::new(max_failures, window),
+        }
+    }
+
+    pub fn check(&self, ip: Option<IpAddr>, auth: &BasicAuth, header: Option<&str>) -> AuthResult {
+        let Some(h) = header else {
+            return AuthResult::Bad;
+        };
         let key = sha256_hex(&format!("{}\0{h}", auth.hash));
         let now = Instant::now();
         {
@@ -54,12 +84,21 @@ impl AuthCache {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if map.get(&key).is_some_and(|t| *t > now) {
-                return true;
+                return AuthResult::Ok;
             }
         }
-        if !proxy_access::check(auth, header) {
-            return false;
+        // The slot is taken before the hash runs, so parallel guesses cannot slip past.
+        let who = ip.map_or_else(|| "unknown".to_owned(), |i| i.to_canonical().to_string());
+        if matches!(
+            self.failures.try_acquire(&who, now),
+            Acquire::Blocked { .. }
+        ) {
+            return AuthResult::TooMany;
         }
+        if !proxy_access::check(auth, header) {
+            return AuthResult::Bad;
+        }
+        self.failures.refund(&who);
         let mut map = self
             .ok
             .lock()
@@ -71,7 +110,7 @@ impl AuthCache {
             }
         }
         map.insert(key, now + AUTH_CACHE_TTL);
-        true
+        AuthResult::Ok
     }
 }
 
@@ -89,6 +128,8 @@ pub enum Decision {
     Forbidden,
     /// 401 with a `WWW-Authenticate: Basic` challenge.
     Unauthorized,
+    /// 429: too many wrong passwords from this address.
+    TooManyRequests,
     /// 503 with `Retry-After` and this HTML page.
     Maintenance(String),
     /// The credentials are present and must be checked (slow, Argon2) before forwarding.
@@ -97,6 +138,7 @@ pub enum Decision {
         upstream: Upstream,
         auth: BasicAuth,
         header: String,
+        ip: Option<IpAddr>,
     },
 }
 
@@ -162,6 +204,7 @@ fn gate(route: &Route, client: &Client<'_>) -> Decision {
             upstream: route.upstream.clone(),
             auth: a.clone(),
             header: h.to_owned(),
+            ip: client.ip,
         },
     }
 }
@@ -173,13 +216,12 @@ pub fn finish_auth(d: Decision, cache: &AuthCache) -> Decision {
             upstream,
             auth,
             header,
-        } => {
-            if cache.check(&auth, Some(&header)) {
-                Decision::Forward(upstream)
-            } else {
-                Decision::Unauthorized
-            }
-        }
+            ip,
+        } => match cache.check(ip, &auth, Some(&header)) {
+            AuthResult::Ok => Decision::Forward(upstream),
+            AuthResult::Bad => Decision::Unauthorized,
+            AuthResult::TooMany => Decision::TooManyRequests,
+        },
         other => other,
     }
 }
@@ -360,7 +402,7 @@ mod tests {
 
     // ---- access rules --------------------------------------------------------
 
-    use qalaa_core::auth::password;
+    use qalaa_core::passhash;
     use qalaa_core::proxy_config::{Access, Cidr, Maintenance, RouteConfig, RouteEntry};
 
     fn b64(user: &str, pass: &str) -> String {
@@ -459,7 +501,7 @@ mod tests {
     fn basic_auth_needs_good_credentials() {
         let auth = qalaa_core::proxy_config::BasicAuth {
             user: "ops".into(),
-            hash: password::hash("correct horse battery").unwrap(),
+            hash: passhash::hash("correct horse battery").unwrap(),
         };
         let a = active_with(Access {
             auth: Some(auth),
@@ -492,7 +534,7 @@ mod tests {
     fn the_allowlist_is_checked_before_the_password() {
         let auth = qalaa_core::proxy_config::BasicAuth {
             user: "ops".into(),
-            hash: password::hash("correct horse battery").unwrap(),
+            hash: passhash::hash("correct horse battery").unwrap(),
         };
         let a = active_with(Access {
             auth: Some(auth),
@@ -542,5 +584,32 @@ mod tests {
         let p = maintenance_page("  ");
         assert!(p.contains("Under maintenance") && !p.contains("pre-wrap"));
         assert!(maintenance_page("x").contains("pre-wrap"));
+    }
+
+    #[test]
+    fn repeated_wrong_passwords_get_429_without_hashing_and_per_address() {
+        let auth = qalaa_core::proxy_config::BasicAuth {
+            user: "ops".into(),
+            hash: passhash::hash("correct horse battery").unwrap(),
+        };
+        let a = active_with(Access {
+            auth: Some(auth),
+            ..Access::default()
+        });
+        let cache = AuthCache::new(3, Duration::from_secs(60));
+        let bad = b64("ops", "wrong password here");
+        let good = b64("ops", "correct horse battery");
+        let from = |addr: &str, h: &str| finish_auth(https(&a, &client(ip(addr), Some(h))), &cache);
+        for _ in 0..3 {
+            assert_eq!(from("1.2.3.4", &bad), Decision::Unauthorized);
+        }
+        // Blocked now: even the right password is refused, and quickly (no Argon2).
+        let t = Instant::now();
+        assert_eq!(from("1.2.3.4", &bad), Decision::TooManyRequests);
+        assert_eq!(from("1.2.3.4", &good), Decision::TooManyRequests);
+        assert!(t.elapsed() < Duration::from_millis(20), "no hash may run");
+        // Another address is not affected, and a good login there does not count.
+        assert!(matches!(from("5.6.7.8", &good), Decision::Forward(_)));
+        assert_eq!(from("5.6.7.8", &bad), Decision::Unauthorized);
     }
 }

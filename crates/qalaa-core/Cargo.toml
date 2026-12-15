@@ -10,8 +10,11 @@ rust-version.workspace = true
 default = ["db"]
 # What the backup host trait needs (channels). Kept apart from db so the SSH crate can use it.
 runtime = ["dep:tokio"]
+# Argon2 verification and the basic auth check, without the database stack. The proxy
+# uses this; `db` includes it.
+password = ["dep:argon2", "dep:base64", "dep:subtle"]
 db = [
-  "runtime", "dep:sqlx", "dep:hmac", "dep:flate2", "dep:tracing", "dep:argon2", "dep:aes-gcm", "dep:base64",
+  "password", "runtime", "dep:sqlx", "dep:hmac", "dep:flate2", "dep:tracing", "dep:argon2", "dep:aes-gcm", "dep:base64",
   "dep:getrandom", "dep:subtle", "dep:totp-rs",
 ]
 
