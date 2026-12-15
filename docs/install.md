@@ -140,6 +140,41 @@ QALAA_TRUST_PROXY=true
 QALAA_PUBLIC_URL=https://your.domain
 ```
 
+### nginx
+
+The log follow and the container terminal use WebSockets. If nginx does not pass the `Upgrade` and `Connection` headers, both stop working without an error message. This server block is complete, apart from your certificate paths:
+
+```
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name your.domain;
+
+    ssl_certificate     /etc/ssl/your.domain/fullchain.pem;
+    ssl_certificate_key /etc/ssl/your.domain/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+The `map` block goes in the `http` context (for example in a file under `/etc/nginx/conf.d/`), outside `server`. The terminal closes after 15 minutes without input, so `proxy_read_timeout` must be larger than that, or nginx closes an idle terminal first. The 3600s above leaves plenty of room.
+
+Set `QALAA_TRUST_PROXY=true` only because this block sets `X-Forwarded-For`. With a proxy that does not set it, leave it off.
+
+To check the setup, open a log page and press **Follow**. New lines should keep arriving.
+
 `qalaa-proxy` on a managed server needs ports 80 and 443 on that machine. So the panel server and an app server are normally different machines, unless the panel's own TLS proxy is moved elsewhere.
 ## Upgrade
 
