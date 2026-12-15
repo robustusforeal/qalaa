@@ -35,17 +35,31 @@ pub(super) fn name_matches(typed: &str, app: &str) -> bool {
 /// Owner, fully signed in and re-authenticated within the window. Otherwise the answer to
 /// send instead: 403, or the re-authentication form that comes back to this page.
 async fn gate<'a>(st: &AppState, cx: &'a Ctx, id: Uuid) -> Result<&'a Authed, Response> {
-    let a = authorize(st, cx, Action::RestoreBackups, &format!("backup:{id}")).await?;
+    owner_gate(
+        st,
+        cx,
+        &format!("backup:{id}"),
+        &format!("/backups/files/{id}/restore"),
+    )
+    .await
+}
+
+/// The same gate for every restore-like action: the owner, re-authenticated recently, or
+/// the answer to send instead. `next` is where the re-authentication form comes back to.
+pub(super) async fn owner_gate<'a>(
+    st: &AppState,
+    cx: &'a Ctx,
+    resource: &str,
+    next: &str,
+) -> Result<&'a Authed, Response> {
+    let a = authorize(st, cx, Action::RestoreBackups, resource).await?;
     match store::reauth_age_secs(&st.pool, &a.id_hash).await {
         Ok(age) => match terminal::guard(a.info.role, age) {
             Ok(()) => Ok(a),
             Err(Deny::NotOwner) => Err(forbidden(cx.locale)),
-            Err(Deny::NeedReauth) => Err(super::terminal::reauth_page(
-                cx,
-                &format!("/backups/files/{id}/restore"),
-                None,
-                StatusCode::OK,
-            )),
+            Err(Deny::NeedReauth) => {
+                Err(super::terminal::reauth_page(cx, next, None, StatusCode::OK))
+            }
         },
         Err(e) => {
             tracing::error!("re-authentication age not read: {e}");
@@ -54,7 +68,7 @@ async fn gate<'a>(st: &AppState, cx: &'a Ctx, id: Uuid) -> Result<&'a Authed, Re
     }
 }
 
-/// A succeeded backup of a PostgreSQL target, and that target.
+/// A succeeded backup of a PostgreSQL or volume target, and that target.
 async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(BackupRow, Target), Response> {
     let row = match backups::get_backup(&st.pool, id).await {
         Ok(Some(b)) if b.status == "succeeded" => b,
@@ -72,7 +86,7 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(BackupRow, Target), 
             return Err(internal(cx.locale));
         }
     };
-    if target.kind != Kind::Postgres {
+    if !matches!(target.kind, Kind::Postgres | Kind::Volume) {
         return Err(super::deploy::refused(
             cx,
             StatusCode::CONFLICT,
@@ -98,11 +112,23 @@ fn confirm_page(
         "<p>{}</p><p role=\"alert\" class=\"err\">{}</p><p role=\"alert\" class=\"err\">{}</p>",
         esc(&t(l, "restore.intro")),
         esc(&t(l, "restore.warning")),
-        esc(&t(l, "restore.warning_live")),
+        esc(&t(
+            l,
+            if target.kind == Kind::Volume {
+                "restore.warning_volume"
+            } else {
+                "restore.warning_live"
+            }
+        )),
     ));
+    let (what_key, what) = if target.kind == Kind::Volume {
+        ("restore.volume", target.volume.clone())
+    } else {
+        ("restore.database", target.db_name.clone())
+    };
     let facts = [
         ("restore.app", target.app_name.clone()),
-        ("restore.database", target.db_name.clone()),
+        (what_key, what),
         ("restore.backup_time", when(row.created_at)),
         (
             "restore.size",
@@ -196,7 +222,7 @@ pub async fn confirm_post(
                 Outcome::Success,
                 serde_json::json!({
                     "restore": restore, "safety_backup": safety, "target": target.id,
-                    "app": target.app_name, "database": target.db_name,
+                    "app": target.app_name, "database": target.db_name, "volume": target.volume,
                 }),
             )
             .await;
@@ -321,6 +347,8 @@ async fn restore_once(
             container: target.container.clone(),
             db_name: target.db_name.clone(),
             db_user: target.db_user.clone(),
+            volume: target.volume.clone(),
+            app_container: target.app_container.clone(),
         },
     )
     .await
@@ -431,6 +459,8 @@ mod tests {
             db_user: String::new(),
             password_env: String::new(),
             volume: String::new(),
+            pause_app: false,
+            app_container: None,
             schedule: Schedule::new(Frequency::Daily, 0, 0).unwrap(),
             retention: 1,
             enabled: true,

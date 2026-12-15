@@ -68,7 +68,9 @@ fn with_terminal_csp(mut r: Response) -> Response {
 /// host, a scheme, `//`, backslashes, odd characters) is dropped, so the form cannot
 /// be used to bounce the Owner to another site.
 pub fn safe_next(next: &str) -> &str {
-    let ok = (next.starts_with("/terminal") || next.starts_with("/backups/files/"))
+    let ok = (next.starts_with("/terminal")
+        || next.starts_with("/backups/files/")
+        || (next.starts_with("/servers/") && next.ends_with("/recover")))
         && next.len() <= 300
         && !next.contains("//")
         && !next.contains("..")
@@ -830,6 +832,7 @@ mod tests {
             format!("/terminal/{id}/web-1"),
             "/terminal-sessions".to_owned(),
             format!("/terminal-sessions/{id}"),
+            format!("/servers/{id}/recover"),
         ];
         for n in &ok {
             assert_eq!(safe_next(n), n);
@@ -846,6 +849,9 @@ mod tests {
             "/terminal\\evil",
             "/terminal?x=1",
             "/terminal/a b",
+            "/servers/abc/other",
+            "/servers/abc//recover",
+            "/servers/abc/recover?x=1",
             "/terminalx\r\nSet-Cookie: a=b",
         ] {
             let got = safe_next(bad);

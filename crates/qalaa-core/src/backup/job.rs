@@ -258,6 +258,7 @@ mod tests {
             db_user: "postgres".into(),
             password_env: String::new(),
             volume: String::new(),
+            pause_container: None,
         }
     }
 
@@ -331,6 +332,8 @@ mod tests {
             container: "db".into(),
             db_name: "app".into(),
             db_user: "postgres".into(),
+            volume: String::new(),
+            app_container: None,
         }
     }
 

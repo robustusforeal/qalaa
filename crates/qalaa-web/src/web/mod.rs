@@ -35,6 +35,8 @@ mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
 mod ops_worker;
+mod recovery;
+mod recovery_worker;
 mod registries;
 mod restore;
 mod rollback;
@@ -125,6 +127,12 @@ pub fn routes() -> Router<AppState> {
             get(restore::confirm_get).post(restore::confirm_post),
         )
         .route("/backups/restores/{id}", get(restore::status_get))
+        .route(
+            "/servers/{id}/recover",
+            get(recovery::form_get).post(recovery::confirm_post),
+        )
+        .route("/servers/{id}/recover/plan", post(recovery::plan_post))
+        .route("/recoveries/{id}", get(recovery::status_get))
         .route("/backups/audit", get(backups::audit_get))
         .route("/backups/audit/run", post(backups::audit_run_post))
         .route("/databases", get(databases::list_get))
@@ -287,6 +295,12 @@ pub async fn start_backup_worker(state: AppState) -> Result<(), sqlx::Error> {
 /// once, after migrations.
 pub async fn start_ops_worker(state: AppState) -> Result<(), sqlx::Error> {
     ops_worker::start(state).await
+}
+
+/// Starts the recovery worker: takes up a recovery a stopped panel left running. Call once,
+/// after migrations.
+pub async fn start_recovery_worker(state: AppState) -> Result<(), sqlx::Error> {
+    recovery_worker::start(state).await
 }
 
 /// Starts the monitor: collection every minute, alert rules, retention. Call once, after

@@ -121,6 +121,7 @@ pub(super) fn dump_spec(t: &Target) -> DumpSpec {
         db_user: t.db_user.clone(),
         password_env: t.password_env.clone(),
         volume: t.volume.clone(),
+        pause_container: t.pause_app.then(|| t.app_container.clone()).flatten(),
     }
 }
 
@@ -235,6 +236,13 @@ pub(super) async fn backup_once(
 ) -> Result<(String, qalaa_core::backup::store::Uploaded), Failed> {
     let (target, cfg, store) = prepare(st, row.target_id).await?;
     let server = server_of(st, target.server_id).await?;
+    // Never fall back to copying a live volume when the setting asked for a paused one.
+    if target.pause_app && target.app_container.is_none() {
+        return Err(Failed {
+            code: "invalid_config",
+            detail: "the app has no container to pause".into(),
+        });
+    }
     let now = now_secs();
     let key = backup_object_key(target.id, row.id, now);
     let spec = dump_spec(&target);
