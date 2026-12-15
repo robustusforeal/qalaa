@@ -1,0 +1,99 @@
+# Public read-only Qalaa demo. See docs/demo-deploy.md.
+# Run from this directory after creating ./secrets (the guide shows how).
+# Never point this stack at real servers, and never mount keys or the Docker socket here.
+
+name: qalaa-demo
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    # uid/gid of the postgres user in the image: no root step, so cap_drop ALL works.
+    user: "999:999"
+    environment:
+      POSTGRES_USER: qalaa
+      POSTGRES_DB: qalaa_demo
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 200
+    networks: [internal]   # no published ports, no route to the proxy network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qalaa -d qalaa_demo"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  panel:
+    image: ghcr.io/robustusforeal/qalaa:${QALAA_VERSION:?set QALAA_VERSION to a release tag}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      QALAA_DEMO: "1"
+      QALAA_DATABASE_URL_FILE: /run/secrets/database_url
+      QALAA_SECRET_KEY_FILE: /run/secrets/secret_key
+      QALAA_BIND: 0.0.0.0:3000
+      QALAA_TRUST_PROXY: "true"      # exactly one proxy in front, and it sets X-Forwarded-For
+      QALAA_COOKIE_SECURE: "true"
+      QALAA_PUBLIC_URL: ${QALAA_PUBLIC_URL:?set QALAA_PUBLIC_URL, e.g. https://demo.example.com}
+      RUST_LOG: info
+    secrets: [database_url, secret_key]
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+    networks: [internal, edge]
+    # Example only: publish on loopback so a proxy on the host can reach it.
+    # ports:
+    #   - "127.0.0.1:3000:3000"
+
+  # The panel image has no shell and no curl, so a sidecar in the panel's network
+  # namespace does the HTTP check. Docker reports it as the stack's health.
+  probe:
+    image: busybox:1.36
+    restart: unless-stopped
+    network_mode: "service:panel"
+    command: ["sleep", "infinity"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 16m
+    cpus: 0.1
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+networks:
+  internal:
+    internal: true   # db <-> panel only, no outside route
+  edge:
+    name: qalaa-demo-edge   # the reverse proxy container joins this one
+
+volumes:
+  dbdata:
+
+secrets:
+  db_password:
+    file: ./secrets/db_password
+  database_url:
+    file: ./secrets/database_url
+  secret_key:
+    file: ./secrets/secret_key
