@@ -29,6 +29,7 @@ pub const HEALTH_SET: &str = "app.health_set";
 pub const LIMITS_SET: &str = "app.limits_set";
 pub const MAINTENANCE_SET: &str = "app.maintenance_set";
 pub const DOMAIN_ACCESS_SET: &str = "domain.access_set";
+pub const DOMAIN_LIMITS_SET: &str = "domain.limits_set";
 pub const SECRET_SET: &str = "app.secret_set";
 pub const SECRET_DELETE: &str = "app.secret_delete";
 pub const ALERT_SENT: &str = "alert.sent";

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::proxy_config::{Access, BasicAuth, Maintenance, RouteEntry, parse_cidr_list};
+use crate::proxy_config::{Access, BasicAuth, Maintenance, RateLimit, RouteEntry, parse_cidr_list};
 
 #[derive(Debug, Clone)]
 pub struct DomainRow {
@@ -15,6 +15,10 @@ pub struct DomainRow {
     pub basic_auth_user: Option<String>,
     /// One address or range per line, as stored. Empty = open to everyone.
     pub ip_allow: String,
+    /// Requests per second per client address and the burst; both set or both None.
+    pub rate: Option<(i32, i32)>,
+    /// One address or range per line, answered 403. Empty = nobody is blocked.
+    pub ip_block: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,7 +83,7 @@ pub async fn get_domain(
     app: Uuid,
     id: Uuid,
 ) -> Result<Option<DomainRow>, sqlx::Error> {
-    sqlx::query("SELECT id, hostname, verified, basic_auth_user, ip_allow FROM domains WHERE id = $1 AND app_id = $2")
+    sqlx::query("SELECT id, hostname, verified, basic_auth_user, ip_allow, rate_rps, rate_burst, ip_block FROM domains WHERE id = $1 AND app_id = $2")
         .bind(id)
         .bind(app)
         .fetch_optional(pool)
@@ -89,7 +93,7 @@ pub async fn get_domain(
 }
 
 pub async fn list_domains(pool: &PgPool, app: Uuid) -> Result<Vec<DomainRow>, sqlx::Error> {
-    sqlx::query("SELECT id, hostname, verified, basic_auth_user, ip_allow FROM domains WHERE app_id = $1 ORDER BY hostname")
+    sqlx::query("SELECT id, hostname, verified, basic_auth_user, ip_allow, rate_rps, rate_burst, ip_block FROM domains WHERE app_id = $1 ORDER BY hostname")
         .bind(app)
         .fetch_all(pool)
         .await?
@@ -105,6 +109,10 @@ fn domain_of(r: &sqlx::postgres::PgRow) -> Result<DomainRow, sqlx::Error> {
         verified: r.try_get("verified")?,
         basic_auth_user: r.try_get("basic_auth_user")?,
         ip_allow: r.try_get("ip_allow")?,
+        rate: r
+            .try_get::<Option<i32>, _>("rate_rps")?
+            .zip(r.try_get::<Option<i32>, _>("rate_burst")?),
+        ip_block: r.try_get("ip_block")?,
     })
 }
 
@@ -151,6 +159,33 @@ pub async fn set_access(
         == 1)
 }
 
+/// Updates the rate limit and the block list of a domain of `app`. False if the domain is
+/// not found. `block` is the validated list text, one range per line.
+pub async fn set_limits(
+    pool: &PgPool,
+    app: Uuid,
+    id: Uuid,
+    rate: Option<RateLimit>,
+    block: &str,
+) -> Result<bool, sqlx::Error> {
+    let to_i32 = |n: u32| i32::try_from(n).map_err(|e| sqlx::Error::Decode(Box::new(e)));
+    let rps = rate.map(|r| to_i32(r.rps)).transpose()?;
+    let burst = rate.map(|r| to_i32(r.burst)).transpose()?;
+    Ok(sqlx::query(
+        "UPDATE domains SET rate_rps = $3, rate_burst = $4, ip_block = $5
+         WHERE id = $1 AND app_id = $2",
+    )
+    .bind(id)
+    .bind(app)
+    .bind(rps)
+    .bind(burst)
+    .bind(block)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 /// The routes of every verified domain on `server`. An app is routed to its current
 /// container, or to the one in `overrides` (the container a deploy is switching to).
 /// An app with neither is left out: there is nothing to route to yet.
@@ -162,6 +197,7 @@ pub async fn server_routes(
     let rows = sqlx::query(
         "SELECT a.id AS app_id, a.internal_port, a.current_container, d.hostname,
                 d.basic_auth_user, d.basic_auth_hash, d.ip_allow,
+                d.rate_rps, d.rate_burst, d.ip_block,
                 a.maintenance, a.maintenance_message, a.maintenance_allow
          FROM domains d JOIN apps a ON a.id = d.app_id
          WHERE a.server_id = $1 AND d.verified ORDER BY d.hostname",
@@ -197,9 +233,21 @@ fn access_of(r: &sqlx::postgres::PgRow) -> Result<Access, sqlx::Error> {
     let on: bool = r.try_get("maintenance")?;
     let message: String = r.try_get("maintenance_message")?;
     let m_allow: String = r.try_get("maintenance_allow")?;
+    let rps: Option<i32> = r.try_get("rate_rps")?;
+    let burst: Option<i32> = r.try_get("rate_burst")?;
+    let block: String = r.try_get("ip_block")?;
+    let rate = match rps.zip(burst) {
+        Some((rps, burst)) => Some(RateLimit {
+            rps: u32::try_from(rps).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+            burst: u32::try_from(burst).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+        }),
+        None => None,
+    };
     Ok(Access {
         auth: user.zip(hash).map(|(user, hash)| BasicAuth { user, hash }),
         allow: parse_cidr_list(&allow).map_err(bad)?,
+        rate,
+        block: parse_cidr_list(&block).map_err(bad)?,
         maintenance: if on {
             Some(Maintenance {
                 message,

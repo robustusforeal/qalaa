@@ -4,7 +4,10 @@
 //!
 //! Deploys run one container with no volume mounts, so every entry here is a stateless
 //! app that is fine to replace on each deploy. Apps that need persistent storage
-//! (Gitea, Vaultwarden, n8n, Uptime Kuma) wait until volumes are supported.
+//! (Gitea, Vaultwarden, n8n, Uptime Kuma) wait until volumes are supported. The three
+//! database engines are the exception: they are templates too, created by the managed
+//! database path (`database::Engine`), which gives each a named volume and a generated
+//! password. The template page lists both.
 
 /// How an environment variable is filled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +243,31 @@ mod tests {
         );
         let ok = vec![("MP_UI_AUTH".to_owned(), "a:b".to_owned())];
         assert!(t.complete_env(&ok, || None).is_ok());
+    }
+
+    /// The database templates are the managed engines: each must run from a pinned image
+    /// with a password variable, a port and a data directory for its persistent volume.
+    #[test]
+    fn every_database_template_is_pinned_and_has_a_volume_and_a_secret() {
+        use crate::database::Engine;
+        let mut seen = std::collections::HashSet::new();
+        for e in Engine::ALL {
+            assert!(seen.insert(e.as_str()), "duplicate engine");
+            assert!(
+                crate::deploy::ImageRepo::parse(e.repo()).is_ok(),
+                "{e:?} repo"
+            );
+            assert!(!e.tag().is_empty() && !e.tag().contains(['@', ' ', ':']));
+            let d = e.digest();
+            assert!(d.starts_with("sha256:") && d.len() == 71, "{e:?} digest");
+            assert!(crate::deploy::Digest::parse(d).is_ok(), "{e:?} digest form");
+            assert!(e.port() >= 1);
+            assert!(e.data_dir().starts_with('/'), "{e:?} data dir");
+            assert!(!e.password_var().is_empty(), "{e:?} secret variable");
+            assert!(crate::database::volume_name("x").starts_with("qalaa-db-"));
+        }
+        // 7 app templates and 3 databases: a small catalogue, as the page promises.
+        assert!((6..=10).contains(&(TEMPLATES.len() + Engine::ALL.len())));
     }
 
     #[test]

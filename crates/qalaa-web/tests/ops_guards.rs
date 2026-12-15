@@ -83,6 +83,10 @@ fn writes(app: Uuid, job: Uuid, server: Uuid) -> Vec<(String, &'static str)> {
             format!("/apps/{app}/auto-rollback"),
             "enabled=on&watch=300&percent=50",
         ),
+        (
+            format!("/apps/{app}/domains/{job}/limits"),
+            "rate_rps=5&rate_burst=10&ip_block=203.0.113.0%2F24",
+        ),
         (format!("/apps/{app}/approvals/{job}/approve"), ""),
         (format!("/apps/{app}/approvals/{job}/refuse"), ""),
     ]
@@ -121,6 +125,23 @@ async fn bad_job_input_is_refused_before_the_database() {
         "name=x&cron=0+0+31+2+*&timezone=UTC&command=ls",
         "name=x&cron=0+3+*+*+*&timezone=Mars&command=ls",
         "name=x&cron=0+3+*+*+*&timezone=UTC&command=",
+    ] {
+        assert_eq!(
+            status(Role::Admin, post(&path, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bad_rate_limits_and_block_lists_are_refused_before_the_database() {
+    let path = format!("/apps/{}/domains/{}/limits", Uuid::new_v4(), Uuid::new_v4());
+    for body in [
+        "rate_rps=0&rate_burst=&ip_block=",
+        "rate_rps=5&rate_burst=0&ip_block=",
+        "rate_rps=99999&rate_burst=&ip_block=",
+        "rate_rps=5&rate_burst=5&ip_block=10.0.0.0%2F33",
     ] {
         assert_eq!(
             status(Role::Admin, post(&path, body)).await,
@@ -319,6 +340,13 @@ fn every_key_built_at_run_time_is_translated() {
         "jobs.invalid.command",
     ] {
         keys.push(k.to_owned());
+    }
+    for k in qalaa_core::proxy_config::ERROR_KEYS {
+        keys.push((*k).to_owned());
+    }
+    for e in qalaa_core::database::Engine::ALL {
+        keys.push(format!("databases.engine.{}", e.as_str()));
+        keys.push(format!("templates.db.{}", e.as_str()));
     }
     for w in qalaa_core::logsearch::Window::ALL {
         keys.push(format!("logsearch.range.{}", w.as_str()));

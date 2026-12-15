@@ -11,9 +11,10 @@ use pingora::server::configuration::ServerConf;
 use qalaa_core::proxy_config::Upstream;
 
 use crate::acme::Challenges;
+use crate::ratelimit::RateLimiter;
 use crate::router::{
     AUTH_CHALLENGE, AUTH_FAILURE_WINDOW, AuthCache, Client, Decision, Listener, RETRY_AFTER_SECS,
-    decide, finish_auth,
+    decide, finish_auth, throttle,
 };
 use crate::routes::{RouteStore, normalize_host};
 use crate::tls::SniCerts;
@@ -25,6 +26,8 @@ pub struct QalaaProxy {
     pub https_port: u16,
     /// Shared by both listeners: a good password check counts on either.
     pub auth_cache: Arc<AuthCache>,
+    /// Shared too, so a client cannot get a second bucket from the other listener.
+    pub limiter: Arc<RateLimiter>,
 }
 
 fn request_host(req: &RequestHeader) -> String {
@@ -100,6 +103,15 @@ impl ProxyHttp for QalaaProxy {
             self.https_port,
             &client,
         );
+        // Before the password check, so a flood costs no Argon2 either.
+        d = throttle(
+            d,
+            &self.store.current(),
+            &host,
+            &client,
+            &self.limiter,
+            std::time::Instant::now(),
+        );
         if matches!(d, Decision::Authenticate { .. }) {
             // Argon2 takes tens of milliseconds: keep it off the async workers.
             let cache = self.auth_cache.clone();
@@ -143,6 +155,10 @@ impl ProxyHttp for QalaaProxy {
             Decision::TooManyRequests => {
                 let h = [("Retry-After", AUTH_FAILURE_WINDOW.as_secs().to_string())];
                 respond(session, 429, "text/plain", "too many attempts\n".into(), &h).await?
+            }
+            Decision::RateLimited { retry_after_secs } => {
+                let h = [("Retry-After", retry_after_secs.to_string())];
+                respond(session, 429, "text/plain", "too many requests\n".into(), &h).await?
             }
             Decision::Maintenance(html) => {
                 let h = [
@@ -236,6 +252,7 @@ pub fn run(
     let mut server = Server::new_with_opt_and_conf(opt, conf);
     server.bootstrap();
     let auth_cache = Arc::new(AuthCache::default());
+    let limiter = Arc::new(RateLimiter::default());
 
     let mut http = pingora::proxy::http_proxy_service(
         &server.configuration,
@@ -245,6 +262,7 @@ pub fn run(
             listener: Listener::Http,
             https_port: settings.https_port,
             auth_cache: auth_cache.clone(),
+            limiter: limiter.clone(),
         },
     );
     http.add_tcp(&settings.http);
@@ -257,6 +275,7 @@ pub fn run(
             listener: Listener::Https,
             https_port: settings.https_port,
             auth_cache,
+            limiter,
         },
     );
     let mut tls = pingora::listeners::tls::TlsSettings::with_callbacks(Box::new(certs))?;
