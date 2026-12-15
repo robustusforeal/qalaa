@@ -179,10 +179,35 @@ pub fn nav(cx: &Ctx) -> String {
     let l = cx.locale;
     let Some(a) = cx.session.as_ref().filter(|a| a.info.stage == Stage::Full) else {
         return format!(
-            "<nav><a href=\"?lang={}\">{}</a></nav>",
+            "<nav><a href=\"?lang={0}\" lang=\"{0}\" hreflang=\"{0}\">{1}</a></nav>",
             l.other().code(),
             esc(&t(l, "nav.language"))
         );
     };
     super::sidebar::render(l, a.info.role, &cx.side.path, cx.side.setup_left, &cx.csrf)
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    #[test]
+    fn the_signed_out_language_link_names_the_language_it_leads_to() {
+        for (here, other) in [(Locale::Ar, "en"), (Locale::En, "ar")] {
+            let cx = Ctx {
+                locale: here,
+                csrf: String::new(),
+                ip: String::new(),
+                side: Default::default(),
+                session: None,
+            };
+            let h = nav(&cx);
+            assert!(
+                h.contains(&format!(
+                    "href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\""
+                )),
+                "{h}"
+            );
+        }
+    }
 }

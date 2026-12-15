@@ -34,7 +34,7 @@ const LOGS_JS: &str = include_str!("../../assets/logs.js");
 
 /// This page runs one script from its own origin and talks to its own origin.
 const LOGS_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Follows running at once, over all users.
 const MAX_FOLLOWS: usize = 8;
