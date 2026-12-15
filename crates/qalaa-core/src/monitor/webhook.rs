@@ -335,6 +335,122 @@ mod tests {
         }
     }
 
+    /// For each range: the address just below (public), its first and last address
+    /// (refused) and the address just above (public).
+    #[test]
+    fn every_ipv4_range_edge_is_judged_exactly() {
+        let ranges: [(&str, &str, &str, &str); 14] = [
+            // (below, first, last, above)
+            ("", "0.0.0.0", "0.255.255.255", "1.0.0.0"),
+            ("9.255.255.255", "10.0.0.0", "10.255.255.255", "11.0.0.0"),
+            (
+                "100.63.255.255",
+                "100.64.0.0",
+                "100.127.255.255",
+                "100.128.0.0",
+            ),
+            (
+                "126.255.255.255",
+                "127.0.0.0",
+                "127.255.255.255",
+                "128.0.0.0",
+            ),
+            (
+                "169.253.255.255",
+                "169.254.0.0",
+                "169.254.255.255",
+                "169.255.0.0",
+            ),
+            (
+                "172.15.255.255",
+                "172.16.0.0",
+                "172.31.255.255",
+                "172.32.0.0",
+            ),
+            ("191.255.255.255", "192.0.0.0", "192.0.0.255", "192.0.1.0"),
+            ("192.0.1.255", "192.0.2.0", "192.0.2.255", "192.0.3.0"),
+            (
+                "192.88.98.255",
+                "192.88.99.0",
+                "192.88.99.255",
+                "192.88.100.0",
+            ),
+            (
+                "192.167.255.255",
+                "192.168.0.0",
+                "192.168.255.255",
+                "192.169.0.0",
+            ),
+            (
+                "198.17.255.255",
+                "198.18.0.0",
+                "198.19.255.255",
+                "198.20.0.0",
+            ),
+            (
+                "198.51.99.255",
+                "198.51.100.0",
+                "198.51.100.255",
+                "198.51.101.0",
+            ),
+            (
+                "203.0.112.255",
+                "203.0.113.0",
+                "203.0.113.255",
+                "203.0.114.0",
+            ),
+            // Everything from 224.0.0.0 up is refused; the top has no "above".
+            ("223.255.255.255", "224.0.0.0", "255.255.255.255", ""),
+        ];
+        for (below, first, last, above) in ranges {
+            if !below.is_empty() {
+                assert!(
+                    is_public_ip(ip(below)),
+                    "{below} (just below) must be allowed"
+                );
+            }
+            assert!(!is_public_ip(ip(first)), "{first} (start) must be refused");
+            assert!(!is_public_ip(ip(last)), "{last} (end) must be refused");
+            if !above.is_empty() {
+                assert!(
+                    is_public_ip(ip(above)),
+                    "{above} (just above) must be allowed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_ipv6_prefix_edge_is_judged_exactly() {
+        for s in [
+            "2000::",                                 // first global unicast address
+            "2001:200::",                             // first address after 2001::/23
+            "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", // just below documentation
+            "2001:db9::",                             // just above documentation
+            "2001:ffff::",
+            "2003::",                                  // just above 6to4
+            "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // just below 3fff::/20
+            "3fff:1000::",                             // first address after 3fff::/20
+            "3fff:ffff::",
+        ] {
+            assert!(is_public_ip(ip(s)), "{s} must be allowed");
+        }
+        for s in [
+            "1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // last address before 2000::/3
+            "2001::",                                  // first address of 2001::/23
+            "2001:1ff::",
+            "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff", // last address of 2001::/23
+            "2001:db8::",
+            "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2002::",
+            "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "3fff::",
+            "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff", // last address of 3fff::/20
+            "4000::",                                 // first address past 2000::/3
+        ] {
+            assert!(!is_public_ip(ip(s)), "{s} must be refused");
+        }
+    }
     #[test]
     fn only_https_and_plain_urls_parse() {
         let u = parse_url("https://hooks.example.com/in/abc?x=1").unwrap();

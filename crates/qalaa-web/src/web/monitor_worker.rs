@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
 use qalaa_core::monitor::store as mstore;
+use qalaa_core::monitor::usage::app_samples;
 use qalaa_core::monitor::{
     Entity, HealthProbe, Sample, cutoffs, parse::parse_snapshot, restart_delta,
 };
@@ -109,6 +110,19 @@ async fn count_for_status_page(st: &AppState, samples: &[Sample]) {
     }
 }
 
+/// Files each app's container numbers under the app, so its history survives deployments.
+async fn store_app_usage(st: &AppState, server: Uuid, samples: &[Sample], apps: &[AppRecord]) {
+    let running: Vec<(Uuid, &str)> = apps
+        .iter()
+        .filter(|a| a.server_id == server)
+        .filter_map(|a| Some((a.id, a.current_container.as_deref()?)))
+        .collect();
+    let usage = app_samples(samples, &running);
+    if let Err(e) = mstore::insert_samples(&st.pool, server, &usage).await {
+        tracing::error!("monitoring: app usage of server {server} not stored: {e}");
+    }
+}
+
 async fn round(st: &AppState) {
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
@@ -135,6 +149,7 @@ async fn round(st: &AppState) {
         if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
             tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
         }
+        store_app_usage(st, server.id, &samples, &apps).await;
         count_for_status_page(st, &samples).await;
         let prefix = format!("container:{}/", server.id);
         let lowest = mstore::lowest_since(

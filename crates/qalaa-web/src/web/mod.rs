@@ -38,6 +38,7 @@ mod monitor_worker;
 mod monitoring;
 mod move_app;
 mod ops_worker;
+mod outgoing;
 mod recovery;
 mod recovery_worker;
 mod registries;
@@ -56,6 +57,7 @@ mod status;
 mod templates;
 mod terminal;
 mod tokens;
+mod usage;
 mod users;
 
 use axum::Router;
@@ -233,6 +235,20 @@ pub fn routes() -> Router<AppState> {
             post(monitoring::rule_delete_post),
         )
         .route("/monitoring/history", get(monitoring::history_get))
+        .route("/monitoring/usage", get(usage::ranking_get))
+        .route("/apps/{id}/usage", get(usage::app_get))
+        .route(
+            "/integrations/webhooks",
+            get(outgoing::get).post(outgoing::add_post),
+        )
+        .route(
+            "/integrations/webhooks/{id}/delete",
+            post(outgoing::delete_post),
+        )
+        .route(
+            "/integrations/webhooks/deliveries/{id}/resend",
+            post(outgoing::resend_post),
+        )
         .route("/status", get(status::admin_get).post(status::admin_post))
         .route("/terminal", get(terminal::servers_get))
         .route("/terminal/term.js", get(terminal::script_get))

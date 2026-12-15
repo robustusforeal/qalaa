@@ -205,6 +205,69 @@ async fn only_the_owner_changes_deploy_rules_and_moves_apps() {
     }
 }
 
+/// Outgoing webhooks are the owner's alone, on every route that reads or changes them. An
+/// administrator or a viewer is refused before any query.
+#[tokio::test]
+async fn only_the_owner_reaches_the_outgoing_webhooks() {
+    let (hook, delivery) = (Uuid::new_v4(), Uuid::new_v4());
+    let get = |path: &str| Request::get(path).body(Body::empty()).unwrap();
+    let writes = || {
+        vec![
+            post(
+                "/integrations/webhooks",
+                "url=https%3A%2F%2Fhooks.example.com%2Fx&events=deploy.failed",
+            ),
+            post(&format!("/integrations/webhooks/{hook}/delete"), ""),
+            post(
+                &format!("/integrations/webhooks/deliveries/{delivery}/resend"),
+                "",
+            ),
+        ]
+    };
+    for role in [Role::Admin, Role::Viewer] {
+        assert_eq!(
+            status(role, get("/integrations/webhooks")).await,
+            StatusCode::FORBIDDEN,
+            "{role:?} page"
+        );
+        for req in writes() {
+            let uri = req.uri().to_string();
+            assert_eq!(
+                status(role, req).await,
+                StatusCode::FORBIDDEN,
+                "{role:?} {uri}"
+            );
+        }
+    }
+    for req in writes() {
+        let uri = req.uri().to_string();
+        assert_ne!(
+            status(Role::Owner, req).await,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+    }
+}
+
+/// Everyone signed in reads the resource use pages; an unknown range falls back to a day.
+#[tokio::test]
+async fn a_viewer_reads_resource_use() {
+    let app = Uuid::new_v4();
+    for path in [
+        "/monitoring/usage".to_owned(),
+        format!("/apps/{app}/usage"),
+        format!("/apps/{app}/usage?range=year"),
+    ] {
+        let s = status(
+            Role::Viewer,
+            Request::get(&path).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "{path}");
+        assert_ne!(s, StatusCode::NOT_FOUND, "{path} is a registered route");
+    }
+}
+
 /// The pages build some keys at run time (`security.fix.<check>`, `jobs.code.<code>`), which
 /// the key scanner cannot see. Each one must exist in both languages.
 #[test]
@@ -274,6 +337,15 @@ fn every_key_built_at_run_time_is_translated() {
     keys.push("recover.invalid.same_server".to_owned());
     for m in qalaa_core::monitor::RULE_METRICS {
         keys.push(format!("metric.{m}"));
+    }
+    for e in qalaa_core::outgoing::EVENTS {
+        keys.push(format!("hooks.event.{e}"));
+    }
+    for s in ["pending", "ok", "failed"] {
+        keys.push(format!("hooks.status.{s}"));
+    }
+    for r in qalaa_core::monitor::usage::Range::ALL {
+        keys.push(format!("usage.range.{}", r.as_str()));
     }
     let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
     for k in keys {

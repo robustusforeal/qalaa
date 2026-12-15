@@ -551,9 +551,11 @@ pub async fn detail_get(
     let maintenance = super::maintenance::section(&st, &cx, &app, can_manage).await;
     let jobs = super::jobs::section(&st, &cx, &app, can_manage).await;
     let logs_link = format!(
-        "{}{}",
+        "{}{}<br><a href=\"/apps/{}/usage\">{}</a>",
         super::logs::link(l, app.id, a.info.role),
-        super::move_app::link(l, app.id, a.info.role)
+        super::move_app::link(l, app.id, a.info.role),
+        app.id,
+        esc(&t(l, "usage.link")),
     );
     let body = format!(
         "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{gate}{rollback}{auto_rollback}{health}{limits}{maintenance}{jobs}{secrets}{domains}<h3>{}</h3>{hist}",

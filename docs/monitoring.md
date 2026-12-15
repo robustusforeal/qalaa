@@ -50,6 +50,28 @@ are rolled into `metrics_hourly` (average, maximum, count) in one transaction, o
 only, so an hour is rolled once and never counted twice. Hourly rows are kept 30 days. Alert
 history is kept 365 days. The sparklines on the overview use the raw rows of the last 3 hours.
 
+## Resource use per app
+
+**Monitoring > Use by app** ranks the apps of each server by their average CPU and memory over
+the last 24 hours, heaviest first. **Resource use of this app** on an app's page (also reached
+from the ranking) draws the app's CPU and memory for a **day**, a **week** or a **month**, with
+the average and the highest value of the period.
+
+A container's name changes with every deployment, so each round also files the numbers of an
+app's current container under the app itself (`app_cpu_pct`, `app_mem_pct`). One history then
+runs across deployments, and it is kept by the retention above: raw rows for 48 hours, then
+hourly averages for 30 days. Nothing more is stored, so the database does not grow beyond the
+numbers the monitor already kept.
+
+- The day chart uses 10 minute points, the week 1 hour, the month 4 hours: at most 180 points
+  per chart, so a month loads as fast as a day.
+- A stretch where nothing was sampled (the server was unreachable, the container was stopped, the
+  panel was down) has no line at all. It is never drawn as zero use.
+- CPU is `docker stats` as it prints it: 100% is one core, so a container may pass 100% and the
+  axis grows to fit.
+- Disk and network use per app are not recorded. `docker stats` prints them only as running
+  totals since the container started, which restart with every deployment.
+- Everyone who can open Monitoring can read these pages.
 ## Alert rules
 
 A rule is: a metric, `above` or `below` a limit, for N minutes, with a severity, a quiet time,

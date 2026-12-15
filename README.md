@@ -152,7 +152,7 @@ cargo test --workspace -- --include-ignored   # needs QALAA_TEST_DATABASE_URL
 
 ## Documentation
 
-[Install](docs/install.md), [configuration](docs/configuration.md), [builds](docs/builds.md), [backups](docs/backups.md), [monitoring](docs/monitoring.md), [API](docs/api.md), [CLI](docs/cli.md), [demo mode](docs/demo.md), [threat model](docs/threat-model.md).
+[Install](docs/install.md), [configuration](docs/configuration.md), [builds](docs/builds.md), [backups](docs/backups.md), [monitoring](docs/monitoring.md), [outgoing webhooks](docs/webhooks.md), [API](docs/api.md), [CLI](docs/cli.md), [demo mode](docs/demo.md), [threat model](docs/threat-model.md).
 
 ## Contributing
 

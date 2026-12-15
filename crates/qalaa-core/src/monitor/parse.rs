@@ -40,7 +40,12 @@ fn cpu_pct(a: &str, b: &str) -> Option<f64> {
 fn meminfo_kb(text: &str, key: &str) -> Option<f64> {
     text.lines()
         .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
-        .and_then(|r| r.split_whitespace().next()?.parse().ok())
+        .and_then(|r| {
+            let mut f = r.split_whitespace();
+            let n = f.next()?.parse().ok()?;
+            // A value in another unit would be read as kilobytes and give a wrong percentage.
+            (f.next() == Some("kB")).then_some(n)
+        })
 }
 
 fn percent(s: &str) -> Option<f64> {
@@ -53,7 +58,10 @@ fn percent(s: &str) -> Option<f64> {
 
 /// A mount point that is safe to keep: printable, short.
 fn mount_ok(m: &str) -> bool {
-    (1..=100).contains(&m.len()) && m.starts_with('/') && !m.chars().any(char::is_control)
+    (1..=100).contains(&m.len())
+        && m.starts_with('/')
+        && !m.chars().any(char::is_control)
+        && !m.split('/').any(|c| c == "..")
 }
 
 fn disk(line: &str) -> Option<(String, f64)> {
@@ -254,6 +262,95 @@ mod tests {
         );
         let app = Entity::App(Uuid::parse_str(APP).unwrap());
         assert_eq!(find(&v, &app, "app_health_ok"), Some(1.0));
+    }
+
+    #[test]
+    fn cpu_line_reads_good_lines_and_refuses_odd_ones() {
+        let c = cpu_line("cpu  1 2 3 4 5").unwrap();
+        assert_eq!((c.total, c.idle), (15, 9), "five fields are enough");
+        let c = cpu_line("cpu 1 1 1 1 1 1 1 1 99 99").unwrap();
+        assert_eq!(c.total, 8, "only the first eight fields count");
+        for bad in [
+            "",
+            "cpu",
+            "cpu 1 2 3 4",     // too few fields
+            "cpu0 1 2 3 4 5",  // a single core, not the total line
+            "cpu 1 2 x 4 5",   // non-numeric field
+            "cpu 1 2 3 4 -5",  // negative
+            "cpu 1 2 3 4 5.5", // not an integer
+            "mem 1 2 3 4 5",
+            "cpu 1 2 3 4 18446744073709551616", // overflows u64
+        ] {
+            assert!(cpu_line(bad).is_none(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn meminfo_kb_reads_kilobyte_values_only() {
+        let text = "MemTotal:        8000000 kB\nMemAvailable:    2000000 kB\n";
+        assert_eq!(meminfo_kb(text, "MemTotal"), Some(8_000_000.0));
+        assert_eq!(meminfo_kb(text, "MemAvailable"), Some(2_000_000.0));
+        assert!(meminfo_kb(text, "MemFree").is_none(), "missing key");
+        assert!(meminfo_kb("MemTotal: 8000000 kB\n", "MemAvailable").is_none());
+        assert!(
+            meminfo_kb("MemAvailable: 100\n", "MemAvailable").is_none(),
+            "no unit"
+        );
+        assert!(
+            meminfo_kb("MemAvailable: 100 MB\n", "MemAvailable").is_none(),
+            "wrong unit"
+        );
+        assert!(meminfo_kb("MemAvailable: lots kB\n", "MemAvailable").is_none());
+        assert!(
+            meminfo_kb("MemAvailable:\n", "MemAvailable").is_none(),
+            "no value"
+        );
+        assert!(meminfo_kb("MemAvailableX: 5 kB\n", "MemAvailable").is_none());
+        assert!(meminfo_kb("", "MemTotal").is_none());
+    }
+
+    #[test]
+    fn mount_ok_keeps_clean_absolute_paths_only() {
+        for good in ["/", "/mnt/data", "/mnt/data disk", "/a..b"] {
+            assert!(mount_ok(good), "{good:?} must be kept");
+        }
+        let long = format!("/{}", "a".repeat(100));
+        for bad in [
+            "",
+            "mnt/data",    // not absolute
+            "/mnt/../etc", // parent step
+            "/..",
+            "/mnt/..",
+            "/a\nb", // control character
+            "/a\0b",
+            long.as_str(), // 101 bytes
+        ] {
+            assert!(!mount_ok(bad), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn container_name_ok_refuses_anything_a_shell_could_misread() {
+        for good in ["web-1", "a", "my_app.v2", "0db"] {
+            assert!(container_name_ok(good), "{good:?} must be kept");
+        }
+        let long = "a".repeat(129);
+        for bad in [
+            "",
+            "web 1",
+            "web\"1",
+            "web'1",
+            "web;rm",
+            "$(id)",
+            "a`b",
+            "-web",
+            ".web",
+            "a/b",
+            "wéb",
+            long.as_str(),
+        ] {
+            assert!(!container_name_ok(bad), "{bad:?} must be refused");
+        }
     }
 
     #[test]

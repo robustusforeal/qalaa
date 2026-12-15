@@ -32,10 +32,20 @@ pub async fn audit(
         action: action.to_owned(),
         resource: resource.to_owned(),
         outcome,
-        detail,
+        detail: detail.clone(),
     };
     if let Err(e) = audit::append(&st.pool, &ev).await {
         tracing::error!("audit write failed for {action}: {e}");
+    }
+    // Outgoing webhooks listen to a few of these rows. Queued, never awaited.
+    if let Some(event) = super::outgoing::event_for(action, outcome) {
+        super::outgoing::emit(
+            st,
+            event,
+            resource.to_owned(),
+            super::outgoing::outcome_word(outcome),
+            detail,
+        );
     }
 }
 

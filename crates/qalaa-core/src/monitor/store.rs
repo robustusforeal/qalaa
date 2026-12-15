@@ -8,6 +8,7 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use super::rules::{NewRule, Op, Rule, Severity, State};
+use super::usage;
 use super::{Cutoffs, Entity, Sample};
 use crate::auth::AuthError;
 use crate::auth::crypto::SecretBox;
@@ -127,6 +128,65 @@ pub async fn series(
     Ok(out)
 }
 
+/// (start of the bucket in unix seconds, average) of one series, oldest first. Recent rows
+/// come from the raw table and older ones from the hourly table; a bucket nobody sampled
+/// has no point, which a chart shows as a gap.
+pub async fn usage_series(
+    pool: &PgPool,
+    target: &str,
+    metric: &str,
+    range: usage::Range,
+    now: i64,
+) -> Result<Vec<(i64, f64)>, sqlx::Error> {
+    let bucket = range.bucket_secs() as f64;
+    let rows = sqlx::query(
+        "SELECT (floor(t / $4::float8) * $4::float8)::bigint AS b, avg(v)::float8 AS a FROM (
+             SELECT extract(epoch FROM at)::float8 AS t, value AS v FROM metrics
+              WHERE target = $1 AND metric = $2 AND at >= to_timestamp($3::bigint::float8)
+             UNION ALL
+             SELECT extract(epoch FROM hour)::float8, avg_value FROM metrics_hourly
+              WHERE target = $1 AND metric = $2 AND hour >= to_timestamp($3::bigint::float8)
+         ) s GROUP BY 1 ORDER BY 1",
+    )
+    .bind(target)
+    .bind(metric)
+    .bind(now - range.secs())
+    .bind(bucket)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("b")?, r.try_get("a")?)))
+        .collect()
+}
+
+/// The average of each (target, metric) over the last `secs` seconds of raw rows. A pair
+/// with no rows is not in the map.
+pub async fn usage_average(
+    pool: &PgPool,
+    targets: &[String],
+    metrics: &[&str],
+    secs: i64,
+) -> Result<HashMap<(String, String), f64>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT target, metric, avg(value)::float8 AS a FROM metrics
+         WHERE target = ANY($1) AND metric = ANY($2) AND at > now() - make_interval(secs => $3::float8)
+         GROUP BY target, metric",
+    )
+    .bind(targets)
+    .bind(metrics)
+    .bind(secs as f64)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok((
+                (r.try_get("target")?, r.try_get("metric")?),
+                r.try_get("a")?,
+            ))
+        })
+        .collect()
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pruned {
     pub rolled_rows: u64,
@@ -167,6 +227,13 @@ pub async fn rollup_and_prune(pool: &PgPool, c: Cutoffs, now: i64) -> Result<Pru
             .execute(&mut *tx)
             .await?
             .rows_affected();
+    // Delivery history of outgoing webhooks is kept as long as the hourly rows.
+    sqlx::query(
+        "DELETE FROM webhook_deliveries WHERE created_at < to_timestamp($1::bigint::float8)",
+    )
+    .bind(c.hourly_before)
+    .execute(&mut *tx)
+    .await?;
     // A state that is quiet and older than the longest cooldown (7 days) holds nothing.
     sqlx::query(
         "DELETE FROM alert_state
