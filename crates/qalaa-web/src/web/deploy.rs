@@ -244,6 +244,9 @@ struct ProxySwitch<'a> {
     hold: bool,
 }
 
+/// Answer of `apply_routes_recorded` for an app with nothing to route.
+pub(super) const NO_ROUTES: &str = "no_routes";
+
 /// Points the server's proxy at `container` for `app` and records it as the app's current
 /// container. The error is the audit label and the reason. A failed record is only logged:
 /// the routes are already live and the deploy carries on.
@@ -254,14 +257,16 @@ pub(super) async fn apply_routes(
     server: Uuid,
     container: &str,
 ) -> Result<String, (&'static str, String)> {
-    let (applied, recorded) = apply_and_record(st, docker, app, server, container).await?;
+    let (applied, recorded) = apply_and_record(st, docker, app, server, container, false).await?;
     if let Err(e) = recorded {
         tracing::error!("current container of app {app} not recorded: {e}");
     }
     Ok(applied)
 }
 
-/// Like `apply_routes`, but a failed record is an error. The route and the record are
+/// Like `apply_routes`, but a failed record is an error, and an app with no verified domain is
+/// only recorded (the answer is `NO_ROUTES`). The domain check, the route and the record all
+/// happen under the same lock, so a domain verified meanwhile cannot be missed. The route and the record are
 /// written under the same per-server proxy lock, so no other change on the server can
 /// rebuild its routes from the old record in between.
 pub(super) async fn apply_routes_recorded(
@@ -271,7 +276,7 @@ pub(super) async fn apply_routes_recorded(
     server: Uuid,
     container: &str,
 ) -> Result<String, (&'static str, String)> {
-    let (applied, recorded) = apply_and_record(st, docker, app, server, container).await?;
+    let (applied, recorded) = apply_and_record(st, docker, app, server, container, true).await?;
     recorded.map_err(|e| {
         (
             "record_failed",
@@ -287,8 +292,18 @@ async fn apply_and_record(
     app: Uuid,
     server: Uuid,
     container: &str,
+    skip_unrouted: bool,
 ) -> Result<(String, Result<(), sqlx::Error>), (&'static str, String)> {
     let _one_at_a_time = st.proxy_locks.lock(server).await;
+    if skip_unrouted {
+        let domains = proxy_store::list_domains(&st.pool, app)
+            .await
+            .map_err(|e| ("failed", format!("the domains could not be read: {e}")))?;
+        if !domains.iter().any(|d| d.verified) {
+            let recorded = proxy_store::set_current_container(&st.pool, app, container).await;
+            return Ok((NO_ROUTES.to_owned(), recorded));
+        }
+    }
     let overrides = HashMap::from([(app, container.to_owned())]);
     let done = tokio::time::timeout(
         PROXY_TIMEOUT,

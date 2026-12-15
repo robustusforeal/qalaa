@@ -19,7 +19,7 @@ use qalaa_core::recovery::StepKind;
 use qalaa_core::recovery_store::{self, Ended, Moved, Recovery, Step};
 use qalaa_core::runtime::{Health, Runtime};
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{database_store, health_store, proxy_store};
+use qalaa_core::{database_store, health_store};
 use uuid::Uuid;
 
 use super::actions;
@@ -159,8 +159,19 @@ async fn close(st: &AppState, rec: &Recovery) {
     }
     let ok = steps.iter().filter(|s| s.status == "ok").count();
     let failed = steps.iter().filter(|s| s.status == "failed").count();
-    if !matches!(recovery_store::finish(&st.pool, rec.id).await, Ok(true)) {
-        tracing::error!("recovery {} could not be closed", rec.id);
+    // Written until it lands: all steps are over, and an open recovery blocks new ones.
+    let closed = retry_n(
+        rec.id,
+        "the recovery was not closed",
+        u32::MAX,
+        DB_RETRY_WAIT,
+        || recovery_store::finish(&st.pool, rec.id),
+    )
+    .await;
+    if closed != Some(true) {
+        // Already closed by someone else: nothing to audit twice.
+        tracing::error!("recovery {} was not closed by this run", rec.id);
+        return;
     }
     audit(
         st,
@@ -238,10 +249,16 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
             }
         }
     }
-    if broken
-        && let Err(e) = recovery_store::skip_pending(&st.pool, rec.id, app, "previous_failed").await
-    {
-        tracing::error!("recovery {}: remaining steps not skipped: {e}", rec.id);
+    if broken {
+        // Written until it lands, so no pending step keeps the app reserved.
+        retry_n(
+            rec.id,
+            "the remaining steps were not skipped",
+            u32::MAX,
+            DB_RETRY_WAIT,
+            || recovery_store::skip_pending(&st.pool, rec.id, app, "previous_failed"),
+        )
+        .await;
     }
 }
 
@@ -474,16 +491,6 @@ async fn switch_domains(
 ) -> Result<Done, Failed> {
     let (app, server) = on_new_server(st, rec, s.app_id).await?;
     let container = container.ok_or_else(|| fail("internal", "no container to route to"))?;
-    let domains = proxy_store::list_domains(&st.pool, app.id)
-        .await
-        .map_err(|e| internal("the domains could not be read", &e))?;
-    if !domains.iter().any(|d| d.verified) {
-        // Nothing to route, but the panel must know what runs.
-        proxy_store::set_current_container(&st.pool, app.id, container)
-            .await
-            .map_err(|e| internal("the container could not be recorded", &e))?;
-        return Ok(Done::Skipped("no_domains"));
-    }
     let resource = format!("app:{}", app.id);
     let applied =
         deploy::apply_routes_recorded(st, &docker_of(&server), app.id, server.id, container).await;
@@ -500,7 +507,10 @@ async fn switch_domains(
         serde_json::json!({ "recovery": rec.id, "result": result }),
     )
     .await;
-    applied.map_err(|(_, why)| fail("proxy_failed", why))?;
+    let applied = applied.map_err(|(_, why)| fail("proxy_failed", why))?;
+    if applied == deploy::NO_ROUTES {
+        return Ok(Done::Skipped("no_domains"));
+    }
     Ok(Done::Ok(None))
 }
 
