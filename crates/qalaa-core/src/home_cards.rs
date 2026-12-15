@@ -39,6 +39,9 @@ pub struct TargetFact {
     pub name: String,
     pub enabled: bool,
     pub next_run_at: i64,
+    /// Unix time of the newest successful backup, or of the target's creation when it
+    /// never had one.
+    pub ok_since: i64,
     /// Set when the newest finished backup of the target failed: the id of that backup.
     pub failed_backup: Option<Uuid>,
 }
@@ -180,10 +183,14 @@ pub fn target_label(target: &str, f: &Facts) -> String {
     named.unwrap_or_else(|| target.to_owned())
 }
 
-/// A backup target is stale when it is switched on and its next run is in the past, so
-/// the scheduler has missed it. A disabled target never counts: nothing was due.
-pub fn is_stale(enabled: bool, next_run_at: i64, now: i64) -> bool {
-    enabled && next_run_at < now
+/// A backup with no success for this long is stale even when the schedule looks fine.
+pub const BACKUP_MAX_AGE_SECS: i64 = 48 * 3600;
+
+/// A backup target is stale when it is switched on and either its next run is in the
+/// past (the scheduler missed it) or it has had no successful backup for 48 hours. A
+/// disabled target never counts: nothing was due.
+pub fn is_stale(enabled: bool, next_run_at: i64, ok_since: i64, now: i64) -> bool {
+    enabled && (next_run_at < now || now - ok_since > BACKUP_MAX_AGE_SECS)
 }
 
 /// The days a certificate has left become the day it ends, so the fingerprint stays the
@@ -214,7 +221,7 @@ pub fn problems(f: &Facts) -> Vec<Problem> {
                 &t.id.to_string(),
                 b.to_string(),
             ));
-        } else if is_stale(t.enabled, t.next_run_at, f.now) {
+        } else if is_stale(t.enabled, t.next_run_at, t.ok_since, f.now) {
             out.push(Problem::new(
                 Attention::BackupStale,
                 &t.name,
@@ -305,6 +312,7 @@ mod tests {
                 name: "web db".into(),
                 enabled: true,
                 next_run_at: 2_000_000,
+                ok_since: 1_000_000,
                 failed_backup: None,
             }],
             users: 2,
@@ -399,9 +407,20 @@ mod tests {
 
     #[test]
     fn a_disabled_target_is_never_stale() {
-        assert!(is_stale(true, 100, 101));
-        assert!(!is_stale(true, 100, 100));
-        assert!(!is_stale(false, 1, 1000));
+        assert!(is_stale(true, 100, 101, 101));
+        assert!(!is_stale(true, 100, 100, 100));
+        assert!(!is_stale(false, 1, 1, 1000));
+    }
+
+    #[test]
+    fn no_success_for_48_hours_is_stale_even_when_on_schedule() {
+        let day = 86_400;
+        // Next run is in the future, last success 49 hours ago.
+        assert!(is_stale(true, 10 * day, 7 * day - 3600, 9 * day));
+        assert!(!is_stale(true, 10 * day, 7 * day + 3600, 9 * day));
+        // Exactly 48 hours is still fine.
+        assert!(!is_stale(true, 10 * day, 7 * day, 9 * day));
+        assert!(!is_stale(false, 10 * day, 0, 9 * day));
     }
 
     #[test]
