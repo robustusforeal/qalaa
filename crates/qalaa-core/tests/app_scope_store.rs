@@ -57,6 +57,18 @@ async fn an_existing_user_has_no_limit_and_a_limit_follows_session_and_token() {
         .unwrap();
     assert!(t.scope.allows(other));
 
+    // A session opened before the limit must not survive it.
+    let old = hash_token(&Uuid::new_v4().to_string());
+    store::create_session(&pool, &old, user, Stage::Full, "csrf")
+        .await
+        .unwrap();
+    assert!(
+        store::touch_session(&pool, &old, 3600.0, 3600.0)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
     // The limit is read fresh: the token obeys it at once, and the sessions are ended.
     let limit = AppScope::Only(vec![mine]);
     assert!(store::set_app_scope(&pool, user, &limit).await.unwrap());
@@ -65,6 +77,13 @@ async fn an_existing_user_has_no_limit_and_a_limit_follows_session_and_token() {
         .unwrap()
         .unwrap();
     assert!(t.scope.allows(mine) && !t.scope.allows(other));
+    assert!(
+        store::touch_session(&pool, &old, 3600.0, 3600.0)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old session ended"
+    );
     assert_eq!(session_scope(&pool, user).await, Some(limit.clone()));
     let listed = store::list_users(&pool).await.unwrap();
     assert_eq!(listed.iter().find(|u| u.id == user).unwrap().scope, limit);

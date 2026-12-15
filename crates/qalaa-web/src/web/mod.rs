@@ -165,7 +165,10 @@ pub fn routes() -> Router<AppState> {
         .route("/search.js", get(search::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
-        .route("/logs/search", get(logs_search::get))
+        .route(
+            "/logs/search",
+            get(logs_search::get).post(logs_search::post),
+        )
         .route(
             "/apps/{id}/move",
             get(move_app::form_get).post(move_app::move_post),

@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use axum::Form;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -26,7 +27,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
 use super::ctx::{Authed, Ctx};
-use super::html::{alert, esc, page};
+use super::html::{alert, esc, hidden, page};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -68,6 +69,8 @@ struct Found {
     searched: usize,
     unread: usize,
     capped: bool,
+    /// Apps whose log read dropped older text to stay small, so a match may be missing.
+    truncated: usize,
 }
 
 /// Reads and matches every target. Dropping this future aborts the SSH reads.
@@ -77,18 +80,24 @@ async fn search(
     text: &str,
     window: Window,
 ) -> Found {
-    let capped = targets.len() > MAX_APPS;
+    // Apps with nothing to read (not running, or their server is gone) are dropped first, so
+    // they never use up the cap.
+    let readable: Vec<_> = targets
+        .into_iter()
+        .filter_map(|app| {
+            let container = app
+                .current_container
+                .clone()
+                .filter(|c| valid_container(c))?;
+            let server = servers.iter().find(|s| s.id == app.server_id).cloned()?;
+            Some((app, container, server))
+        })
+        .collect();
+    let capped = readable.len() > MAX_APPS;
     let mut set = JoinSet::new();
     let mut unread = 0;
-    for app in targets.into_iter().take(MAX_APPS) {
-        let container = app.current_container.clone().filter(|c| valid_container(c));
-        let (Some(container), Some(server)) = (
-            container,
-            servers.iter().find(|s| s.id == app.server_id).cloned(),
-        ) else {
-            // Not running, or its server is gone: nothing to read.
-            continue;
-        };
+    let mut truncated = 0;
+    for (app, container, server) in readable.into_iter().take(MAX_APPS) {
         let needle = text.to_owned();
         set.spawn(async move {
             let logs = docker_of(&server)
@@ -97,7 +106,10 @@ async fn search(
                 .map_err(|e| {
                     tracing::warn!("log search of {container} on {} failed: {e}", server.name);
                 })?;
-            Ok::<_, ()>(logsearch::matching(&app.name, &logs.text, &needle))
+            Ok::<_, ()>((
+                logsearch::matching(&app.name, &logs.text, &needle),
+                logs.truncated,
+            ))
         });
     }
     let searched = set.len();
@@ -105,7 +117,10 @@ async fn search(
     let collect = async {
         while let Some(done) = set.join_next().await {
             match done {
-                Ok(Ok(h)) => hits.extend(h),
+                Ok(Ok((h, cut))) => {
+                    hits.extend(h);
+                    truncated += usize::from(cut);
+                }
                 _ => unread += 1,
             }
         }
@@ -119,6 +134,7 @@ async fn search(
         searched,
         unread,
         capped,
+        truncated,
     }
 }
 
@@ -156,6 +172,7 @@ fn form_html(
     text: &str,
     apps: &[AppRecord],
     servers: &[ServerRecord],
+    csrf: &str,
     (app, server, window): (Option<Uuid>, Option<Uuid>, Window),
 ) -> String {
     let app_items: Vec<_> = apps.iter().map(|a| (a.id, a.name.as_str())).collect();
@@ -166,12 +183,13 @@ fn form_html(
         .map(|s| (s.id, s.name.as_str()))
         .collect();
     format!(
-        "<form method=\"get\" action=\"/logs/search\" role=\"search\">\
+        "<form method=\"post\" action=\"/logs/search\" role=\"search\" autocomplete=\"off\">{csrf_field}\
          <p><label>{text_l}<br><input type=\"search\" name=\"q\" value=\"{text}\" maxlength=\"{max}\" required autofocus></label></p>\
          <p><label>{app_l} <select name=\"app\">{apps}</select></label> \
          <label>{server_l} <select name=\"server\">{servers}</select></label> \
          <label>{range_l} <select name=\"range\">{ranges}</select></label> \
          <button type=\"submit\">{go}</button></p></form>",
+        csrf_field = hidden("csrf", csrf),
         text_l = esc(&t(l, "logsearch.text")),
         text = esc(text),
         max = logsearch::MAX_TEXT,
@@ -189,6 +207,13 @@ fn results_html(l: Locale, f: &Found, shown: &[Hit], more: bool) -> String {
     let mut out = String::new();
     if f.capped {
         out.push_str(&format!("<p>{}</p>", esc(&t(l, "logsearch.capped"))));
+    }
+    if f.truncated > 0 {
+        out.push_str(&format!(
+            "<p role=\"status\">{}: {}</p>",
+            esc(&t(l, "logsearch.truncated")),
+            f.truncated
+        ));
     }
     if f.unread > 0 {
         out.push_str(&format!(
@@ -216,11 +241,25 @@ fn results_html(l: Locale, f: &Found, shown: &[Hit], more: bool) -> String {
     out
 }
 
+/// The empty form. The text is never read from the URL: it travels only in a POST body, so it
+/// stays out of browser history and the access logs of any proxy.
 pub async fn get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
     Query(p): Query<Params>,
 ) -> Response {
+    handle(st, cx, p, false).await
+}
+
+pub async fn post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(p): Form<Params>,
+) -> Response {
+    handle(st, cx, p, true).await
+}
+
+async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
     let a = match authorize(&st, &cx, Action::ViewLogs, "logs").await {
         Ok(a) => a,
         Err(r) => return r,
@@ -242,7 +281,7 @@ pub async fn get(
     let shown = |status: StatusCode, text: &str, sel, inner: &str| {
         let body = format!(
             "{head}{}{inner}",
-            form_html(l, text, &visible, &servers, sel)
+            form_html(l, text, &visible, &servers, &cx.csrf, sel)
         );
         page(l, status, "logsearch.title", &nav(&cx), &body)
     };
@@ -260,7 +299,8 @@ pub async fn get(
         );
     };
     let sel = (app, server, window);
-    let Some(text) = p.q.as_deref().and_then(logsearch::normalize_text) else {
+    let text = p.q.as_deref().filter(|_| searching);
+    let Some(text) = text.and_then(logsearch::normalize_text) else {
         return shown(StatusCode::OK, "", sel, "");
     };
     // A chosen app outside the user's limit is simply not in `visible`, so it finds nothing.
@@ -320,6 +360,7 @@ mod tests {
             searched: 1,
             unread: 0,
             capped: false,
+            truncated: 0,
         };
         let hit = Hit {
             at: "t".into(),

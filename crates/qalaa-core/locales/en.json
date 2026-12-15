@@ -1299,5 +1299,6 @@
   "logsearch.more": "More lines matched than are shown. Narrow the search by app, server or time range.",
   "logsearch.unread": "Apps whose logs could not be read",
   "logsearch.capped": "Only the first apps were searched. Choose an app or a server to narrow the search.",
+  "logsearch.truncated": "Apps whose older log lines were left out to keep the read small, so a match may be missing",
   "logsearch.invalid": "The app, the server or the time range is not valid."
 }
