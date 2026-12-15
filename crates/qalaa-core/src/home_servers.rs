@@ -361,6 +361,39 @@ mod tests {
     }
 
     #[test]
+    fn plural_form_boundaries() {
+        for (n, expected) in [
+            (0, "many"),
+            (1, "one"),
+            (2, "two"),
+            (3, "few"),
+            (10, "few"),
+            (11, "many"),
+            (u64::MAX, "many"),
+        ] {
+            assert_eq!(plural_form(n), expected, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn every_key_that_since_returns_exists_in_both_languages() {
+        use crate::i18n::{AR_JSON, EN_JSON, parse};
+        let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
+        // Every unit, with a count that lands in each plural form.
+        let mut seen = std::collections::BTreeSet::new();
+        for unit_secs in [60_i64, 3600, 86_400] {
+            for count in [1, 2, 3, 10, 11] {
+                let (key, n) = since(1_000_000_000, 1_000_000_000 - unit_secs * count);
+                assert_eq!(n, Some(count as u64), "{key}");
+                assert!(ar.contains_key(&key), "{key} missing in ar.json");
+                assert!(en.contains_key(&key), "{key} missing in en.json");
+                seen.insert(key);
+            }
+        }
+        assert_eq!(seen.len(), 12, "3 units x 4 forms were reached: {seen:?}");
+    }
+
+    #[test]
     fn every_time_since_text_exists_in_both_languages() {
         use crate::i18n::{AR_JSON, EN_JSON, parse};
         let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());

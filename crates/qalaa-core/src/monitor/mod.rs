@@ -7,6 +7,7 @@ pub mod parse;
 pub mod rules;
 #[cfg(feature = "db")]
 pub mod store;
+pub mod usage;
 #[cfg(feature = "db")]
 pub mod webhook;
 

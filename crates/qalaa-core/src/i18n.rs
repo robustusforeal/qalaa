@@ -85,6 +85,34 @@ pub fn parity(ar: &Catalog, en: &Catalog) -> Parity {
     }
 }
 
+/// The `{name}` placeholders of one text. Only a brace pair around letters, digits and
+/// underscores counts, so a stray brace in prose is not a placeholder.
+pub fn placeholders(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('{') {
+        rest = &rest[i + 1..];
+        if let Some(j) = rest.find('}') {
+            let name = &rest[..j];
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                out.insert(name.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Keys present in both catalogs whose placeholders differ. A page would show a raw brace
+/// or a wrong number in one language.
+pub fn placeholder_mismatches(ar: &Catalog, en: &Catalog) -> Vec<String> {
+    ar.iter()
+        .filter_map(|(k, a)| {
+            let e = en.get(k)?;
+            (placeholders(a) != placeholders(e)).then(|| k.clone())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +145,64 @@ mod tests {
         let p = parity(&ar, &en);
         assert!(p.is_ok(), "{p:?}");
         assert!(ar.values().chain(en.values()).all(|v| !v.trim().is_empty()));
+    }
+
+    #[test]
+    fn placeholders_are_read_by_name() {
+        let got: Vec<_> = placeholders("{n} of {pct}% and {n} {} { } {a-b} {x")
+            .into_iter()
+            .collect();
+        assert_eq!(
+            got,
+            ["n", "pct"],
+            "only a brace pair around a plain name counts"
+        );
+        assert!(placeholders("no braces").is_empty());
+    }
+
+    #[test]
+    fn mismatched_placeholders_fail_with_the_key_name() {
+        let ar = cat(&[
+            ("same", "{n} x"),
+            ("dropped", "x"),
+            ("renamed", "{count}"),
+            ("extra", "{a}{b}"),
+        ]);
+        let en = cat(&[
+            ("same", "x {n}"),
+            ("dropped", "{n} x"),
+            ("renamed", "{n}"),
+            ("extra", "{a}"),
+        ]);
+        assert_eq!(
+            placeholder_mismatches(&ar, &en),
+            ["dropped", "extra", "renamed"]
+        );
+        assert!(placeholder_mismatches(&cat(&[("k", "{n}")]), &cat(&[("k", "{n}")])).is_empty());
+        // A key in one catalog only is the parity check's business, not this one's.
+        assert!(placeholder_mismatches(&cat(&[("k", "{n}")]), &cat(&[])).is_empty());
+    }
+
+    #[test]
+    fn shipped_catalogs_use_the_same_placeholders() {
+        let ar = parse(AR_JSON).expect("ar.json parses");
+        let en = parse(EN_JSON).expect("en.json parses");
+        // Arabic has a singular and a dual that carry the count in the word itself ("منذ ساعة",
+        // "منذ ساعتين"), so those two forms of the relative times leave out `{n}` on purpose.
+        // Even there Arabic may only drop a placeholder, never add or rename one.
+        let count_in_word = |k: &str| {
+            k.starts_with("home.srv.ago.") && (k.ends_with(".one") || k.ends_with(".two"))
+        };
+        let bad: Vec<String> = placeholder_mismatches(&ar, &en)
+            .into_iter()
+            .filter(|k| {
+                !(count_in_word(k) && placeholders(&ar[k]).is_subset(&placeholders(&en[k])))
+            })
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "placeholders differ between ar.json and en.json for: {bad:?}"
+        );
     }
 
     #[test]

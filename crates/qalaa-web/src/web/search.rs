@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn an_owner_sees_every_group_in_order() {
-        let items = build(Locale::En, Role::Owner, "web", &hits());
+        let items = build(Locale::En, Role::Owner, "zzweb", &hits());
         assert_eq!(
             groups(&items),
             [
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_viewer_gets_no_deploy_or_log_actions() {
-        let items = build(Locale::En, Role::Viewer, "web", &hits());
+        let items = build(Locale::En, Role::Viewer, "zzweb", &hits());
         assert!(items.iter().all(|i| i.group != "search.group.actions"));
         assert!(items.iter().any(|i| i.group == "search.group.apps"));
     }

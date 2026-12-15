@@ -211,6 +211,8 @@ async fn audit_token(
     outcome: Outcome,
     mut detail: Value,
 ) {
+    // Webhook receivers get the facts of the action, not the token holder.
+    let event_data = detail.clone();
     detail["user"] = json!(p.user.to_string());
     detail["via"] = json!("api");
     let ev = AuditEvent {
@@ -225,6 +227,7 @@ async fn audit_token(
     if let Err(e) = audit::append(&st.pool, &ev).await {
         tracing::error!("audit write failed for {action}: {e}");
     }
+    super::outgoing::emit_for_audit(st, action, resource, outcome, event_data);
 }
 
 async fn authenticate(

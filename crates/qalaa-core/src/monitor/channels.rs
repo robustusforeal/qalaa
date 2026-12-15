@@ -345,6 +345,87 @@ pub async fn list_enabled(
 mod tests {
     use super::*;
 
+    fn tok(id_len: usize, key_len: usize) -> String {
+        format!("{}:{}", "1".repeat(id_len), "a".repeat(key_len))
+    }
+
+    #[test]
+    fn token_ok_edges_of_the_id_and_the_key() {
+        assert!(!token_ok(&tok(2, 35)), "2 digit id is too short");
+        assert!(token_ok(&tok(3, 35)), "3 digit id is the shortest allowed");
+        assert!(token_ok(&tok(15, 35)), "15 digit id is the longest allowed");
+        assert!(!token_ok(&tok(16, 35)), "16 digit id is too long");
+        assert!(!token_ok(&tok(9, 29)), "29 character key is too short");
+        assert!(
+            token_ok(&tok(9, 30)),
+            "30 character key is the shortest allowed"
+        );
+        assert!(
+            token_ok(&tok(9, 50)),
+            "50 character key is the longest allowed"
+        );
+        assert!(!token_ok(&tok(9, 51)), "51 character key is too long");
+        assert!(token_ok(&format!(
+            "123456789:{}-_{}",
+            "A".repeat(15),
+            "9".repeat(15)
+        )));
+    }
+
+    #[test]
+    fn token_ok_refuses_the_wrong_shapes() {
+        let key = "a".repeat(35);
+        assert!(!token_ok(&format!("123456789{key}")), "no colon");
+        assert!(!token_ok(&format!("123456789: {key}")), "space in the key");
+        assert!(
+            !token_ok(&format!("123456789:{}b c", "a".repeat(32))),
+            "space inside"
+        );
+        assert!(!token_ok(&format!("12345678x:{key}")), "letter in the id");
+        assert!(!token_ok(&format!("-12345678:{key}")), "sign in the id");
+        assert!(!token_ok(&format!(":{key}")), "empty id");
+        assert!(!token_ok("123456789:"), "empty key");
+        assert!(!token_ok(&format!(
+            "123456789:{}/{}",
+            "a".repeat(20),
+            "a".repeat(20)
+        )));
+        assert!(!token_ok(&format!("123456789:{key}:{key}")), "second colon");
+        assert!(!token_ok(""), "empty");
+    }
+
+    #[test]
+    fn chat_ok_channel_names() {
+        let name = |n: usize| format!("@{}", "a".repeat(n));
+        assert!(!chat_ok(&name(4)), "4 characters is too short");
+        assert!(chat_ok(&name(5)), "5 characters is the shortest allowed");
+        assert!(chat_ok(&name(32)), "32 characters is the longest allowed");
+        assert!(!chat_ok(&name(33)), "33 characters is too long");
+        assert!(chat_ok("@My_Channel1"), "letters, digits and underscore");
+        assert!(!chat_ok("@my-channel"), "a hyphen is not allowed");
+        assert!(!chat_ok("@my channel"), "a space is not allowed");
+        assert!(!chat_ok("@"), "a bare at sign");
+    }
+
+    #[test]
+    fn chat_ok_numeric_ids() {
+        assert!(chat_ok("123456789"), "a user id");
+        assert!(chat_ok("-1001234567890"), "a negative group id");
+        assert!(chat_ok("1"), "one digit");
+        assert!(!chat_ok("-"), "a minus sign alone");
+        assert!(!chat_ok(""), "empty");
+        assert!(chat_ok(&"9".repeat(20)), "20 digits is the longest allowed");
+        assert!(!chat_ok(&"9".repeat(21)), "21 digits is too long");
+        assert!(
+            !chat_ok(&format!("-{}", "9".repeat(21))),
+            "21 digits with a sign"
+        );
+        assert!(!chat_ok("--1"), "two signs");
+        assert!(!chat_ok("+1"), "a plus sign");
+        assert!(!chat_ok("12 34"), "a space");
+        assert!(!chat_ok("12a"), "a letter");
+    }
+
     const TOKEN: &str = "123456789:AAH-abcdefghijklmnopqrstuvwxyz012345";
 
     fn ev<'a>(event: &'a str, label: &'a str) -> AlertEvent<'a> {

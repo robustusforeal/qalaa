@@ -151,6 +151,13 @@ static GROUPS: [Group; 4] = [
                 needs: Some(Action::ManageAlerts),
                 also: &[],
             },
+            Link {
+                href: "/integrations/webhooks",
+                key: "nav.webhooks",
+                icon: "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
+                needs: Some(Action::ManageAlerts),
+                also: &[],
+            },
         ],
     },
     Group {
@@ -377,6 +384,7 @@ mod tests {
             "/status",
             "/activity",
             "/alerts",
+            "/integrations/webhooks",
             "/users",
             "/terminal",
             "/terminal-sessions",
@@ -431,6 +439,7 @@ mod tests {
         for hidden in [
             "/users",
             "/alerts",
+            "/integrations/webhooks",
             "/activity",
             "/terminal",
             "/settings/tokens",
