@@ -85,6 +85,7 @@ pub async fn load_facts(pool: &PgPool, now: i64) -> Result<Facts, sqlx::Error> {
         .collect();
 
     let failed = failed_backups(pool).await?;
+    let ok_since = last_ok_backups(pool).await?;
     let targets = backups::list_targets(pool)
         .await?
         .into_iter()
@@ -94,6 +95,7 @@ pub async fn load_facts(pool: &PgPool, now: i64) -> Result<Facts, sqlx::Error> {
             name: format!("{} / {}", t.app_name, t.name),
             enabled: t.enabled,
             next_run_at: t.next_run_at,
+            ok_since: ok_since.get(&t.id).copied().unwrap_or(now),
         })
         .collect();
 
@@ -141,6 +143,24 @@ async fn last_up_times(
     .await?;
     rows.iter()
         .map(|r| Ok((r.try_get("t")?, r.try_get("last_up")?)))
+        .collect()
+}
+
+/// Per target, the unix time of its newest successful backup, or of its creation when it
+/// never had one.
+async fn last_ok_backups(pool: &PgPool) -> Result<HashMap<Uuid, i64>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT t.id AS target,
+                COALESCE(extract(epoch FROM max(COALESCE(b.finished_at, b.created_at))),
+                         extract(epoch FROM t.created_at))::bigint AS since
+           FROM backup_targets t
+           LEFT JOIN backups b ON b.target_id = t.id AND b.status = 'succeeded'
+          GROUP BY t.id, t.created_at",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("target")?, r.try_get("since")?)))
         .collect()
 }
 
