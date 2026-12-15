@@ -11,7 +11,9 @@ use pingora::server::configuration::ServerConf;
 use qalaa_core::proxy_config::Upstream;
 
 use crate::acme::Challenges;
-use crate::router::{Decision, Listener, decide};
+use crate::router::{
+    AUTH_CHALLENGE, AuthCache, Client, Decision, Listener, RETRY_AFTER_SECS, decide, finish_auth,
+};
 use crate::routes::{RouteStore, normalize_host};
 use crate::tls::SniCerts;
 
@@ -20,6 +22,8 @@ pub struct QalaaProxy {
     pub challenges: Arc<Challenges>,
     pub listener: Listener,
     pub https_port: u16,
+    /// Shared by both listeners: a good password check counts on either.
+    pub auth_cache: Arc<AuthCache>,
 }
 
 fn request_host(req: &RequestHeader) -> String {
@@ -38,13 +42,13 @@ async fn respond(
     status: u16,
     content_type: &'static str,
     body: String,
-    location: Option<String>,
+    extra: &[(&'static str, String)],
 ) -> Result<()> {
     let mut h = ResponseHeader::build(status, None)?;
     h.insert_header("Content-Type", content_type)?;
     h.insert_header("Content-Length", body.len().to_string())?;
-    if let Some(l) = location {
-        h.insert_header("Location", l)?;
+    for (k, v) in extra {
+        h.insert_header(*k, v.as_str())?;
     }
     session.write_response_header(Box::new(h), false).await?;
     session
@@ -55,42 +59,92 @@ async fn respond(
 
 #[async_trait]
 impl ProxyHttp for QalaaProxy {
-    /// The upstream chosen for this request, set by `request_filter`.
-    type CTX = Option<Upstream>;
+    /// The upstream chosen for this request, and whether the request was checked with
+    /// basic auth (then the credentials are not passed on), set by `request_filter`.
+    type CTX = (Option<Upstream>, bool);
 
     fn new_ctx(&self) -> Self::CTX {
-        None
+        (None, false)
     }
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
-        let (pq, host) = {
+        let (pq, host, ip, auth) = {
             let r = session.req_header();
             let pq = r
                 .uri
                 .path_and_query()
                 .map_or_else(|| "/".to_owned(), |p| p.as_str().to_owned());
-            (pq, request_host(r))
+            // The TCP peer, never a header: only the proxy itself can vouch for it.
+            let ip = session
+                .client_addr()
+                .and_then(|a| a.as_inet())
+                .map(|i| i.ip());
+            let auth = r
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            (pq, request_host(r), ip, auth)
         };
-        let d = decide(
+        let client = Client {
+            ip,
+            authorization: auth.as_deref(),
+        };
+        let mut d = decide(
             self.listener,
             &pq,
             &host,
             &self.store.current(),
             &self.challenges,
             self.https_port,
+            &client,
         );
+        if matches!(d, Decision::Authenticate { .. }) {
+            // Argon2 takes tens of milliseconds: keep it off the async workers.
+            let cache = self.auth_cache.clone();
+            d = tokio::task::spawn_blocking(move || finish_auth(d, &cache))
+                .await
+                .unwrap_or(Decision::Unauthorized);
+        }
         match d {
             Decision::Forward(up) => {
-                *ctx = Some(up);
+                let guarded = self
+                    .store
+                    .current()
+                    .route(&host)
+                    .is_some_and(|r| r.auth.is_some());
+                *ctx = (Some(up), guarded);
                 return Ok(false);
             }
-            Decision::Health(body) => respond(session, 200, "application/json", body, None).await?,
-            Decision::Challenge(ka) => respond(session, 200, "text/plain", ka, None).await?,
+            Decision::Authenticate { .. } => unreachable_decision(session).await?,
+            Decision::Health(body) => respond(session, 200, "application/json", body, &[]).await?,
+            Decision::Challenge(ka) => respond(session, 200, "text/plain", ka, &[]).await?,
             Decision::Redirect(to) => {
-                respond(session, 301, "text/plain", String::new(), Some(to)).await?
+                respond(
+                    session,
+                    301,
+                    "text/plain",
+                    String::new(),
+                    &[("Location", to)],
+                )
+                .await?
             }
             Decision::NotFound => {
-                respond(session, 404, "text/plain", "not found\n".into(), None).await?
+                respond(session, 404, "text/plain", "not found\n".into(), &[]).await?
+            }
+            Decision::Forbidden => {
+                respond(session, 403, "text/plain", "forbidden\n".into(), &[]).await?
+            }
+            Decision::Unauthorized => {
+                let h = [("WWW-Authenticate", AUTH_CHALLENGE.to_owned())];
+                respond(session, 401, "text/plain", "unauthorized\n".into(), &h).await?
+            }
+            Decision::Maintenance(html) => {
+                let h = [
+                    ("Retry-After", RETRY_AFTER_SECS.to_string()),
+                    ("Cache-Control", "no-store".to_owned()),
+                ];
+                respond(session, 503, "text/html; charset=utf-8", html, &h).await?
             }
         }
         Ok(true)
@@ -101,7 +155,7 @@ impl ProxyHttp for QalaaProxy {
         _session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
-        let Some(up) = ctx.as_ref() else {
+        let Some(up) = ctx.0.as_ref() else {
             return Error::e_explain(HTTPStatus(502), "no upstream selected");
         };
         // Resolved here, not inside HttpPeer::new, which would panic on a name that
@@ -120,8 +174,12 @@ impl ProxyHttp for QalaaProxy {
         &self,
         session: &mut Session,
         upstream_request: &mut RequestHeader,
-        _ctx: &mut Self::CTX,
+        ctx: &mut Self::CTX,
     ) -> Result<()> {
+        // The panel's basic auth is for the proxy only: the app never sees the password.
+        if ctx.1 {
+            upstream_request.remove_header("authorization");
+        }
         // Overwritten, never appended: a client must not be able to forge these.
         upstream_request.insert_header("X-Forwarded-Proto", "https")?;
         let ip = session
@@ -133,6 +191,12 @@ impl ProxyHttp for QalaaProxy {
         }
         Ok(())
     }
+}
+
+/// `finish_auth` never leaves `Authenticate` behind; if it somehow did, fail closed.
+async fn unreachable_decision(session: &mut Session) -> Result<()> {
+    let h = [("WWW-Authenticate", AUTH_CHALLENGE.to_owned())];
+    respond(session, 401, "text/plain", "unauthorized\n".into(), &h).await
 }
 
 /// Where everything lives, from the environment.
@@ -166,6 +230,7 @@ pub fn run(
     };
     let mut server = Server::new_with_opt_and_conf(opt, conf);
     server.bootstrap();
+    let auth_cache = Arc::new(AuthCache::default());
 
     let mut http = pingora::proxy::http_proxy_service(
         &server.configuration,
@@ -174,6 +239,7 @@ pub fn run(
             challenges: challenges.clone(),
             listener: Listener::Http,
             https_port: settings.https_port,
+            auth_cache: auth_cache.clone(),
         },
     );
     http.add_tcp(&settings.http);
@@ -185,6 +251,7 @@ pub fn run(
             challenges,
             listener: Listener::Https,
             https_port: settings.https_port,
+            auth_cache,
         },
     );
     let mut tls = pingora::listeners::tls::TlsSettings::with_callbacks(Box::new(certs))?;

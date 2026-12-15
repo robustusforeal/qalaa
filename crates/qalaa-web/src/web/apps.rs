@@ -532,9 +532,11 @@ pub async fn detail_get(
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
     let rollback = super::rollback::section(&st, &cx, &app, can_manage).await;
     let health = super::health::section(&st, &cx, &app, can_manage).await;
+    let limits = super::limits::section(&st, &cx, &app, can_manage).await;
+    let maintenance = super::maintenance::section(&st, &cx, &app, can_manage).await;
     let logs_link = super::logs::link(l, app.id, a.info.role);
     let body = format!(
-        "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{rollback}{health}{secrets}{domains}<h3>{}</h3>{hist}",
+        "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{rollback}{health}{limits}{maintenance}{secrets}{domains}<h3>{}</h3>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),

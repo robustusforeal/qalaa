@@ -323,6 +323,8 @@ mod tests {
                 name: "new".into(),
                 image: "r@sha256:x".into(),
                 env: vec![("DB_PASSWORD".into(), "hunter2hunter2".into())],
+                memory: String::new(),
+                cpus: String::new(),
             },
             health: HealthTarget {
                 port: 80,

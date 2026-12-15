@@ -29,6 +29,7 @@ A server that cannot be reached, or whose host key no longer matches, records
 | `disk_pct` | mount | Used share of each local file system |
 | `container_cpu_pct`, `container_mem_pct` | container | From `docker stats` |
 | `container_restarts_10m` | container | Restarts in the last ten minutes (the restart counter now, minus its lowest value in the window; a recreated container counts as none) |
+| `container_oom` | container | 1 when Docker reports the container was killed for running out of memory (`State.OOMKilled`), else 0. Set a memory limit on the app page for this to be able to fire |
 | `app_health_ok` | app | 1 if the app's health path answers, else 0 |
 | `server_up` | server | 1 if the round could read the server, else 0 |
 | `tls_days_left` | domain | Days until the certificate ends |
@@ -60,6 +61,7 @@ and a scope (everything, one server, or one app). These exist from the start:
 | Memory above 90% for 5 min | warning | 30 min |
 | CPU above 90% for 10 min | warning | 30 min |
 | A container restarted more than 3 times in 10 min | critical | 15 min |
+| A container was killed for running out of memory | critical | 15 min |
 | An app's health check failing for 2 min | critical | 15 min |
 | A server unreachable for 3 min | critical | 15 min |
 | A TLS certificate with fewer than 14 days left | warning | 24 h |

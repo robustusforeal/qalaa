@@ -26,7 +26,9 @@ mod home_table;
 mod hooks;
 mod html;
 mod import;
+mod limits;
 mod logs;
+mod maintenance;
 mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
@@ -147,6 +149,12 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
         .route("/apps/{id}/rollback", post(rollback::rollback_post))
         .route("/apps/{id}/health", post(health::set_post))
+        .route("/apps/{id}/limits", post(limits::set_post))
+        .route("/apps/{id}/maintenance", post(maintenance::set_post))
+        .route(
+            "/apps/{id}/domains/{did}/access",
+            post(domains::access_post),
+        )
         .route("/apps/{id}/secrets", post(secrets::set_post))
         .route("/apps/{id}/secrets/delete", post(secrets::delete_post))
         .route("/alerts", get(alerts_page::get))

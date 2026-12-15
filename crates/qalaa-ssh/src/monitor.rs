@@ -20,7 +20,7 @@ const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
      echo '@@mem'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; \
      echo '@@disk'; df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
      echo '@@stats'; docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}' 2>/dev/null; \
-     echo '@@ctr'; docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}' 2>/dev/null; \
+     echo '@@ctr'; docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}|{{.State.OOMKilled}}' 2>/dev/null; \
      echo '@@health'; ";
 
 /// The whole script. Every step may fail without stopping the rest: a server without

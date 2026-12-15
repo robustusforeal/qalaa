@@ -15,6 +15,7 @@ pub mod home;
 pub mod home_cards;
 pub mod home_servers;
 pub mod i18n;
+pub mod limits;
 pub mod monitor;
 pub mod proxy_config;
 pub mod role;
@@ -31,6 +32,8 @@ pub mod adopt;
 pub mod api_token;
 #[cfg(feature = "db")]
 pub mod app_env;
+#[cfg(feature = "db")]
+pub mod app_ops_store;
 #[cfg(feature = "db")]
 pub mod apps;
 #[cfg(feature = "db")]
@@ -55,6 +58,8 @@ pub mod home_store;
 pub mod hook;
 #[cfg(feature = "db")]
 pub mod import;
+#[cfg(feature = "db")]
+pub mod proxy_access;
 #[cfg(feature = "db")]
 pub mod proxy_apply;
 #[cfg(feature = "db")]

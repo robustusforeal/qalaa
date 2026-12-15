@@ -60,6 +60,7 @@ pub const RULE_METRICS: &[&str] = &[
     "container_cpu_pct",
     "container_mem_pct",
     "container_restarts_10m",
+    "container_oom",
     "app_health_ok",
     "server_up",
     "tls_days_left",

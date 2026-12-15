@@ -3,6 +3,7 @@
 //! is in. Secrets never appear here: they travel on stdin, see `start`.
 
 use qalaa_core::deploy::{ContainerSpec, Digest, HealthTarget, ImageRepo};
+use qalaa_core::limits::{parse_cpus, parse_memory};
 use qalaa_core::runtime::RuntimeError;
 
 /// Exit status the health script uses for "the container is not running".
@@ -162,15 +163,32 @@ pub fn start(spec: &ContainerSpec) -> Result<Start, RuntimeError> {
         }
         stdin.extend_from_slice(format!("{k}={v}\n").as_bytes());
     }
+    let limits = limit_flags(&spec.memory, &spec.cpus)?;
     let file = quote(&format!("/dev/shm/qalaa-{}.env", spec.name));
     // The shared network lets the proxy reach the container by name.
     let script = format!(
         "f={file}; umask 077; cat > \"$f\" && \
          {{ docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null; }} && \
          docker run -d --name {name} --network {NETWORK} --restart unless-stopped \
-         --label qalaa.managed=true --env-file \"$f\" {img}; rc=$?; rm -f \"$f\"; exit $rc"
+         {limits}--label qalaa.managed=true --env-file \"$f\" {img}; rc=$?; rm -f \"$f\"; exit $rc"
     );
     Ok(Start { script, stdin })
+}
+
+/// `--memory` and `--cpus` flags (with a trailing space), empty when nothing is limited.
+/// The values are parsed again here, so a bad one never gets into the command even if a
+/// caller skipped validation.
+fn limit_flags(memory: &str, cpus: &str) -> Result<String, RuntimeError> {
+    let memory = parse_memory(memory).map_err(|_| bad("memory limit"))?;
+    let cpus = parse_cpus(cpus).map_err(|_| bad("cpu limit"))?;
+    let mut f = String::new();
+    if !memory.is_empty() {
+        f.push_str(&format!("--memory {} ", quote(&memory)));
+    }
+    if !cpus.is_empty() {
+        f.push_str(&format!("--cpus {} ", quote(&cpus)));
+    }
+    Ok(f)
 }
 
 /// The Docker network every managed container and the proxy share.
@@ -427,6 +445,33 @@ mod tests {
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
+            memory: String::new(),
+            cpus: String::new(),
+        }
+    }
+
+    #[test]
+    fn limits_are_flags_only_when_set_and_bad_values_are_refused() {
+        let none = start(&spec(vec![])).unwrap().script;
+        assert!(!none.contains("--memory") && !none.contains("--cpus"));
+        let mut s = spec(vec![]);
+        s.memory = "512M".into();
+        s.cpus = "0.50".into();
+        let script = start(&s).unwrap().script;
+        assert!(script.contains("--memory '512m' --cpus '0.5' --label"));
+        let run = script.find("docker run").unwrap();
+        assert!(script.find("--memory").unwrap() > run);
+        for (m, c) in [
+            ("1g; id", ""),
+            ("$(id)", ""),
+            ("", "1;id"),
+            ("", "-1"),
+            ("5m", ""),
+        ] {
+            let mut s = spec(vec![]);
+            s.memory = m.into();
+            s.cpus = c.into();
+            assert!(start(&s).is_err(), "{m:?} {c:?}");
         }
     }
 

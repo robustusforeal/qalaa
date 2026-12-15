@@ -12,13 +12,15 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
+use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply::{self, Applied};
 use qalaa_core::proxy_config::{
-    CONFIG_PATH, CertState, Drift, Hostname, ProxyStatus, STATUS_PATH, drift,
+    CONFIG_PATH, CertState, Drift, Hostname, MAX_USER_CHARS, ProxyStatus, STATUS_PATH,
+    cidr_list_text, drift, parse_cidr_list, valid_auth_user,
 };
-use qalaa_core::proxy_store::{self, AddDomain, ConfigRow, DomainRow};
+use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow};
 use qalaa_core::runtime::{Runtime, RuntimeError};
 use qalaa_core::store::{self, ServerRecord};
 use serde::Deserialize;
@@ -27,7 +29,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{alert, esc, field, form, page, redirect, submit, textarea};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -71,7 +73,7 @@ async fn dns_points_to(domain: &str, server_host: &str) -> bool {
 
 /// Regenerates and applies the server's config under the server lock, and audits it.
 /// On failure the answer to send is returned and the old config is still in place.
-async fn reapply(
+pub(super) async fn reapply(
     st: &AppState,
     cx: &Ctx,
     actor: Option<(Uuid, qalaa_core::role::Role)>,
@@ -108,7 +110,7 @@ async fn reapply(
     }
 }
 
-async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Response> {
+pub(super) async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Response> {
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(a)) => a,
         Ok(None) => return Err(not_found(cx.locale)),
@@ -191,6 +193,8 @@ pub async fn add_post(
         id: did,
         hostname: host.as_str().to_owned(),
         verified: false,
+        basic_auth_user: None,
+        ip_allow: String::new(),
     };
     if verify(&st, id, &row, &server).await == Some(true) {
         audit(
@@ -318,6 +322,112 @@ pub async fn apply_post(
     }
 }
 
+#[derive(Deserialize)]
+pub struct AccessForm {
+    #[serde(default)]
+    ip_allow: String,
+    #[serde(default)]
+    user: String,
+    #[serde(default)]
+    password: String,
+    /// A checkbox: present ("on") when ticked.
+    #[serde(default)]
+    remove_auth: String,
+}
+
+/// What to store, from the form. The password is hashed by the caller; here it is only
+/// checked for presence, so this stays cheap and testable. Errors are i18n keys.
+fn validate_access(f: &AccessForm) -> Result<(String, AccessAuth), &'static str> {
+    let allow = cidr_list_text(&parse_cidr_list(&f.ip_allow)?);
+    let user = f.user.trim();
+    let auth = if !f.remove_auth.is_empty() {
+        AccessAuth::Remove
+    } else if f.password.is_empty() {
+        AccessAuth::Keep
+    } else if !valid_auth_user(user) {
+        return Err("access.invalid.user");
+    } else {
+        AccessAuth::Set(user.to_owned())
+    };
+    Ok((allow, auth))
+}
+
+enum AccessAuth {
+    Keep,
+    Remove,
+    Set(String),
+}
+
+pub async fn access_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, did)): Path<(Uuid, Uuid)>,
+    Form(f): Form<AccessForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let (allow, auth) = match validate_access(&f) {
+        Ok(v) => v,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    let change = match auth {
+        AccessAuth::Keep => AuthChange::Keep,
+        AccessAuth::Remove => AuthChange::Remove,
+        AccessAuth::Set(user) => {
+            let pw = f.password.clone();
+            // Argon2 is slow on purpose: keep it off the async workers.
+            match tokio::task::spawn_blocking(move || password::hash(&pw)).await {
+                Ok(Ok(hash)) => AuthChange::Set { user, hash },
+                Ok(Err(_)) => {
+                    return refused(
+                        &cx,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "access.invalid.password",
+                    );
+                }
+                Err(e) => {
+                    tracing::error!("password hashing task failed: {e}");
+                    return internal(cx.locale);
+                }
+            }
+        }
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match proxy_store::set_access(&st.pool, id, did, &allow, &change).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("saving access rules failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    // Never the password or its hash: only what changed.
+    let auth_detail = match &change {
+        AuthChange::Keep => "keep",
+        AuthChange::Remove => "remove",
+        AuthChange::Set { .. } => "set",
+    };
+    audit(
+        &st,
+        who(a),
+        actions::DOMAIN_ACCESS_SET,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({ "domain": did, "ip_allow": allow, "basic_auth": auth_detail }),
+    )
+    .await;
+    match reapply(&st, &cx, who(a), &resource, &server).await {
+        Ok(()) => redirect(&format!("/apps/{id}")),
+        Err(r) => r,
+    }
+}
+
 // ---- the section on the app page --------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,6 +511,63 @@ async fn collect(st: &AppState, server: &ServerRecord) -> Result<ProxyView, sqlx
     })
 }
 
+/// What guards the domain, and for managers the form to change it. The stored hash is
+/// never shown; the password field is always empty.
+fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) -> String {
+    let mut parts = Vec::new();
+    if d.basic_auth_user.is_some() {
+        parts.push(esc(&t(l, "access.auth.on")));
+    }
+    if !d.ip_allow.trim().is_empty() {
+        parts.push(esc(&t(l, "access.allow.on")));
+    }
+    let summary = if parts.is_empty() {
+        esc(&t(l, "access.open"))
+    } else {
+        parts.join(", ")
+    };
+    if !can_manage {
+        return summary;
+    }
+    let inner = format!(
+        "{}{}{}<p><label><input type=\"checkbox\" name=\"remove_auth\" value=\"on\"> {}</label></p>{}",
+        textarea(
+            l,
+            "access.allow",
+            "ip_allow",
+            &d.ip_allow,
+            "dir=\"ltr\" spellcheck=\"false\""
+        ),
+        field(
+            l,
+            "access.user",
+            "user",
+            "text",
+            d.basic_auth_user.as_deref().unwrap_or(""),
+            &format!("maxlength=\"{MAX_USER_CHARS}\" dir=\"ltr\" autocomplete=\"off\"")
+        ),
+        field(
+            l,
+            "access.password",
+            "password",
+            "password",
+            "",
+            "maxlength=\"256\" autocomplete=\"new-password\""
+        ),
+        esc(&t(l, "access.remove_auth")),
+        submit(l, "access.save"),
+    );
+    format!(
+        "{summary}<details><summary>{}</summary>{}</details>",
+        esc(&t(l, "access.title")),
+        form(
+            &format!("/apps/{app}/domains/{}/access", d.id),
+            &cx.csrf,
+            &inner
+        ),
+    )
+}
+
 fn domain_rows(
     l: Locale,
     cx: &Ctx,
@@ -419,6 +586,7 @@ fn domain_rows(
             if let Some(err) = cert.filter(|_| can_manage).and_then(|c| c.error.as_deref()) {
                 cert_cell.push_str(&format!(" <small class=\"mono\" dir=\"ltr\">{}</small>", esc(err)));
             }
+            let access = access_cell(l, cx, app, can_manage, d);
             let verified = if d.verified { "domains.verified.yes" } else { "domains.verified.no" };
             let actions = if can_manage {
                 let check = if d.verified {
@@ -440,17 +608,18 @@ fn domain_rows(
                 String::new()
             };
             format!(
-                "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td>{}</td><td>{cert_cell}</td><td>{actions}</td></tr>",
+                "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td>{}</td><td>{cert_cell}</td><td>{access}</td><td>{actions}</td></tr>",
                 esc(&d.hostname),
                 esc(&t(l, verified)),
             )
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>",
+        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "domains.col.host")),
         esc(&t(l, "domains.col.verified")),
         esc(&t(l, "domains.col.cert")),
+        esc(&t(l, "access.summary")),
     )
 }
 
@@ -568,6 +737,41 @@ mod tests {
             .chain(["domains.verified.yes", "domains.verified.no"]);
         for k in keys {
             assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
+        }
+    }
+
+    fn access(allow: &str, user: &str, pw: &str, remove: &str) -> AccessForm {
+        AccessForm {
+            ip_allow: allow.into(),
+            user: user.into(),
+            password: pw.into(),
+            remove_auth: remove.into(),
+        }
+    }
+
+    #[test]
+    fn access_input_is_checked_before_anything_is_stored() {
+        let (allow, auth) = validate_access(&access("10.0.0.0/8\n1.2.3.4", "ops", "", "")).unwrap();
+        assert_eq!(allow, "10.0.0.0/8\n1.2.3.4/32");
+        assert!(matches!(auth, AccessAuth::Keep));
+        let (_, auth) = validate_access(&access("", " ops ", "x", "")).unwrap();
+        assert!(matches!(auth, AccessAuth::Set(u) if u == "ops"));
+        let (_, auth) = validate_access(&access("", "", "", "on")).unwrap();
+        assert!(matches!(auth, AccessAuth::Remove));
+        assert_eq!(
+            validate_access(&access("10.0.0.0/33", "", "", "")).err(),
+            Some("access.invalid.cidr")
+        );
+        assert_eq!(
+            validate_access(&access("999.1.1.1", "", "", "")).err(),
+            Some("access.invalid.cidr")
+        );
+        for bad_user in ["", "a:b", "with space", &"u".repeat(65)] {
+            assert_eq!(
+                validate_access(&access("", bad_user, "secret", "")).err(),
+                Some("access.invalid.user"),
+                "{bad_user:?}"
+            );
         }
     }
 
