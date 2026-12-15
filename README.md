@@ -18,6 +18,10 @@
 
 > **Status: pre-alpha.** The panel is feature-complete for phases 1 and 2 in code and tests, but it has not had a long real-world trial. Do not run it on a server you care about yet.
 
+Qalaa is for people who run their own Docker servers and want a web panel to deploy, roll back, back up and watch their apps, without installing an agent on those servers and without handing control to a hosted service. The panel and the reverse proxy are written in Rust.
+
+<!-- Demo screenshots go here once they exist (see docs/demo.md for the read-only demo mode). No image links until the files are in docs/assets. -->
+
 ## Why Qalaa
 
 - **One language, one binary story.** Panel, SSH client and proxy are all Rust. No Node services to patch.
@@ -30,6 +34,7 @@
 
 Implemented and covered by unit tests (not yet run against a real production server):
 
+- [x] JSON API with tokens for CI/CD, and a GitHub Action for digest deploys ([docs/api.md](docs/api.md))
 - [x] Login with mandatory 2FA, roles Owner, Admin and Viewer, invites, append-only audit log
 - [x] Add servers over SSH with a pinned host key; an unknown or changed key is refused
 - [x] Deploy by image digest with health checks, zero-downtime switch and rollback
@@ -46,7 +51,7 @@ Implemented and covered by unit tests (not yet run against a real production ser
 - [x] `qalaa` command line tool for the API: `login`, `apps`, `status`, `deploy`, `rollback` ([docs/cli.md](docs/cli.md))
 - [x] See and end your own sessions: list with the current one marked, end one or all others ([docs/sessions.md](docs/sessions.md))
 
-Planned: workspace as code, an API.
+Planned: workspace as code.
 
 ## Architecture
 
@@ -127,16 +132,19 @@ Scheduled backups, restore drills and the audit export are described in [docs/ba
 
 Monitoring, alert rules, the alert webhook and the recorded container terminal are described in [docs/monitoring.md](docs/monitoring.md). They add no environment variables either: email alerts use the settings above, and the webhook address and its signing secret are set in the panel and sealed with `QALAA_SECRET_KEY`.
 
-Checks used by CI:
+Checks used by CI (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --exclude qalaa-proxy -- -D warnings
-cargo test --workspace --exclude qalaa-proxy
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace -- --include-ignored   # needs QALAA_TEST_DATABASE_URL
 ```
 
-The audit-log test needs a real Postgres: set `QALAA_TEST_DATABASE_URL` and add `-- --ignored`.
-`qalaa-proxy` builds on Linux only (Pingora does not support Windows).
+`qalaa-proxy` builds on Linux only (Pingora does not support Windows); on Windows add `--exclude qalaa-proxy`.
+
+## Documentation
+
+[Install](docs/install.md), [configuration](docs/configuration.md), [builds](docs/builds.md), [backups](docs/backups.md), [monitoring](docs/monitoring.md), [API](docs/api.md), [CLI](docs/cli.md), [demo mode](docs/demo.md), [threat model](docs/threat-model.md).
 
 ## Contributing
 
