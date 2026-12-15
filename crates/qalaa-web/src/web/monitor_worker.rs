@@ -150,7 +150,9 @@ async fn round(st: &AppState) {
         });
         obs.extend(observations(server, &samples, &lowest, &apps));
     }
-    check_rules(st, &obs, now).await;
+    if let Err(e) = check_rules(st, &obs, now).await {
+        tracing::error!("monitoring: rules not checked, the next sample tries again: {e}");
+    }
 }
 
 /// Turns samples into what rules can watch. `lowest` is the lowest restart count each
@@ -244,16 +246,12 @@ pub fn evaluate(
 }
 
 /// Runs the alert rules over these observations. Also used by the job and security workers.
-pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) {
-    let rules = match mstore::list_rules(&st.pool).await {
-        Ok(r) => r,
-        Err(e) => return tracing::error!("monitoring: rules not read: {e}"),
-    };
-    let mut states = match mstore::load_states(&st.pool).await {
-        Ok(s) => s,
-        Err(e) => return tracing::error!("monitoring: alert state not read: {e}"),
-    };
-    let (events, changed) = evaluate(&rules, &mut states, obs, now);
+/// Fails only when the rules or the alert state cannot be read, before anything is written,
+/// so the caller can safely try again.
+pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<(), sqlx::Error> {
+    let rules = mstore::list_rules(&st.pool).await?;
+    let mut states = mstore::load_states(&st.pool).await?;
+    let (events, mut changed) = evaluate(&rules, &mut states, obs, now);
     // History first: if the panel stops right here the alert may repeat, never vanish.
     for e in &events {
         let h = mstore::NewHistory {
@@ -280,7 +278,11 @@ pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) {
                     threshold: e.rule.threshold,
                 },
             ),
-            Err(err) => tracing::error!("monitoring: alert history not written: {err}"),
+            Err(err) => {
+                // The state is left as it was, so the next observation raises the event again.
+                tracing::error!("monitoring: alert history not written: {err}");
+                changed.retain(|k| *k != (e.rule.id, e.obs.target.clone()));
+            }
         }
     }
     for key in changed {
@@ -290,6 +292,7 @@ pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) {
             tracing::error!("monitoring: alert state not saved: {e}");
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

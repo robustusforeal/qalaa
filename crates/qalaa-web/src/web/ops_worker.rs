@@ -53,7 +53,18 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
     // Like any other failed run, so a job whose run was cut short can still alert.
     let obs: Vec<Obs> = jobs.iter().map(|r| job_obs(r, false)).collect();
     if !obs.is_empty() {
-        check_rules(&st, &obs, now_secs()).await;
+        // Retried in the background so a short database outage cannot drop these alerts
+        // and does not hold up the panel's start.
+        let st = st.clone();
+        tokio::spawn(async move {
+            let checked = retry_write("interrupted job alerts", || {
+                check_rules(&st, &obs, now_secs())
+            })
+            .await;
+            if let Err(e) = checked {
+                tracing::error!("interrupted job runs not checked against the alert rules: {e}");
+            }
+        });
     }
     tokio::spawn(worker(st));
     Ok(())
@@ -189,7 +200,25 @@ async fn run_job(st: &AppState, run: Claimed) {
     let ok = exit == Some(0) && error.is_none();
     // The alert state is settled before the job is free again, so the next run of the same
     // job cannot be judged ahead of this one.
-    check_rules(st, &[job_obs(&run, ok)], now_secs()).await;
+    let obs = [job_obs(&run, ok)];
+    if let Err(e) = retry_write("job alerts", || check_rules(st, &obs, now_secs())).await {
+        tracing::error!(
+            "job run {} not checked against the alert rules: {e}",
+            run.run_id
+        );
+    }
+    if error == Some("timed_out") {
+        // The process may still be running inside the container, and the unique index stops
+        // covering this run once it is finished. Switching the job off first keeps the
+        // schedule from queueing a second copy; a person switches it on again after looking.
+        if let Err(e) = retry_write("job switch-off", || {
+            jobs_store::disable_job(&st.pool, run.job_id)
+        })
+        .await
+        {
+            tracing::error!("job {} not switched off after a timeout: {e}", run.job_id);
+        }
+    }
     let recorded = retry_write("job run", || {
         jobs_store::finish_run(&st.pool, run.run_id, exit, &output, error)
     })
@@ -197,14 +226,6 @@ async fn run_job(st: &AppState, run: Claimed) {
     match recorded {
         Ok(true) => {}
         other => tracing::error!("job run {} could not be recorded: {other:?}", run.run_id),
-    }
-    if error == Some("timed_out") {
-        // The process may still be running inside the container, and the unique index no
-        // longer covers this run. Switching the job off keeps the schedule from starting a
-        // second copy; a person switches it on again after looking.
-        if let Err(e) = jobs_store::disable_job(&st.pool, run.job_id).await {
-            tracing::error!("job {} not switched off after a timeout: {e}", run.job_id);
-        }
     }
     audit(
         st,
@@ -544,7 +565,11 @@ pub(super) async fn check_security(
         }),
     )
     .await;
-    check_rules(st, &security_obs(server, &checks), now_secs()).await;
+    if let Err(e) = check_rules(st, &security_obs(server, &checks), now_secs()).await {
+        tracing::error!(
+            "security checks not checked against the alert rules, the next check tries again: {e}"
+        );
+    }
     Ok(checks)
 }
 

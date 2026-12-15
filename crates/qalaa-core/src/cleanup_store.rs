@@ -244,9 +244,10 @@ pub async fn keep_set(pool: &PgPool, server: Uuid) -> Result<Keep, sqlx::Error> 
         "SELECT image_repo, digest FROM (
              SELECT a.image_repo, d.digest,
                     row_number() OVER (PARTITION BY d.app_id
-                                       ORDER BY max(d.finished_at) DESC NULLS LAST) AS rn
+                                       ORDER BY max(d.finished_at) DESC) AS rn
                FROM deployments d JOIN apps a ON a.id = d.app_id
               WHERE a.server_id = $1 AND d.status = 'succeeded'
+                AND d.digest <> a.pinned_digest
               GROUP BY a.image_repo, d.app_id, d.digest
          ) t WHERE rn <= $2",
     )

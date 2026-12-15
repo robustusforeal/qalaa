@@ -172,13 +172,22 @@ pub async fn set_enabled(
     Ok(changed)
 }
 
-/// Switches a job off without touching its runs, after a run that timed out.
+/// Switches a job off after a run that timed out, and cancels its scheduled runs still
+/// waiting, like `set_enabled(false)`. The timed-out run itself is left to `finish_run`.
 pub async fn disable_job(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE app_jobs SET enabled = false WHERE id = $1")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    sqlx::query(
+        "UPDATE app_job_runs SET status = 'failed', finished_at = now(), error_code = 'cancelled'
+          WHERE job_id = $1 AND status = 'due' AND trigger = 'schedule'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 async fn insert_run(
