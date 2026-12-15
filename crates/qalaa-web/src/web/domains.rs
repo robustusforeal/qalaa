@@ -589,10 +589,10 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
         parts.push(esc(&t(l, "access.allow.on")));
     }
     if d.rate.is_some() {
-        parts.push(esc(&t(l, "limits.rate.on")));
+        parts.push(esc(&t(l, "ratelimit.rate.on")));
     }
     if !d.ip_block.trim().is_empty() {
-        parts.push(esc(&t(l, "limits.block.on")));
+        parts.push(esc(&t(l, "ratelimit.block.on")));
     }
     let summary = if parts.is_empty() {
         esc(&t(l, "access.open"))
@@ -637,7 +637,7 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
         "{}{}{}{}",
         field(
             l,
-            "limits.rps",
+            "ratelimit.rps",
             "rate_rps",
             "number",
             &rps,
@@ -645,7 +645,7 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
         ),
         field(
             l,
-            "limits.burst",
+            "ratelimit.burst",
             "rate_burst",
             "number",
             &burst,
@@ -653,12 +653,12 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
         ),
         textarea(
             l,
-            "limits.block",
+            "ratelimit.block",
             "ip_block",
             &d.ip_block,
             "dir=\"ltr\" spellcheck=\"false\""
         ),
-        submit(l, "limits.save"),
+        submit(l, "ratelimit.save"),
     );
     format!(
         "{summary}<details><summary>{}</summary>{}</details>\
@@ -669,7 +669,7 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
             &cx.csrf,
             &inner
         ),
-        esc(&t(l, "limits.title")),
+        esc(&t(l, "ratelimit.title")),
         form(
             &format!("/apps/{app}/domains/{}/limits", d.id),
             &cx.csrf,

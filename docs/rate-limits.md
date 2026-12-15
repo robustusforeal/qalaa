@@ -42,10 +42,18 @@ at the first hop instead. An IPv6 client shares one bucket with its whole /64 ne
 ## Memory
 
 Buckets live in the proxy's memory, one per domain and client address, and are lost on a
-restart. A bucket that has refilled completely is forgotten at the next sweep (every 30
-seconds), and one not used for an hour is dropped. The table holds at most 100000 buckets.
-When it is full of active buckets, a new address is let through uncounted so that the
-counted ones keep their state.
+restart. A bucket not used for 10 minutes is dropped at the next sweep (every 30 seconds).
+The table holds at most 100000 buckets. When it is full, a new address replaces the least
+recently used of a small sample, so the limit keeps counting during a flood of addresses.
+
+## Upgrading
+
+Update the proxy on a server before saving rate limits or blocked addresses for its
+domains. An older proxy does not know the two new keys, refuses the route file and keeps
+serving its previous routes; the proxy block of the app page then shows a version mismatch
+between "applied" and "running". The generated route file is also limited to 1 MiB, the
+proxy's own limit: a configuration that would exceed it is refused with an error instead of
+being written.
 
 ## Stored form
 

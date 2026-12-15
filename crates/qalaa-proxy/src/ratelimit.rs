@@ -1,8 +1,10 @@
 //! Per-domain request rate limit: one token bucket per (domain, client address).
 //!
-//! Memory is bounded two ways: a bucket that has refilled completely is the same as no
-//! bucket, so it is dropped by a periodic sweep (a bucket not seen for `IDLE_MAX` goes
-//! too), and the table never holds more than `max` buckets.
+//! Memory is bounded two ways. A bucket not used for `IDLE_MAX` is dropped by a periodic
+//! sweep (by then it has long refilled, and no stored deadline can go stale when an owner
+//! changes the rate), and the table never holds more than `max` buckets: past that, a new
+//! address takes the place of the least recently used of a small sample, so the limit
+//! keeps counting under a flood of addresses instead of switching off.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -13,10 +15,12 @@ use qalaa_core::proxy_config::RateLimit;
 
 /// Most buckets kept at once.
 pub const MAX_TRACKED: usize = 100_000;
-/// A bucket not touched for this long is dropped even if it has not refilled.
-const IDLE_MAX: Duration = Duration::from_secs(3600);
-/// The table is swept for dead buckets at most this often.
+/// A bucket not touched for this long is dropped.
+const IDLE_MAX: Duration = Duration::from_secs(600);
+/// The table is swept for idle buckets at most this often.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
+/// How many buckets are looked at to pick the one to replace when the table is full.
+const EVICT_SAMPLE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -30,8 +34,6 @@ pub enum Verdict {
 struct Bucket {
     tokens: f64,
     last: Instant,
-    /// When the bucket has refilled completely and can be forgotten.
-    full_at: Instant,
 }
 
 struct State {
@@ -80,35 +82,41 @@ impl RateLimiter {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if now.saturating_duration_since(st.last_sweep) >= SWEEP_EVERY {
             st.buckets
-                .retain(|_, b| now < b.full_at && now.saturating_duration_since(b.last) < IDLE_MAX);
+                .retain(|_, b| now.saturating_duration_since(b.last) < IDLE_MAX);
             st.last_sweep = now;
         }
         let key = (host.to_owned(), client_key(ip));
         if st.buckets.len() >= self.max && !st.buckets.contains_key(&key) {
-            // shortcut: when the table is full of live buckets a new address goes
-            // uncounted so the counted ones keep their state; upgrade to an LRU if seen.
-            return Verdict::Allowed;
+            let oldest = st
+                .buckets
+                .iter()
+                .take(EVICT_SAMPLE)
+                .min_by_key(|(_, b)| b.last)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                st.buckets.remove(&k);
+            }
         }
         let b = st.buckets.entry(key).or_insert(Bucket {
             tokens: cap,
             last: now,
-            full_at: now,
         });
+        // Callers read the clock before taking the lock, so `now` can be older than the
+        // last request seen: time never runs backwards for a bucket.
+        let now = now.max(b.last);
         let elapsed = now.saturating_duration_since(b.last).as_secs_f64();
         b.tokens = (b.tokens + elapsed * rps).min(cap);
         b.last = now;
-        let verdict = if b.tokens >= 1.0 {
+        if b.tokens >= 1.0 {
             b.tokens -= 1.0;
             Verdict::Allowed
         } else {
+            // A token needs 1/rps seconds and rps >= 1, so this is 1 second.
             let wait = ((1.0 - b.tokens) / rps).ceil().max(1.0);
-            // The wait is at most 1 second here, as a token needs 1/rps (rps >= 1).
             Verdict::Limited {
                 retry_after_secs: wait as u64,
             }
-        };
-        b.full_at = now + Duration::from_secs_f64(((cap - b.tokens) / rps).max(0.0));
-        verdict
+        }
     }
 
     /// How many buckets are held. For tests and metrics.
@@ -120,7 +128,6 @@ impl RateLimiter {
             .len()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn refilled_and_idle_buckets_are_evicted() {
+    fn idle_buckets_are_evicted_and_active_ones_kept() {
         let l = RateLimiter::default();
         let t = Instant::now();
         let r = rate(10, 10);
@@ -263,27 +270,16 @@ mod tests {
             l.check(HOST, ip(&format!("203.0.113.{i}")), &r, t);
         }
         assert_eq!(l.tracked(), 50);
-        // One second refills a one-token deficit at 10 per second; the sweep then runs.
-        let later = t + SWEEP_EVERY + Duration::from_secs(1);
-        l.check(HOST, ip("198.51.100.1"), &r, later);
-        assert_eq!(l.tracked(), 1, "only the newest bucket is left");
-        // A bucket that is still empty survives the sweep until it has refilled.
-        let slow = rate(1, 100_000);
-        let busy = ip("192.0.2.1");
-        for _ in 0..100_000 {
-            l.check(HOST, busy, &slow, later);
-        }
-        let sweep = later + SWEEP_EVERY + Duration::from_secs(1);
-        l.check(HOST, ip("198.51.100.2"), &slow, sweep);
-        assert!(l.tracked() >= 2);
-        // Not seen for over an hour: gone although it needs 100000 s to refill.
-        let much_later = later + IDLE_MAX + SWEEP_EVERY + Duration::from_secs(1);
-        l.check(HOST, ip("198.51.100.3"), &slow, much_later);
-        assert_eq!(l.tracked(), 1);
+        // Used again just before the sweep: kept. The other 49 are not touched for 10 minutes.
+        let almost = t + IDLE_MAX - Duration::from_secs(1);
+        l.check(HOST, ip("203.0.113.0"), &r, almost);
+        let sweep = t + IDLE_MAX + SWEEP_EVERY;
+        l.check(HOST, ip("198.51.100.1"), &r, sweep);
+        assert_eq!(l.tracked(), 2, "the busy one and the newest");
     }
 
     #[test]
-    fn the_table_never_grows_past_its_cap_and_keeps_counting_known_clients() {
+    fn a_full_table_replaces_old_buckets_and_still_counts_new_addresses() {
         let l = RateLimiter::new(3);
         let t = Instant::now();
         let r = rate(1, 1);
@@ -293,19 +289,56 @@ mod tests {
                 Verdict::Allowed
             );
         }
+        // A fourth address takes a slot (the table stays at 3) and is limited like the rest.
+        assert_eq!(l.check(HOST, ip("203.0.113.99"), &r, t), Verdict::Allowed);
         assert_eq!(l.tracked(), 3);
-        // A fourth address is not tracked (and so not limited), the table stays at 3.
-        for _ in 0..5 {
-            assert_eq!(l.check(HOST, ip("203.0.113.99"), &r, t), Verdict::Allowed);
-        }
-        assert_eq!(l.tracked(), 3);
-        // The counted clients are still limited.
         assert!(matches!(
-            l.check(HOST, ip("203.0.113.1"), &r, t),
+            l.check(HOST, ip("203.0.113.99"), &r, t),
             Verdict::Limited { .. }
         ));
     }
 
+    #[test]
+    fn a_rate_change_never_gives_back_a_full_burst_through_a_sweep() {
+        let l = RateLimiter::default();
+        let t = Instant::now();
+        let c = ip("203.0.113.1");
+        // Drained at a fast rate, which would have refilled in 10 seconds.
+        let fast = rate(10_000, 100_000);
+        for _ in 0..100_000 {
+            l.check(HOST, c, &fast, t);
+        }
+        // The owner slows the domain down; another client triggers a sweep 31 s later.
+        let slow = rate(1, 100_000);
+        let later = t + SWEEP_EVERY + Duration::from_secs(1);
+        l.check(HOST, ip("203.0.113.2"), &slow, later);
+        // Only the 31 tokens that the new rate refilled are available, not a full burst.
+        let mut passed = 0;
+        while l.check(HOST, c, &slow, later) == Verdict::Allowed {
+            passed += 1;
+            assert!(passed <= 40, "a full burst came back");
+        }
+        assert!((30..=32).contains(&passed), "{passed}");
+    }
+
+    #[test]
+    fn a_request_with_an_older_clock_reading_gets_no_extra_tokens() {
+        let l = RateLimiter::default();
+        let t = Instant::now();
+        let c = ip("203.0.113.1");
+        let r = rate(1, 1);
+        let later = t + Duration::from_secs(10);
+        assert_eq!(l.check(HOST, c, &r, later), Verdict::Allowed);
+        // A delayed request that read the clock before `later` must not move time back...
+        assert!(matches!(l.check(HOST, c, &r, t), Verdict::Limited { .. }));
+        // ...so one second after `later` gives exactly one token, not two.
+        let next = later + Duration::from_secs(1);
+        assert_eq!(l.check(HOST, c, &r, next), Verdict::Allowed);
+        assert!(matches!(
+            l.check(HOST, c, &r, next),
+            Verdict::Limited { .. }
+        ));
+    }
     #[test]
     fn an_invalid_limit_never_panics() {
         let l = RateLimiter::default();

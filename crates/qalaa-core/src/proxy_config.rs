@@ -440,6 +440,10 @@ impl RouteConfig {
         routes.sort_by(|a, b| a.host.cmp(&b.host));
         let c = Self { version, routes };
         c.validate()?;
+        // The proxy refuses a larger file and keeps its old routes, so never write one.
+        if c.render().len() > MAX_FILE_BYTES {
+            return Err(ConfigError::TooLarge);
+        }
         Ok(c)
     }
 
@@ -856,6 +860,27 @@ mod tests {
             .collect();
         let text = format!(r#"{base}"block":[{}]}}]}}"#, many.join(","));
         assert!(RouteConfig::parse(&text).is_err());
+    }
+
+    #[test]
+    fn a_file_the_proxy_would_refuse_is_never_generated() {
+        // 250 routes with 100 IPv6 host entries each pass every count check.
+        let block = (0..MAX_ALLOW_ENTRIES)
+            .map(|i| format!("abcd:abcd:abcd:abcd:abcd:abcd:abcd:{i:04x}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let entries: Vec<RouteEntry> = (0..250)
+            .map(|i| {
+                let mut e = entry(&format!("a{i}.example.com"), "web", 80);
+                e.access.block = parse_cidr_list(&block).unwrap();
+                e
+            })
+            .collect();
+        assert_eq!(
+            RouteConfig::generate(1, &entries),
+            Err(ConfigError::TooLarge)
+        );
+        assert!(RouteConfig::generate(1, &entries[..50]).is_ok());
     }
 
     #[test]
