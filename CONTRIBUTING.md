@@ -6,6 +6,10 @@ Thank you for helping. Qalaa is pre-alpha, so small focused changes are easiest 
 
 Issues labelled [`good first issue`](https://github.com/robustusforeal/qalaa/labels/good%20first%20issue) are small and self-contained. Comment on one before you start so two people do not do the same work. Open a draft PR early if you want feedback.
 
+## Pull requests
+
+One focused change per pull request. The template asks what changed, why, and which checks you ran.
+
 ## Developer Certificate of Origin (DCO)
 
 Qalaa uses the [DCO](https://developercertificate.org/) instead of a CLA. By signing off a commit you state that you wrote the change, or have the right to submit it under the project license (AGPL-3.0).
@@ -22,15 +26,23 @@ This appends a line such as `Signed-off-by: Your Name <you@example.com>`. Pull r
 
 ## Build and test
 
+You need stable Rust and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database.
+
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --exclude qalaa-proxy -- -D warnings
-cargo test --workspace --exclude qalaa-proxy
+cargo clippy --workspace --all-targets -- -D warnings
+export QALAA_TEST_DATABASE_URL="postgres://USER:PASSWORD@localhost:5432/qalaa_test"
+cargo test --workspace -- --include-ignored
 ```
 
-- `qalaa-proxy` uses Pingora and builds on Unix only; CI checks it on Linux.
-- The audit-log test needs a real Postgres. Set `QALAA_TEST_DATABASE_URL` and run `cargo test -p qalaa-core -- --ignored`.
+- `qalaa-proxy` uses Pingora and builds on Unix only. On Windows add `--exclude qalaa-proxy` to the clippy and test commands; CI checks it on Linux.
+- Tests marked `#[ignore]` need a real Postgres, which is why `QALAA_TEST_DATABASE_URL` must be set for `--include-ignored`.
+- Translation keys: `cargo test -p qalaa-web --test i18n_keys` (CI also runs `cargo test -p qalaa-core i18n`).
 - Heavy builds are slow on small machines: run one cargo job at a time.
+
+## What CI checks
+
+Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests and a secret scan. Run the commands above before you push.
 
 ## Rules for every change
 
@@ -45,6 +57,10 @@ cargo test --workspace --exclude qalaa-proxy
 ## Commit messages
 
 `type: description`, where type is one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`.
+
+## Code of conduct
+
+Be respectful. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Reporting security issues
 
