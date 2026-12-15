@@ -52,11 +52,11 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
     }
     // Like any other failed run, so a job whose run was cut short can still alert.
     let obs: Vec<Obs> = jobs.iter().map(|r| job_obs(r, false)).collect();
-    if !obs.is_empty() {
-        // Retried in the background so a short database outage cannot drop these alerts
-        // and does not hold up the panel's start.
-        let st = st.clone();
-        tokio::spawn(async move {
+    // Retried in the background so a short database outage neither drops these alerts nor
+    // holds up the panel's start. The worker starts only after, so a newer run of the same
+    // job is never judged before the interrupted one.
+    tokio::spawn(async move {
+        if !obs.is_empty() {
             let checked = retry_write("interrupted job alerts", || {
                 check_rules(&st, &obs, now_secs())
             })
@@ -64,9 +64,9 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
             if let Err(e) = checked {
                 tracing::error!("interrupted job runs not checked against the alert rules: {e}");
             }
-        });
-    }
-    tokio::spawn(worker(st));
+        }
+        worker(st).await;
+    });
     Ok(())
 }
 

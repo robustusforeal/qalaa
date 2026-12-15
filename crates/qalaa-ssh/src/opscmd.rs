@@ -125,14 +125,15 @@ pub const PRUNE_CACHE: &str = "docker builder prune -f --filter until=24h 2>&1";
 /// Nothing here writes. A command that needs root and cannot get it prints its error,
 /// which the parser reads as "unknown", never as "pass". `MATCH_PRESENT` also stands for
 /// "a Match block cannot be ruled out": an unreadable config file, or an `Include` of
-/// anything outside `sshd_config.d`, which the scan does not follow.
+/// anything but a plain file name in `sshd_config.d`, which the scan does not follow.
+/// `grep -R` follows symlinks, so a linked file in `sshd_config.d` is read too.
 pub const SECURITY_SCRIPT: &str = "\
 chk() { n=$1; shift; o=$(\"$@\" 2>&1); rc=$?; echo \"@@$n\"; printf '%s\\n' \"$o\" | head -n 2000; c=$(printf '%s\\n' \"$o\" | wc -l); [ \"$c\" -gt 2000 ] && rc=999; echo \"@@rc $rc\"; }; \
 chk updates sh -c 'command -v apt-get >/dev/null 2>&1 || exit 127; apt-get -s -o Debug::NoLocking=1 upgrade'; \
 chk reboot sh -c 'command -v apt-get >/dev/null 2>&1 || exit 127; if [ -f /var/run/reboot-required ]; then echo required; cat /var/run/reboot-required.pkgs 2>/dev/null; else echo none; fi; if command -v needrestart >/dev/null 2>&1; then needrestart -b -r l 2>/dev/null | grep NEEDRESTART-KSTA; fi; exit 0'; \
 chk firewall sh -c 'ufw status 2>&1 | head -n 40; for s in ufw firewalld nftables; do echo \"SYS $s=$(systemctl is-active $s 2>&1 | head -n 1)\"; done; exit 0'; \
 chk ports ss -ltnH; \
-chk sshd sh -c 'PATH=$PATH:/usr/sbin:/sbin; { sshd -T 2>/dev/null || sudo -n sshd -T 2>/dev/null; } || exit 1; f=$(ls -d /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null); [ -n \"$f\" ] || f=/etc/ssh/sshd_config; grep -rqiE \"^[[:space:]]*match[[:space:]]\" $f 2>/dev/null; r=$?; i=$(grep -rhiE \"^[[:space:]]*include[[:space:]]\" $f 2>/dev/null | grep -viE \"^[[:space:]]*include[[:space:]]+(/etc/ssh/)?sshd_config\\.d/[^[:space:]]*$\"); if [ $r -ne 1 ] || [ -n \"$i\" ]; then echo MATCH_PRESENT; fi'; \
+chk sshd sh -c 'PATH=$PATH:/usr/sbin:/sbin; { sshd -T 2>/dev/null || sudo -n sshd -T 2>/dev/null; } || exit 1; f=$(ls -d /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null); [ -n \"$f\" ] || f=/etc/ssh/sshd_config; grep -RqiE \"^[[:space:]]*match[[:space:]]\" $f 2>/dev/null; r=$?; i=$(grep -RhiE \"^[[:space:]]*include[[:space:]]\" $f 2>/dev/null | grep -viE \"^[[:space:]]*include[[:space:]]+(/etc/ssh/)?sshd_config\\.d/[^[:space:]/]*$\"); if [ $r -ne 1 ] || [ -n \"$i\" ]; then echo MATCH_PRESENT; fi'; \
 chk docker docker version --format '{{.Server.Version}}'; \
 exit 0";
 

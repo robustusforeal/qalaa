@@ -302,6 +302,6 @@ makes a pass unknown, because `sshd -T` does not expand it. An output cut at 200
 unknown, never pass. A firewall at the hosting provider cannot be seen from inside the server.
 
 The alert goes through the existing rules and channels, per check: the metric `security_ok`
-is sent as 1 when a check passes and 0 while it warns. The failing value is sent again at every check while the warning lasts, so nothing hangs on a one-off hand-off: a restart, a rule-read error or a failed alert-history write delays the alert to the next check (at most 6 hours), never loses it, and a rule with a duration can see that the warning lasted. An unknown check sends nothing. An alert fires once and resolves
+is sent as 1 when a check passes and 0 while it warns. The failing value is sent again at every check while the warning lasts, so nothing hangs on a one-off hand-off: a restart or a rule-read error delays the alert to the next check (at most 6 hours), never loses it, and a failed alert-history write is retried at the next check only while the warning lasts; and a rule with a duration can see that the warning lasted. An unknown check sends nothing. An alert fires once and resolves
 when the check passes again. A warning is reported at every check (the rule engine sends one alert while it lasts), so it also alerts on the first run and a rule with a duration can see that it lasted. Audit: `security.run` (button) and
 `security.finish` (every run, with the number of warnings).

@@ -226,11 +226,16 @@ pub async fn list_runs(
 /// each app (the ones a rollback can still pick).
 pub async fn keep_set(pool: &PgPool, server: Uuid) -> Result<Keep, sqlx::Error> {
     let mut keep = Keep::default();
+    // One snapshot for both reads, so a deploy between them cannot drop a protected digest.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     for r in sqlx::query(
         "SELECT image_repo, pinned_digest, current_container FROM apps WHERE server_id = $1",
     )
     .bind(server)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?
     {
         let repo: String = r.try_get("image_repo")?;
@@ -253,9 +258,10 @@ pub async fn keep_set(pool: &PgPool, server: Uuid) -> Result<Keep, sqlx::Error> 
     )
     .bind(server)
     .bind(ROLLBACK_KEEP)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     keep.rollback
         .extend(rolled.into_iter().collect::<HashSet<_>>());
+    tx.commit().await?;
     Ok(keep)
 }
