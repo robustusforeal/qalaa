@@ -8,9 +8,20 @@ mod common;
 use common::{pool, vault};
 use qalaa_core::monitor::Entity;
 use qalaa_core::monitor::store as m;
-use qalaa_core::monitor::usage::{APP_CPU, Range};
+use qalaa_core::monitor::usage::{APP_CPU, Range, summarize};
 use qalaa_core::outgoing as o;
 use uuid::Uuid;
+
+/// The webhook table is global (a count limit, rows sealed under a key each run makes up),
+/// so the tests that use it run one at a time and start from an empty table.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn clean_table(pool: &sqlx::PgPool) {
+    sqlx::query("DELETE FROM outgoing_webhooks")
+        .execute(pool)
+        .await
+        .unwrap();
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -26,7 +37,9 @@ fn events(list: &[&str]) -> Vec<String> {
 #[tokio::test]
 #[ignore = "needs QALAA_TEST_DATABASE_URL"]
 async fn a_webhook_keeps_its_secret_sealed_and_is_found_by_event() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let (pool, vault) = (pool().await, vault());
+    clean_table(&pool).await;
     let id = Uuid::new_v4();
     let url = format!("https://hooks.example.com/{id}");
     assert!(
@@ -91,11 +104,14 @@ async fn a_webhook_keeps_its_secret_sealed_and_is_found_by_event() {
     assert!(o::config(&pool, &vault, b).await.is_err());
     o::delete(&pool, b).await.unwrap();
     o::delete(&pool, id).await.unwrap();
+    clean_table(&pool).await;
 }
 #[tokio::test]
 #[ignore = "needs QALAA_TEST_DATABASE_URL"]
 async fn a_failed_delivery_is_sent_again_once_and_a_done_one_never() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let (pool, vault) = (pool().await, vault());
+    clean_table(&pool).await;
     let hook = Uuid::new_v4();
     o::add(
         &pool,
@@ -150,12 +166,15 @@ async fn a_failed_delivery_is_sent_again_once_and_a_done_one_never() {
         o::begin_resend(&pool, d).await.unwrap().is_none(),
         "delivered stays delivered"
     );
+    clean_table(&pool).await;
 }
 
 #[tokio::test]
 #[ignore = "needs QALAA_TEST_DATABASE_URL"]
 async fn a_pending_delivery_a_restart_cut_short_reads_as_failed_and_can_be_resent() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let (pool, vault) = (pool().await, vault());
+    clean_table(&pool).await;
     let hook = Uuid::new_v4();
     o::add(
         &pool,
@@ -181,12 +200,15 @@ async fn a_pending_delivery_a_restart_cut_short_reads_as_failed_and_can_be_resen
     let rows = o::list_deliveries(&pool, 100).await.unwrap();
     assert_eq!(rows.iter().find(|r| r.id == d).unwrap().status, "failed");
     assert!(o::begin_resend(&pool, d).await.unwrap().is_some());
+    clean_table(&pool).await;
 }
 
 #[tokio::test]
 #[ignore = "needs QALAA_TEST_DATABASE_URL"]
 async fn deleting_a_webhook_removes_its_history_and_the_count_is_capped() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let (pool, vault) = (pool().await, vault());
+    clean_table(&pool).await;
     let hook = Uuid::new_v4();
     o::add(
         &pool,
@@ -242,6 +264,7 @@ async fn deleting_a_webhook_removes_its_history_and_the_count_is_capped() {
     for id in added {
         o::delete(&pool, id).await.unwrap();
     }
+    clean_table(&pool).await;
 }
 
 #[tokio::test]
@@ -280,10 +303,11 @@ async fn app_use_comes_back_in_buckets_with_gaps_where_nothing_was_sampled() {
     let day = m::usage_series(&pool, &target, APP_CPU, Range::Day, now)
         .await
         .unwrap();
+    let got: Vec<_> = day.iter().map(|p| (p.at, p.avg, p.max, p.n)).collect();
     assert_eq!(
-        day,
-        vec![(base, 20.0), (base + 2 * b, 50.0)],
-        "no point for the empty bucket"
+        got,
+        vec![(base, 20.0, 30.0, 2), (base + 2 * b, 50.0, 50.0, 1)],
+        "no point for the empty bucket; the peak is the highest measurement, not the average"
     );
     let month = m::usage_series(&pool, &target, APP_CPU, Range::Month, now)
         .await
@@ -293,9 +317,17 @@ async fn app_use_comes_back_in_buckets_with_gaps_where_nothing_was_sampled() {
         "the old hour and the recent raw rows: {month:?}"
     );
     assert!(
-        (month[0].1 - 70.0).abs() < 1e-9,
+        (month[0].avg - 70.0).abs() < 1e-9,
         "the oldest point is the hourly row"
     );
+    assert!((month[0].max - 80.0).abs() < 1e-9 && month[0].n == 60);
+    // Rolling up must not change the value: 60 hourly measurements at 70 and 3 raw ones
+    // (10, 30, 50) in one bucket weigh by their counts.
+    let total: i64 = month.iter().map(|p| p.n).sum();
+    assert_eq!(total, 63);
+    let (avg, max) = summarize(&month).unwrap();
+    assert!((avg - (70.0 * 60.0 + 90.0) / 63.0).abs() < 1e-9, "{avg}");
+    assert!((max - 80.0).abs() < 1e-9);
     assert!(
         m::usage_series(&pool, "app:none", APP_CPU, Range::Week, now)
             .await

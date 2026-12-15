@@ -13,7 +13,9 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::monitor::store as mstore;
-use qalaa_core::monitor::usage::{APP_CPU, APP_MEM, METRICS, Range, max_gap, segments};
+use qalaa_core::monitor::usage::{
+    APP_CPU, APP_MEM, METRICS, Point, Range, max_gap, segments, summarize,
+};
 use qalaa_core::store;
 use uuid::Uuid;
 
@@ -44,16 +46,6 @@ fn axis_top(points: &[(i64, f64)]) -> f64 {
     } else {
         (max / 50.0).ceil() * 50.0
     }
-}
-
-/// Average and highest value, or `None` without points.
-fn summary(points: &[(i64, f64)]) -> Option<(f64, f64)> {
-    if points.is_empty() {
-        return None;
-    }
-    let sum: f64 = points.iter().map(|p| p.1).sum();
-    let max = points.iter().map(|p| p.1).fold(f64::MIN, f64::max);
-    Some((sum / points.len() as f64, max))
 }
 
 /// An inline SVG line chart over `[from, to]`. Each run of points is its own line and a lone
@@ -118,14 +110,15 @@ fn range_links(l: Locale, base: &str, current: Range) -> String {
     format!("<p>{}</p>", items.join(" | "))
 }
 
-fn one_chart(l: Locale, name_key: &str, points: &[(i64, f64)], range: Range, now: i64) -> String {
+fn one_chart(l: Locale, name_key: &str, series: &[Point], range: Range, now: i64) -> String {
     let title = esc(&t(l, name_key));
-    let Some((avg, max)) = summary(points) else {
+    let points: Vec<(i64, f64)> = series.iter().map(|p| (p.at, p.avg)).collect();
+    let Some((avg, max)) = summarize(series) else {
         return format!("<h3>{title}</h3><p>{}</p>", esc(&t(l, "usage.nodata")));
     };
     format!(
         "<h3>{title}</h3>{}<p>{}: {avg:.1}% &nbsp; {}: {max:.1}%</p>",
-        chart(points, range, now - range.secs(), now, &t(l, name_key)),
+        chart(&points, range, now - range.secs(), now, &t(l, name_key)),
         esc(&t(l, "usage.avg")),
         esc(&t(l, "usage.max")),
     )
@@ -299,12 +292,6 @@ mod tests {
         assert!((axis_top(&[(0, 99.0), (1, 100.0)]) - 100.0).abs() < f64::EPSILON);
         assert!((axis_top(&[(0, 101.0)]) - 150.0).abs() < f64::EPSILON);
         assert!((axis_top(&[(0, 250.0)]) - 250.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn the_summary_is_the_average_and_the_highest_value() {
-        assert_eq!(summary(&[]), None);
-        assert_eq!(summary(&[(0, 10.0), (1, 30.0)]), Some((20.0, 30.0)));
     }
 
     #[test]

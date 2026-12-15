@@ -38,15 +38,7 @@ pub async fn audit(
         tracing::error!("audit write failed for {action}: {e}");
     }
     // Outgoing webhooks listen to a few of these rows. Queued, never awaited.
-    if let Some(event) = super::outgoing::event_for(action, outcome) {
-        super::outgoing::emit(
-            st,
-            event,
-            resource.to_owned(),
-            super::outgoing::outcome_word(outcome),
-            detail,
-        );
-    }
+    super::outgoing::emit_for_audit(st, action, resource, outcome, detail);
 }
 
 pub fn who(a: &Authed) -> Option<(Uuid, Role)> {

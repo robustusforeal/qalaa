@@ -85,6 +85,28 @@ pub fn app_samples(samples: &[Sample], apps: &[(Uuid, &str)]) -> Vec<Sample> {
         .collect()
 }
 
+/// One chart point: the bucket start (unix seconds), the average of the measurements in it,
+/// the highest of them, and how many there were (a rolled-up hour counts as all its rows).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    pub at: i64,
+    pub avg: f64,
+    pub max: f64,
+    pub n: i64,
+}
+
+/// Average and highest value of a whole period, or `None` without points. The average is
+/// weighted by the number of measurements, so a thin bucket does not count as much as a full one.
+pub fn summarize(points: &[Point]) -> Option<(f64, f64)> {
+    let n: i64 = points.iter().map(|p| p.n).sum();
+    if points.is_empty() || n <= 0 {
+        return None;
+    }
+    let sum: f64 = points.iter().map(|p| p.avg * p.n as f64).sum();
+    let max = points.iter().map(|p| p.max).fold(f64::MIN, f64::max);
+    Some((sum / n as f64, max))
+}
+
 /// Splits points (time, value), oldest first, wherever the time between two neighbours is
 /// more than `max_gap`. A chart draws each part as its own line, so a missing stretch is an
 /// empty stretch.
@@ -171,6 +193,26 @@ mod tests {
         );
         assert!(app_samples(&[], &apps).is_empty());
         assert!(app_samples(&samples, &[]).is_empty());
+    }
+
+    fn pt(at: i64, avg: f64, max: f64, n: i64) -> Point {
+        Point { at, avg, max, n }
+    }
+
+    #[test]
+    fn the_period_average_counts_every_measurement_once_and_the_peak_is_a_real_one() {
+        assert_eq!(summarize(&[]), None);
+        assert_eq!(summarize(&[pt(0, 5.0, 5.0, 0)]), None);
+        // Ten measurements of 0 and one of 100: the average is 100 / 11, not 50.
+        let (avg, max) = summarize(&[pt(0, 0.0, 0.0, 10), pt(600, 100.0, 100.0, 1)]).unwrap();
+        assert!((avg - 100.0 / 11.0).abs() < 1e-9, "{avg}");
+        assert!((max - 100.0).abs() < 1e-9);
+        // A bucket averaging 10 whose highest measurement was 100: the peak shows 100.
+        let (_, max) = summarize(&[pt(0, 10.0, 100.0, 10)]).unwrap();
+        assert!((max - 100.0).abs() < 1e-9);
+        // Equal counts: the plain mean.
+        let (avg, _) = summarize(&[pt(0, 10.0, 10.0, 2), pt(1, 30.0, 30.0, 2)]).unwrap();
+        assert!((avg - 20.0).abs() < 1e-9);
     }
 
     #[test]

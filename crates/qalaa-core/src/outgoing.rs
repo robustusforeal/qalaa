@@ -152,6 +152,12 @@ pub async fn add(
     secret: &[u8],
 ) -> Result<bool, StoreError> {
     let sealed = vault.seal(secret, &aad(id))?;
+    // The count and the insert are one step under a lock, so two requests cannot both
+    // see nine and both add.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('outgoing_webhooks'))")
+        .execute(&mut *tx)
+        .await?;
     let done = sqlx::query(
         "INSERT INTO outgoing_webhooks (id, url, secret_enc, events)
          SELECT $1, $2, $3, $4 WHERE (SELECT count(*) FROM outgoing_webhooks) < $5",
@@ -161,9 +167,10 @@ pub async fn add(
     .bind(sealed)
     .bind(events)
     .bind(MAX_HOOKS)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    tx.commit().await?;
     Ok(done == 1)
 }
 

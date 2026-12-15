@@ -64,9 +64,10 @@ address never delays a deploy, a backup or a page.
 - **Attempts:** the first one, then two retries after 30 seconds and after 5 minutes. A try
   that gets no answer, `408`, `425`, `429` or a `5xx` is retried; any other answer is final,
   because the receiver refused this message and sending it again will not change that.
-- Each try has a 10 second limit, follows no redirects and uses no proxy. The address is checked
+- Each try has a 10 second limit for everything, the address lookup included. It follows no redirects and uses no proxy. The address is checked
   again before every try, so a name that starts to resolve to a private address stops being
   called.
+- Removing a webhook ends its pending retries: the address and secret are read again before each retry.
 - **History:** the page lists the last 50 deliveries with time, address (host only, never the
   path), event, status, number of tries and the last HTTP answer. A failed delivery has
   **Send again**, which posts the same body with the same delivery id.

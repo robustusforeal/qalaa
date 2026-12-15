@@ -128,23 +128,27 @@ pub async fn series(
     Ok(out)
 }
 
-/// (start of the bucket in unix seconds, average) of one series, oldest first. Recent rows
-/// come from the raw table and older ones from the hourly table; a bucket nobody sampled
-/// has no point, which a chart shows as a gap.
+/// The points of one series, oldest first. Recent rows come from the raw table and older ones
+/// from the hourly table; each raw row weighs 1 and each hourly row the number of rows it
+/// stands for, so rolling samples up does not change a value. A bucket nobody sampled has no
+/// point, which a chart shows as a gap.
 pub async fn usage_series(
     pool: &PgPool,
     target: &str,
     metric: &str,
     range: usage::Range,
     now: i64,
-) -> Result<Vec<(i64, f64)>, sqlx::Error> {
+) -> Result<Vec<usage::Point>, sqlx::Error> {
     let bucket = range.bucket_secs() as f64;
     let rows = sqlx::query(
-        "SELECT (floor(t / $4::float8) * $4::float8)::bigint AS b, avg(v)::float8 AS a FROM (
-             SELECT extract(epoch FROM at)::float8 AS t, value AS v FROM metrics
+        "SELECT (floor(t / $4::float8) * $4::float8)::bigint AS b,
+                (sum(v * w) / sum(w))::float8 AS a, max(mx)::float8 AS m, sum(w)::bigint AS n FROM (
+             SELECT extract(epoch FROM at)::float8 AS t, value AS v, value AS mx, 1::float8 AS w
+               FROM metrics
               WHERE target = $1 AND metric = $2 AND at >= to_timestamp($3::bigint::float8)
              UNION ALL
-             SELECT extract(epoch FROM hour)::float8, avg_value FROM metrics_hourly
+             SELECT extract(epoch FROM hour)::float8, avg_value, max_value, samples::float8
+               FROM metrics_hourly
               WHERE target = $1 AND metric = $2 AND hour >= to_timestamp($3::bigint::float8)
          ) s GROUP BY 1 ORDER BY 1",
     )
@@ -155,7 +159,14 @@ pub async fn usage_series(
     .fetch_all(pool)
     .await?;
     rows.iter()
-        .map(|r| Ok((r.try_get("b")?, r.try_get("a")?)))
+        .map(|r| {
+            Ok(usage::Point {
+                at: r.try_get("b")?,
+                avg: r.try_get("a")?,
+                max: r.try_get("m")?,
+                n: r.try_get("n")?,
+            })
+        })
         .collect()
 }
 

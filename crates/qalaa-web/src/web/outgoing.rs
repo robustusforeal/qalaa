@@ -48,9 +48,15 @@ pub fn event_for(action: &str, outcome: Outcome) -> Option<&'static str> {
     }
 }
 
-/// The event for an alert that says a server or an app is down (`firing`) or back (`resolved`).
-pub fn monitor_event(metric: &str, firing: bool) -> Option<&'static str> {
-    matches!(metric, "server_up" | "app_health_ok").then_some(if firing {
+/// The event for an alert on the availability of a server or an app. The measured value
+/// decides (1 is up, 0 is down), not whether the rule fired: a rule may also be written to
+/// fire while the target is healthy. With no value the alert state is the best guess.
+pub fn monitor_event(metric: &str, firing: bool, value: Option<f64>) -> Option<&'static str> {
+    if !matches!(metric, "server_up" | "app_health_ok") {
+        return None;
+    }
+    let down = value.map_or(firing, |v| v < 0.5);
+    Some(if down {
         outgoing::MONITOR_DOWN
     } else {
         outgoing::MONITOR_UP
@@ -62,6 +68,13 @@ pub fn outcome_word(o: Outcome) -> &'static str {
         Outcome::Success => "success",
         Outcome::Denied => "denied",
         Outcome::Failure => "failure",
+    }
+}
+
+/// Queues the webhook event an audit row stands for, if any. Every audit writer calls this.
+pub fn emit_for_audit(st: &AppState, action: &str, resource: &str, outcome: Outcome, data: Value) {
+    if let Some(event) = event_for(action, outcome) {
+        emit(st, event, resource.to_owned(), outcome_word(outcome), data);
     }
 }
 
@@ -118,7 +131,7 @@ fn next_status(ok: bool, done: u32, code: Option<u16>) -> &'static str {
 }
 
 /// Runs one delivery to its end: tries, waits, records each try.
-async fn run(st: AppState, hook: HookConfig, job: Job) {
+async fn run(st: AppState, mut hook: HookConfig, job: Job) {
     let mut done = 0u32;
     loop {
         done += 1;
@@ -141,6 +154,15 @@ async fn run(st: AppState, hook: HookConfig, job: Job) {
             "pending" => {
                 tokio::time::sleep(outgoing::backoff(done).unwrap_or(Duration::from_secs(300)))
                     .await;
+                // Removed while waiting: stop, and use the current address and secret.
+                match outgoing::config(&st.pool, &st.vault, job.webhook).await {
+                    Ok(Some(h)) => hook = h,
+                    Ok(None) => return,
+                    Err(e) => {
+                        tracing::error!("outgoing webhook not read before a retry: {e}");
+                        return;
+                    }
+                }
             }
             "failed" => {
                 audit(
@@ -403,6 +425,13 @@ pub async fn resend_post(
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
             tracing::error!("outgoing webhook not read: {e}");
+            // Put the claimed delivery back, so it can be sent again.
+            let back =
+                outgoing::record_attempt(&st.pool, job.id, 0, "failed", None, "settings not read")
+                    .await;
+            if let Err(e) = back {
+                tracing::error!("outgoing delivery not restored: {e}");
+            }
             return internal(cx.locale);
         }
     };
@@ -464,8 +493,8 @@ mod tests {
             event_for(actions::DEPLOY_FINISH, Outcome::Success),
             event_for(actions::DEPLOY_FINISH, Outcome::Failure),
             event_for(actions::BACKUP_FINISH, Outcome::Failure),
-            monitor_event("server_up", true),
-            monitor_event("server_up", false),
+            monitor_event("server_up", true, Some(0.0)),
+            monitor_event("server_up", false, Some(1.0)),
         ] {
             assert!(EVENTS.contains(&e.unwrap()), "{e:?}");
         }
@@ -474,22 +503,39 @@ mod tests {
     #[test]
     fn down_and_up_follow_the_alert_state_of_the_two_availability_metrics() {
         assert_eq!(
-            monitor_event("server_up", true),
+            monitor_event("server_up", true, Some(0.0)),
             Some(outgoing::MONITOR_DOWN)
         );
         assert_eq!(
-            monitor_event("server_up", false),
+            monitor_event("server_up", false, Some(1.0)),
             Some(outgoing::MONITOR_UP)
         );
         assert_eq!(
-            monitor_event("app_health_ok", true),
+            monitor_event("app_health_ok", true, Some(0.0)),
             Some(outgoing::MONITOR_DOWN)
         );
         assert_eq!(
-            monitor_event("app_health_ok", false),
+            monitor_event("app_health_ok", false, Some(1.0)),
             Some(outgoing::MONITOR_UP)
         );
-        assert_eq!(monitor_event("cpu_pct", true), None);
+        assert_eq!(monitor_event("cpu_pct", true, Some(99.0)), None);
+        // A rule written to fire while the target is healthy must not say "down".
+        assert_eq!(
+            monitor_event("server_up", true, Some(1.0)),
+            Some(outgoing::MONITOR_UP)
+        );
+        assert_eq!(
+            monitor_event("server_up", false, Some(0.0)),
+            Some(outgoing::MONITOR_DOWN)
+        );
+        assert_eq!(
+            monitor_event("server_up", true, None),
+            Some(outgoing::MONITOR_DOWN)
+        );
+        assert_eq!(
+            monitor_event("server_up", false, None),
+            Some(outgoing::MONITOR_UP)
+        );
     }
 
     #[test]

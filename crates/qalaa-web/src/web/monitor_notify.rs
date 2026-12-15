@@ -91,6 +91,17 @@ pub(super) async fn post_json_status(
     headers: &[(&str, String)],
     body: String,
 ) -> Result<u16, String> {
+    // One deadline for the whole attempt, the address lookup included.
+    tokio::time::timeout(HOOK_TIMEOUT, post_json_attempt(url, headers, body))
+        .await
+        .unwrap_or_else(|_| Err("timed out".to_owned()))
+}
+
+async fn post_json_attempt(
+    url: &str,
+    headers: &[(&str, String)],
+    body: String,
+) -> Result<u16, String> {
     qalaa_core::egress::check().map_err(str::to_owned)?;
     let (parsed, addrs) = webhook::check(url, &SystemResolver)
         .await
@@ -209,7 +220,7 @@ pub struct Notice {
 }
 
 pub fn spawn_notify(st: &AppState, n: Notice) {
-    if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing) {
+    if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
         super::outgoing::emit(
             st,
             event,
