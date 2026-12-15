@@ -291,7 +291,7 @@ pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &
          <div class=\"foot\"><ul>\
          <li><a href=\"/home#setup\" title=\"{setup}\">{i_setup}<span class=\"lbl\">{setup}</span>{badge}</a></li>\
          <li><a href=\"{HELP_URL}\" rel=\"noopener noreferrer\" target=\"_blank\" title=\"{help}\">{i_help}<span class=\"lbl\">{help}</span></a></li>\
-         <li><a href=\"?lang={other}\" title=\"{lang}\">{i_lang}<span class=\"lbl\">{lang}</span></a></li></ul>\
+         <li><a href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\" title=\"{lang}\">{i_lang}<span class=\"lbl\">{lang}</span></a></li></ul>\
          <form method=\"post\" action=\"/logout\" class=\"out\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button type=\"submit\" title=\"{out}\">{i_out}<span class=\"lbl\">{out}</span></button></form>\
          </div></nav>",

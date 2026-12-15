@@ -24,7 +24,7 @@ pub fn esc(s: &str) -> String {
 
 /// The default policy plus our own scripts, for pages that carry the sidebar.
 const SIDE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The search form in the top bar. A plain GET form, so it works without script.
 fn search_box(locale: Locale) -> String {
@@ -73,6 +73,7 @@ pub fn page_html(
     format!(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"{theme}{density}><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
          <title>{title} - {app}</title><style>{css}</style></head><body>{open}{side}<main>\
          <header><div><h1>{app}</h1></div>{bar}</header><h2>{title}</h2>{body}\
          <footer>{footer}</footer></main>{close}</body></html>",

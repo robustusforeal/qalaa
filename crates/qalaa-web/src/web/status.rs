@@ -104,8 +104,9 @@ pub fn render_public(l: Locale, p: &PublicPage) -> String {
     format!(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
          <title>{title}</title><style>{CSS}</style></head><body><h1>{title}</h1>{monitors}\
-         <p><small>{note} <a href=\"?lang={other}\">{lang_name}</a></small></p></body></html>",
+         <p><small>{note} <a href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\">{lang_name}</a></small></p></body></html>",
         lang = l.code(),
         dir = l.dir(),
         title = esc(&p.title),
@@ -176,7 +177,7 @@ pub async fn public_get(
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         ),
     );
     r

@@ -40,7 +40,7 @@ const TERM_JS: &str = include_str!("../../assets/term.js");
 
 /// The terminal pages run one script, from this same origin, and talk to this same origin.
 const TERMINAL_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 const LIST_LIMIT: Duration = Duration::from_secs(20);
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(10);

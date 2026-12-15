@@ -30,7 +30,52 @@ mod server {
         Ok(())
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Cli {
+        Run,
+        PrintVersion,
+        PrintHelp,
+        Unknown(String),
+    }
+
+    /// Reads the first argument only. Pure, so it needs no environment and no database.
+    pub(super) fn parse_args(args: &[String]) -> Cli {
+        match args.first().map(String::as_str) {
+            None | Some("demo-seed") => Cli::Run,
+            Some("--version" | "-V") => Cli::PrintVersion,
+            Some("--help" | "-h") => Cli::PrintHelp,
+            Some(other) => Cli::Unknown(other.to_owned()),
+        }
+    }
+
+    const HELP: &str = "\
+Qalaa panel: a self-hosted web panel for deploying and watching apps on your own servers.
+
+Usage: qalaa-web [--version | --help]
+       qalaa-web demo-seed
+
+Listens on QALAA_BIND (default 127.0.0.1:3000).
+
+Required variables:
+  QALAA_DATABASE_URL or QALAA_DATABASE_URL_FILE
+  QALAA_SECRET_KEY or QALAA_SECRET_KEY_FILE
+
+See docs/configuration.md for everything else.";
+
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match parse_args(&args) {
+            Cli::Run => {}
+            Cli::PrintVersion => {
+                println!("qalaa-web {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Cli::PrintHelp => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            Cli::Unknown(a) => return Err(format!("unknown argument '{a}' (try --help)").into()),
+        }
         tracing_subscriber::fmt()
             .with_env_filter(
                 tracing_subscriber::EnvFilter::try_from_default_env()
@@ -124,6 +169,29 @@ mod server {
         )
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::server::{Cli, parse_args};
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn flags_are_told_apart_before_anything_is_read() {
+        assert_eq!(parse_args(&args(&[])), Cli::Run);
+        assert_eq!(parse_args(&args(&["demo-seed"])), Cli::Run);
+        assert_eq!(parse_args(&args(&["--version"])), Cli::PrintVersion);
+        assert_eq!(parse_args(&args(&["-V"])), Cli::PrintVersion);
+        assert_eq!(parse_args(&args(&["--help"])), Cli::PrintHelp);
+        assert_eq!(parse_args(&args(&["-h"])), Cli::PrintHelp);
+        assert_eq!(
+            parse_args(&args(&["--nope"])),
+            Cli::Unknown("--nope".into())
+        );
     }
 }
 

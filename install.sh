@@ -84,7 +84,17 @@ VERSION="${QALAA_VERSION:-}"
 if [ -z "$VERSION" ]; then
   final="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" \
     || die "could not reach GitHub to find the latest release"
-  VERSION="${final##*/}"
+  case "$final" in
+    */releases/tag/*) VERSION="${final##*/}" ;;
+    *)
+      # /releases/latest sends us to the release list when only a pre-release exists, so ask
+      # the API for the newest one. Unauthenticated calls are limited to 60 an hour per
+      # address, which is plenty for an installer.
+      json="$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=1")" \
+        || die "could not reach GitHub to find the latest release"
+      VERSION="$(printf '%s' "$json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+      ;;
+  esac
 fi
 case "$VERSION" in
   v[0-9]*) ;;

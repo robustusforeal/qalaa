@@ -56,9 +56,22 @@ pub use appearance::load as load_appearance;
 pub use ctx::{Authed, Ctx, cookie, origin_ok, pick_ip};
 pub use state::{AppState, Config};
 
+const FAVICON: &str = include_str!("../../../../docs/assets/logo.svg");
+
+async fn favicon_get() -> impl axum::response::IntoResponse {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/svg+xml"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        FAVICON,
+    )
+}
+
 /// Handlers only, without the context middleware. Tests inject `Ctx` directly.
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/favicon.svg", get(favicon_get))
         .route("/", get(servers::list_get))
         .route("/activity", get(activity::get))
         .route("/activity.csv", get(activity::csv_get))

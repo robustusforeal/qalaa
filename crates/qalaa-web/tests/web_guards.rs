@@ -403,3 +403,26 @@ async fn admin_sees_the_template_list_with_links_to_the_prefilled_form() {
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("/apps/new?template=whoami") && html.contains("traefik/whoami"));
 }
+
+#[tokio::test]
+async fn the_favicon_is_served_and_the_policy_lets_pages_load_it() {
+    let icon = app(state())
+        .oneshot(Request::get("/favicon.svg").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(icon.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    let body = axum::body::to_bytes(icon.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(String::from_utf8(body.to_vec()).unwrap().contains("<svg"));
+
+    let page = app(state())
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("img-src 'self'"), "{csp}");
+}
