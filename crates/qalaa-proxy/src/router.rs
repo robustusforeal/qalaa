@@ -405,6 +405,16 @@ mod tests {
     use qalaa_core::passhash;
     use qalaa_core::proxy_config::{Access, Cidr, Maintenance, RouteConfig, RouteEntry};
 
+    fn rand_pw() -> String {
+        use std::hash::{BuildHasher, Hasher};
+        let s = std::collections::hash_map::RandomState::new();
+        let mut a = s.build_hasher();
+        a.write_u8(1);
+        let mut b = s.build_hasher();
+        b.write_u8(2);
+        format!("{:016x}{:016x}", a.finish(), b.finish())
+    }
+
     fn b64(user: &str, pass: &str) -> String {
         use base64::Engine as _;
         let raw = format!("{user}:{pass}");
@@ -499,9 +509,10 @@ mod tests {
 
     #[test]
     fn basic_auth_needs_good_credentials() {
+        let (pw, wrong) = (rand_pw(), rand_pw());
         let auth = qalaa_core::proxy_config::BasicAuth {
             user: "ops".into(),
-            hash: passhash::hash("correct horse battery").unwrap(),
+            hash: passhash::hash(&pw).unwrap(),
         };
         let a = active_with(Access {
             auth: Some(auth),
@@ -512,36 +523,34 @@ mod tests {
 
         assert_eq!(run(None), Decision::Unauthorized, "missing");
         for bad in [
-            b64("ops", "wrong password here"),
-            b64("root", "correct horse battery"),
+            b64("ops", &wrong),
+            b64("root", &pw),
             "Basic !!".to_owned(),
             "Bearer x".to_owned(),
             String::new(),
         ] {
             assert_eq!(run(Some(&bad)), Decision::Unauthorized, "{bad}");
         }
-        let good = b64("ops", "correct horse battery");
+        let good = b64("ops", &pw);
         assert!(matches!(run(Some(&good)), Decision::Forward(_)));
         // Remembered: the second check answers from the cache and still agrees.
         assert!(matches!(run(Some(&good)), Decision::Forward(_)));
-        assert_eq!(
-            run(Some(&b64("ops", "wrong password here"))),
-            Decision::Unauthorized
-        );
+        assert_eq!(run(Some(&b64("ops", &wrong))), Decision::Unauthorized);
     }
 
     #[test]
     fn the_allowlist_is_checked_before_the_password() {
+        let pw = rand_pw();
         let auth = qalaa_core::proxy_config::BasicAuth {
             user: "ops".into(),
-            hash: passhash::hash("correct horse battery").unwrap(),
+            hash: passhash::hash(&pw).unwrap(),
         };
         let a = active_with(Access {
             auth: Some(auth),
             allow: cidrs("10.0.0.0/8"),
             ..Access::default()
         });
-        let good = b64("ops", "correct horse battery");
+        let good = b64("ops", &pw);
         // Right password from the wrong address is still refused, and never hashed.
         assert_eq!(
             https(&a, &client(ip("11.0.0.1"), Some(&good))),
@@ -588,17 +597,18 @@ mod tests {
 
     #[test]
     fn repeated_wrong_passwords_get_429_without_hashing_and_per_address() {
+        let (pw, wrong) = (rand_pw(), rand_pw());
         let auth = qalaa_core::proxy_config::BasicAuth {
             user: "ops".into(),
-            hash: passhash::hash("correct horse battery").unwrap(),
+            hash: passhash::hash(&pw).unwrap(),
         };
         let a = active_with(Access {
             auth: Some(auth),
             ..Access::default()
         });
         let cache = AuthCache::new(3, Duration::from_secs(60));
-        let bad = b64("ops", "wrong password here");
-        let good = b64("ops", "correct horse battery");
+        let bad = b64("ops", &wrong);
+        let good = b64("ops", &pw);
         let from = |addr: &str, h: &str| finish_auth(https(&a, &client(ip(addr), Some(h))), &cache);
         for _ in 0..3 {
             assert_eq!(from("1.2.3.4", &bad), Decision::Unauthorized);

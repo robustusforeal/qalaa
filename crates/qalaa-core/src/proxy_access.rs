@@ -42,10 +42,20 @@ pub fn check(auth: &BasicAuth, header: Option<&str>) -> bool {
 mod tests {
     use super::*;
 
-    fn auth() -> BasicAuth {
+    fn rand_pw() -> String {
+        use std::hash::{BuildHasher, Hasher};
+        let s = std::collections::hash_map::RandomState::new();
+        let mut a = s.build_hasher();
+        a.write_u8(1);
+        let mut b = s.build_hasher();
+        b.write_u8(2);
+        format!("{:016x}{:016x}", a.finish(), b.finish())
+    }
+
+    fn auth(pw: &str) -> BasicAuth {
         BasicAuth {
             user: "ops".into(),
-            hash: passhash::hash("correct horse battery").unwrap(),
+            hash: passhash::hash(pw).unwrap(),
         }
     }
 
@@ -55,15 +65,16 @@ mod tests {
 
     #[test]
     fn the_right_credentials_pass_and_every_other_form_fails() {
-        let a = auth();
-        assert!(check(&a, Some(&header("ops", "correct horse battery"))));
+        let (pw, wrong) = (rand_pw(), rand_pw());
+        let a = auth(&pw);
+        assert!(check(&a, Some(&header("ops", &pw))));
         assert!(check(
             &a,
-            Some(&header("ops", "correct horse battery").replace("Basic", "basic"))
+            Some(&header("ops", &pw).replace("Basic", "basic"))
         ));
-        assert!(!check(&a, Some(&header("ops", "wrong password here"))));
-        assert!(!check(&a, Some(&header("admin", "correct horse battery"))));
-        assert!(!check(&a, Some(&header("OPS", "correct horse battery"))));
+        assert!(!check(&a, Some(&header("ops", &wrong))));
+        assert!(!check(&a, Some(&header("admin", &pw))));
+        assert!(!check(&a, Some(&header("OPS", &pw))));
         for bad in [
             "",
             "Basic",
