@@ -142,7 +142,7 @@ QALAA_PUBLIC_URL=https://your.domain
 
 ### nginx
 
-The log follow and the container terminal use WebSockets. If nginx does not pass the `Upgrade` and `Connection` headers, both stop working without an error message. This server block is complete, apart from your certificate paths:
+The log follow and the container terminal use WebSockets. If nginx does not pass the `Upgrade` and `Connection` headers, both stop working without an error message. This server block is complete, apart from your domain and certificate paths. Replace `your.domain` in `server_name` and in the certificate paths with your panel domain:
 
 ```
 map $http_upgrade $connection_upgrade {
@@ -173,7 +173,7 @@ The `map` block goes in the `http` context (for example in a file under `/etc/ng
 
 Set `QALAA_TRUST_PROXY=true` only because this block sets `X-Forwarded-For`. With a proxy that does not set it, leave it off.
 
-To check the setup, open a log page and press **Follow**. New lines should keep arriving.
+To check the setup, open a log page and press **Follow**, then make the app write a log line (for example, load one of its pages). The new line should appear. Follow only shows lines written after you press it, so a quiet app shows nothing.
 
 `qalaa-proxy` on a managed server needs ports 80 and 443 on that machine. So the panel server and an app server are normally different machines, unless the panel's own TLS proxy is moved elsewhere.
 ## Upgrade
