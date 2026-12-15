@@ -37,6 +37,8 @@ const MAX_SEARCHES: usize = 2;
 static SLOTS: Semaphore = Semaphore::const_new(MAX_SEARCHES);
 /// The whole search ends after this long; apps not answered by then count as unread.
 const TOTAL: Duration = Duration::from_secs(45);
+/// The audit write may wait this long; after that the result is shown and the miss is logged.
+const AUDIT_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize, Default)]
 pub struct Params {
@@ -309,29 +311,37 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
         .filter(|x| app.is_none_or(|id| x.id == id) && server.is_none_or(|id| x.server_id == id))
         .cloned()
         .collect();
-    let Ok(_slot) = SLOTS.try_acquire() else {
+    let Ok(slot) = SLOTS.try_acquire() else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many searches").into_response();
     };
     let mut found = search(&servers, targets, &text, window).await;
+    // The reads are done: free the slot before the audit write, which may wait on the database.
+    drop(slot);
     let matches = found.hits.len();
     let (shown_hits, more) = logsearch::merge(std::mem::take(&mut found.hits));
-    audit(
-        &st,
-        who(a),
-        actions::LOGS_SEARCH,
-        "logs",
-        Outcome::Success,
-        serde_json::json!({
-            "apps": found.searched,
-            "unread": found.unread,
-            "range": window.as_str(),
-            "text_len": text.chars().count(),
-            "matches": matches,
-            "app": app,
-            "server": server,
-        }),
+    let audited = tokio::time::timeout(
+        AUDIT_WAIT,
+        audit(
+            &st,
+            who(a),
+            actions::LOGS_SEARCH,
+            "logs",
+            Outcome::Success,
+            serde_json::json!({
+                "apps": found.searched,
+                "unread": found.unread,
+                "range": window.as_str(),
+                "text_len": text.chars().count(),
+                "matches": matches,
+                "app": app,
+                "server": server,
+            }),
+        ),
     )
     .await;
+    if audited.is_err() {
+        tracing::error!("audit of a log search timed out");
+    }
     shown(
         StatusCode::OK,
         &text,
