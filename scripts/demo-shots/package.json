@@ -1,0 +1,9 @@
+{
+  "name": "qalaa-demo-shots",
+  "private": true,
+  "type": "module",
+  "description": "Takes the demo screenshots for the README. Run by .github/workflows/demo-screenshots.yml.",
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}
