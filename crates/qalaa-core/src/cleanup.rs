@@ -253,11 +253,17 @@ pub fn parse_volumes(out: &str) -> Vec<String> {
     v
 }
 
-/// Stopped containers that may go: not started by Qalaa, state `exited` or `dead`, and
-/// stopped more than `MIN_AGE_SECS` ago.
-pub fn stale_containers(all: &[ContainerRow], now: i64) -> Vec<&ContainerRow> {
+/// Stopped containers that may go: not started by Qalaa, not the current container of an
+/// app (`protected`), state `exited` or `dead`, and stopped more than `MIN_AGE_SECS` ago.
+pub fn stale_containers<'a>(
+    all: &'a [ContainerRow],
+    protected: &HashSet<String>,
+    now: i64,
+) -> Vec<&'a ContainerRow> {
     all.iter()
         .filter(|c| !c.managed)
+        // An adopted app keeps its original container, which has no Qalaa label.
+        .filter(|c| !protected.contains(&c.name))
         .filter(|c| matches!(c.state.as_str(), "exited" | "dead"))
         .filter(|c| c.finished_at.is_some_and(|t| now - t >= MIN_AGE_SECS))
         .collect()
@@ -282,6 +288,58 @@ pub fn parse_inventory(out: &str) -> Inventory {
         containers: parse_containers(&text("ctr")),
         images: parse_images(&text("img")),
         volumes: parse_volumes(&text("vol")),
+    }
+}
+
+/// Docker refuses a prune while another one runs; that is a skip, not a failure.
+pub fn prune_already_running(out: &str) -> bool {
+    out.to_ascii_lowercase().contains("already running")
+}
+
+/// False when a part of the inventory is missing: the script lets each step fail on its
+/// own, and a list of containers that is empty while Docker counts some would make every
+/// image look unused. Nothing is planned from such an inventory.
+pub fn consistent(inv: &Inventory) -> bool {
+    !inv.df.is_empty()
+        && df_row(&inv.df, "Containers").is_none_or(|r| r.total == 0 || !inv.containers.is_empty())
+}
+
+/// How a `docker rm` or `docker rmi` batch ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Removal {
+    pub removed: u32,
+    /// Refused because a container uses or runs it: expected, and Docker is right.
+    pub skipped_in_use: u32,
+    /// Any other error, or a non-zero exit with nothing explaining it.
+    pub failed: u32,
+}
+
+/// Reads the output of a removal. `removed` is what the command printed back as done. An
+/// "in use" conflict is a skip; every other `Error` line, or a failing exit status that no
+/// line explains, is a failure that must stay visible.
+pub fn classify_removal(output: &str, exit_ok: bool, removed: u32) -> Removal {
+    let (mut in_use, mut other) = (0u32, 0u32);
+    for l in output.lines().map(|l| l.trim().to_ascii_lowercase()) {
+        if !l.contains("error") {
+            continue;
+        }
+        let used = l.contains("is being used by")
+            || l.contains("container is running")
+            || l.contains("stop the container before removing")
+            || l.contains("referenced in multiple repositories");
+        if used {
+            in_use += 1;
+        } else {
+            other += 1;
+        }
+    }
+    if !exit_ok && in_use + other == 0 {
+        other = 1;
+    }
+    Removal {
+        removed,
+        skipped_in_use: in_use,
+        failed: other,
     }
 }
 
@@ -312,14 +370,29 @@ pub struct Keep {
     /// `(repository, digest)` of every pinned digest and every digest an app can roll
     /// back to.
     pub rollback: HashSet<(String, String)>,
+    /// Names of the containers that apps serve from now. Adopted ones carry no label.
+    pub current_containers: HashSet<String>,
+}
+
+/// Docker lists `docker.io/library/nginx` as `nginx`; this gives both the same spelling so
+/// a stored name and a listed one compare equal.
+pub fn normalize_repo(repo: &str) -> String {
+    let r = ["docker.io/", "index.docker.io/", "registry-1.docker.io/"]
+        .iter()
+        .find_map(|p| repo.strip_prefix(p))
+        .unwrap_or(repo);
+    match r.strip_prefix("library/") {
+        Some(rest) if !rest.contains('/') => rest.to_owned(),
+        _ => r.to_owned(),
+    }
 }
 
 /// The images to remove and how much they hold.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImagePlan {
-    /// What `docker rmi` takes: an image id for an untagged leftover, otherwise
-    /// `repo@digest` or `repo:tag`.
-    pub refs: Vec<String>,
+    /// Image ids (`sha256:...`), never a tag: a tag can move to another image between the
+    /// plan and the deletion, an id cannot.
+    pub ids: Vec<String>,
     pub bytes: u64,
 }
 
@@ -334,9 +407,16 @@ pub fn plan_images(
     keep: &Keep,
     now: i64,
 ) -> ImagePlan {
+    let app_repos: HashSet<String> = keep.app_repos.iter().map(|r| normalize_repo(r)).collect();
+    let rollback: HashSet<(String, &str)> = keep
+        .rollback
+        .iter()
+        .map(|(r, d)| (normalize_repo(r), d.as_str()))
+        .collect();
     let kept = |r: &ImageRow| {
         used_ids.contains(&r.id)
-            || (!r.digest.is_empty() && keep.rollback.contains(&(r.repo.clone(), r.digest.clone())))
+            || (!r.digest.is_empty()
+                && rollback.contains(&(normalize_repo(&r.repo), r.digest.as_str())))
     };
     let protected: HashSet<&str> = rows
         .iter()
@@ -351,27 +431,32 @@ pub fn plan_images(
         .filter(|r| !protected.contains(r.id.as_str()) && old(r))
     {
         let dangling = r.repo.is_empty() && r.tag.is_empty();
-        let old_app_version = keep.app_repos.contains(&r.repo);
+        let old_app_version = app_repos.contains(&normalize_repo(&r.repo));
         if !(dangling || old_app_version) {
             continue;
         }
-        let reference = if dangling {
-            r.id.clone()
-        } else if !r.tag.is_empty() {
-            format!("{}:{}", r.repo, r.tag)
-        } else if !r.digest.is_empty() {
-            format!("{}@{}", r.repo, r.digest)
-        } else {
-            continue;
-        };
-        if !plan.refs.contains(&reference) {
-            plan.refs.push(reference);
+        // Always by id: see `ImagePlan::ids`.
+        if !plan.ids.contains(&r.id) {
+            plan.ids.push(r.id.clone());
         }
         if counted.insert(r.id.as_str()) {
             plan.bytes += r.size;
         }
     }
     plan
+}
+
+/// Right before deletion: the planned ids that a fresh plan (from a new inventory and the
+/// current database state) still allows, and how many were dropped because something
+/// changed in between (an image got a container, was pinned, or became a rollback target).
+pub fn still_removable(planned: &[String], fresh: &ImagePlan) -> (Vec<String>, u32) {
+    let keep: Vec<String> = planned
+        .iter()
+        .filter(|id| fresh.ids.contains(id))
+        .cloned()
+        .collect();
+    let dropped = u32::try_from(planned.len() - keep.len()).unwrap_or(u32::MAX);
+    (keep, dropped)
 }
 
 /// What a cleanup would do right now.
@@ -385,7 +470,7 @@ pub struct Analysis {
 /// is about to go no longer counts as using its image; Docker still refuses to remove an
 /// image if the container turns out to stay.
 pub fn analyze(inv: &Inventory, keep: &Keep, now: i64) -> Analysis {
-    let stale = stale_containers(&inv.containers, now);
+    let stale = stale_containers(&inv.containers, &keep.current_containers, now);
     let going: HashSet<&str> = stale.iter().map(|c| c.id.as_str()).collect();
     let used: HashSet<String> = inv
         .containers
@@ -463,6 +548,7 @@ mod tests {
         Keep {
             app_repos: HashSet::from(["ghcr.io/acme/web".to_owned()]),
             rollback: HashSet::from([("ghcr.io/acme/web".to_owned(), d('b'))]),
+            ..Keep::default()
         }
     }
 
@@ -600,7 +686,7 @@ mod tests {
             container(5, "created", false, None),
             container(6, "dead", false, Some(day)),
         ];
-        let names: Vec<_> = stale_containers(&all, NOW)
+        let names: Vec<_> = stale_containers(&all, &HashSet::new(), NOW)
             .iter()
             .map(|c| c.name.clone())
             .collect();
@@ -622,7 +708,7 @@ mod tests {
         let a = analyze(&inv, &keep(), NOW);
         assert_eq!(a.containers, [old]);
         // `a` is only used by the stopped container; `d` by the running one.
-        assert_eq!(a.images.refs, [id('a')]);
+        assert_eq!(a.images.ids, [id('a')]);
     }
 
     #[test]
@@ -643,6 +729,34 @@ mod tests {
     }
 
     #[test]
+    fn the_current_container_of_an_adopted_app_is_never_chosen() {
+        let all = [container(1, "exited", false, Some(9 * MIN_AGE_SECS))];
+        let protected = HashSet::from(["c1".to_owned()]);
+        assert!(stale_containers(&all, &protected, NOW).is_empty());
+        assert_eq!(stale_containers(&all, &HashSet::new(), NOW).len(), 1);
+    }
+
+    #[test]
+    fn docker_hub_spellings_compare_equal() {
+        assert_eq!(normalize_repo("docker.io/library/nginx"), "nginx");
+        assert_eq!(normalize_repo("library/nginx"), "nginx");
+        assert_eq!(normalize_repo("docker.io/acme/web"), "acme/web");
+        assert_eq!(normalize_repo("ghcr.io/library/x/y"), "ghcr.io/library/x/y");
+        // The pin was stored with the long name, Docker lists the short one.
+        let keep = Keep {
+            app_repos: HashSet::from(["docker.io/library/nginx".to_owned()]),
+            rollback: HashSet::from([("docker.io/library/nginx".to_owned(), d('b'))]),
+            ..Keep::default()
+        };
+        let rows = [
+            row('a', "nginx", "", &d('b'), 10),
+            row('c', "nginx", "", &d('c'), 10),
+        ];
+        let plan = plan_images(&rows, &HashSet::new(), &keep, NOW);
+        assert_eq!(plan.ids, [id('c')]);
+    }
+
+    #[test]
     fn volumes_are_listed_by_valid_name_only() {
         assert_eq!(
             parse_volumes("data-2\ndata-1\n\n-bad\nx y\ndata-1\n"),
@@ -654,7 +768,7 @@ mod tests {
     fn an_image_in_use_is_never_chosen() {
         let rows = [row('a', "", "", "", 10)];
         let used = HashSet::from([id('a')]);
-        assert!(plan_images(&rows, &used, &keep(), NOW).refs.is_empty());
+        assert!(plan_images(&rows, &used, &keep(), NOW).ids.is_empty());
     }
 
     #[test]
@@ -665,7 +779,7 @@ mod tests {
             row('c', "ghcr.io/acme/web", "", &d('c'), 70),
         ];
         let plan = plan_images(&rows, &HashSet::new(), &keep(), NOW);
-        assert_eq!(plan.refs, [format!("ghcr.io/acme/web@{}", d('c'))]);
+        assert_eq!(plan.ids, [id('c')]);
         assert_eq!(plan.bytes, 70);
     }
 
@@ -678,7 +792,7 @@ mod tests {
         ];
         assert!(
             plan_images(&rows, &HashSet::new(), &keep(), NOW)
-                .refs
+                .ids
                 .is_empty()
         );
     }
@@ -692,9 +806,9 @@ mod tests {
             row('d', "ghcr.io/acme/web", "", "", 30),
         ];
         let plan = plan_images(&rows, &HashSet::new(), &keep(), NOW);
-        // the digest-less row of an app repo with no tag has no reference to remove
-        assert_eq!(plan.refs, [id('b'), "ghcr.io/acme/web:ci-1".to_owned()]);
-        assert_eq!(plan.bytes, 110);
+        // Always by id, never by tag.
+        assert_eq!(plan.ids, [id('b'), id('c'), id('d')]);
+        assert_eq!(plan.bytes, 140);
     }
 
     #[test]
@@ -704,7 +818,7 @@ mod tests {
         let mut unknown = row('c', "", "", "", 50);
         unknown.created_at = None;
         let plan = plan_images(&[young, unknown], &HashSet::new(), &keep(), NOW);
-        assert!(plan.refs.is_empty());
+        assert!(plan.ids.is_empty());
     }
 
     #[test]
@@ -736,6 +850,90 @@ mod tests {
     }
 
     #[test]
+    fn an_inventory_with_a_missing_part_is_not_planned_from() {
+        let df = |total: u64| DfRow {
+            kind: "Containers".into(),
+            total,
+            active: 0,
+            size: 0,
+            reclaimable: 0,
+        };
+        let mut inv = Inventory {
+            df: vec![df(3)],
+            ..Inventory::default()
+        };
+        assert!(
+            !consistent(&inv),
+            "Docker counts containers but none were listed"
+        );
+        inv.containers = vec![container(1, "running", false, None)];
+        assert!(consistent(&inv));
+        inv.df = vec![df(0)];
+        inv.containers.clear();
+        assert!(consistent(&inv));
+        assert!(!consistent(&Inventory::default()), "no df at all");
+    }
+
+    #[test]
+    fn a_prune_that_is_already_running_is_a_skip() {
+        assert!(prune_already_running(
+            "Error response from daemon: a prune operation is already running"
+        ));
+        assert!(!prune_already_running(
+            "Error response from daemon: permission denied"
+        ));
+    }
+
+    #[test]
+    fn a_clean_removal_is_a_success() {
+        let ids = format!("{}\n{}\n", "a".repeat(64), "b".repeat(64));
+        let r = classify_removal(&ids, true, count_removed_containers(&ids));
+        assert_eq!(
+            r,
+            Removal {
+                removed: 2,
+                skipped_in_use: 0,
+                failed: 0
+            }
+        );
+        // A batch that removed nothing is not a failure either.
+        assert_eq!(classify_removal("", true, 0), Removal::default());
+    }
+
+    #[test]
+    fn in_use_conflicts_are_skips_not_failures() {
+        let out = format!(
+            "Untagged: nginx:1\nDeleted: {}\n\
+             Error response from daemon: conflict: unable to delete {} (cannot be forced) - image is being used by running container abc123\n\
+             Error response from daemon: cannot remove container \"web\": container is running: stop the container before removing or force remove\n",
+            id('a'),
+            "b".repeat(12)
+        );
+        let r = classify_removal(&out, false, count_deleted_images(&out));
+        assert_eq!(
+            r,
+            Removal {
+                removed: 1,
+                skipped_in_use: 2,
+                failed: 0
+            }
+        );
+    }
+
+    #[test]
+    fn any_other_error_or_an_unexplained_exit_is_a_failure() {
+        let out = "Error response from daemon: permission denied\nError response from daemon: image is being used by stopped container x\n";
+        let r = classify_removal(out, false, 0);
+        assert_eq!((r.failed, r.skipped_in_use), (1, 1));
+        // Non-zero exit and no line that explains it.
+        assert_eq!(classify_removal("", false, 0).failed, 1);
+        assert_eq!(
+            classify_removal("Cannot connect to the Docker daemon", false, 0).failed,
+            1
+        );
+    }
+
+    #[test]
     fn removal_output_is_counted() {
         let ids = format!(
             "{}\n{}\nError response from daemon: no\n",
@@ -748,13 +946,35 @@ mod tests {
     }
 
     #[test]
+    fn an_image_that_became_protected_since_the_plan_is_dropped() {
+        let planned = vec![id('a'), id('b'), id('c')];
+        // The fresh plan no longer lists `b` (a container started, or a rollback pinned it).
+        let fresh = ImagePlan {
+            ids: vec![id('a'), id('c')],
+            bytes: 0,
+        };
+        let (go, dropped) = still_removable(&planned, &fresh);
+        assert_eq!(go, [id('a'), id('c')]);
+        assert_eq!(dropped, 1);
+        // An id the fresh plan adds is not removed: only what was planned and shown.
+        let (go, dropped) = still_removable(
+            &[id('a')],
+            &ImagePlan {
+                ids: vec![id('a'), id('z')],
+                bytes: 0,
+            },
+        );
+        assert_eq!((go, dropped), (vec![id('a')], 0));
+    }
+
+    #[test]
     fn two_rows_of_one_image_count_its_size_once() {
         let rows = [
             row('c', "ghcr.io/acme/web", "ci-1", "", 60),
             row('c', "ghcr.io/acme/web", "ci-2", "", 60),
         ];
         let plan = plan_images(&rows, &HashSet::new(), &keep(), NOW);
-        assert_eq!(plan.refs.len(), 2);
+        assert_eq!(plan.ids.len(), 1);
         assert_eq!(plan.bytes, 60);
     }
 }

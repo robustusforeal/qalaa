@@ -6,7 +6,6 @@
 
 use std::time::Duration;
 
-use qalaa_core::deploy::{Digest, ImageRepo};
 use qalaa_core::jobs::OUTPUT_KEEP;
 use qalaa_core::runtime::RuntimeError;
 
@@ -26,7 +25,8 @@ pub const REMOVE_CHUNK: usize = 100;
 
 /// Runs `command` with `sh -c` inside `container`. The command is one quoted argument, so
 /// nothing in it can end the word it is in or reach the host shell. Output is the last
-/// 64 KiB of stdout and stderr together, and the exit status is the command's own.
+/// 64 KiB of stdout and stderr together (bounded while it runs), and the exit status is
+/// the command's own.
 pub fn job_exec(container: &str, command: &str) -> Result<String, RuntimeError> {
     if !valid_container(container) {
         return Err(bad("container name"));
@@ -34,9 +34,12 @@ pub fn job_exec(container: &str, command: &str) -> Result<String, RuntimeError> 
     if !qalaa_core::jobs::valid_command(command) {
         return Err(bad("job command"));
     }
+    // The output goes through `tail -c` while the command runs, so the host never holds
+    // more than 64 KiB of it. The exit status travels in a file because a pipe hides it.
     Ok(format!(
-        "t=$(mktemp) || exit 125; docker exec {} sh -c {} >\"$t\" 2>&1; rc=$?; \
-         tail -c {OUTPUT_KEEP} \"$t\"; rm -f \"$t\"; exit $rc",
+        "d=$(mktemp -d) || exit 125; trap 'rm -rf \"$d\"' EXIT; \
+         {{ docker exec {} sh -c {} 2>&1; echo $? >\"$d/rc\"; }} | tail -c {OUTPUT_KEEP} >\"$d/out\"; \
+         rc=$(cat \"$d/rc\" 2>/dev/null) || rc=125; cat \"$d/out\"; exit \"${{rc:-125}}\"",
         quote(container),
         quote(command)
     ))
@@ -47,6 +50,19 @@ pub fn job_exec(container: &str, command: &str) -> Result<String, RuntimeError> 
 pub struct JobResult {
     pub exit_code: Option<u32>,
     pub output: String,
+}
+
+/// What one cleanup command printed and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepResult {
+    pub exit_code: Option<u32>,
+    pub output: String,
+}
+
+impl StepResult {
+    pub fn ok(&self) -> bool {
+        self.exit_code == Some(0)
+    }
 }
 
 /// Read-only. Prints `@@df`, `@@disk`, `@@ctr`, `@@img`, `@@vol` sections, each failing
@@ -75,57 +91,46 @@ pub fn remove_containers(ids: &[String]) -> Result<String, RuntimeError> {
         }
         args.push(quote(id));
     }
-    Ok(format!("docker rm {} 2>&1; exit 0", args.join(" ")))
+    Ok(format!("docker rm {} 2>&1", args.join(" ")))
 }
 
-/// An image reference `docker rmi` may be given: an id, `repo@digest` or `repo:tag`.
-fn image_ref(r: &str) -> Result<String, RuntimeError> {
-    let ok = if let Some(hex) = r.strip_prefix("sha256:") {
+/// An image id `docker rmi` may be given. Tags and digests are refused on purpose: a tag
+/// can move to another image after the plan was made, an id cannot.
+fn image_id(r: &str) -> Result<String, RuntimeError> {
+    let ok = r.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    } else if let Some((repo, digest)) = r.split_once('@') {
-        ImageRepo::parse(repo).is_ok() && Digest::parse(digest).is_ok()
-    } else if let Some((repo, tag)) = r.rsplit_once(':') {
-        // The last ':' starts a tag only when no '/' follows it (a registry port).
-        !tag.contains('/')
-            && ImageRepo::parse(repo).is_ok()
-            && (1..=128).contains(&tag.len())
-            && tag.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            && tag
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-    } else {
-        false
-    };
+    });
     if ok {
         Ok(quote(r))
     } else {
-        Err(bad("image reference"))
+        Err(bad("image id"))
     }
 }
 
-/// `docker rmi` of exactly these references (no `-f`: an image a container uses is
+/// `docker rmi` of exactly these image ids (no `-f`: an image a container uses is
 /// refused by Docker).
-pub fn remove_images(refs: &[String]) -> Result<String, RuntimeError> {
-    if refs.is_empty() {
+pub fn remove_images(ids: &[String]) -> Result<String, RuntimeError> {
+    if ids.is_empty() {
         return Err(bad("empty list"));
     }
-    let args: Result<Vec<String>, _> = refs.iter().map(|r| image_ref(r)).collect();
-    Ok(format!("docker rmi {} 2>&1; exit 0", args?.join(" ")))
+    let args: Result<Vec<String>, _> = ids.iter().map(|r| image_id(r)).collect();
+    Ok(format!("docker rmi {} 2>&1", args?.join(" ")))
 }
 
 /// Build cache older than a day. Cache a build is using is never pruned by Docker.
-pub const PRUNE_CACHE: &str = "docker builder prune -f --filter until=24h 2>&1; exit 0";
+pub const PRUNE_CACHE: &str = "docker builder prune -f --filter until=24h 2>&1";
 
-/// Every read-only security check, each as `@@name`, the command's output, `@@rc n`.
+/// Every read-only security check, each as `@@name`, the command's output, `@@rc n`. An
+/// output cut at 2000 lines gets `@@rc 999`, which the judge reads as "unknown".
 /// Nothing here writes. A command that needs root and cannot get it prints its error,
 /// which the parser reads as "unknown", never as "pass".
 pub const SECURITY_SCRIPT: &str = "\
-chk() { n=$1; shift; o=$(\"$@\" 2>&1); rc=$?; echo \"@@$n\"; printf '%s\\n' \"$o\" | head -n 300; echo \"@@rc $rc\"; }; \
+chk() { n=$1; shift; o=$(\"$@\" 2>&1); rc=$?; echo \"@@$n\"; printf '%s\\n' \"$o\" | head -n 2000; c=$(printf '%s\\n' \"$o\" | wc -l); [ \"$c\" -gt 2000 ] && rc=999; echo \"@@rc $rc\"; }; \
 chk updates sh -c 'command -v apt-get >/dev/null 2>&1 || exit 127; apt-get -s -o Debug::NoLocking=1 upgrade'; \
 chk reboot sh -c 'command -v apt-get >/dev/null 2>&1 || exit 127; if [ -f /var/run/reboot-required ]; then echo required; cat /var/run/reboot-required.pkgs 2>/dev/null; else echo none; fi; if command -v needrestart >/dev/null 2>&1; then needrestart -b -r l 2>/dev/null | grep NEEDRESTART-KSTA; fi; exit 0'; \
 chk firewall sh -c 'ufw status 2>&1 | head -n 40; for s in ufw firewalld nftables; do echo \"SYS $s=$(systemctl is-active $s 2>&1 | head -n 1)\"; done; exit 0'; \
 chk ports ss -ltnH; \
-chk sshd sh -c 'sshd -T 2>/dev/null || sudo -n sshd -T 2>/dev/null || { echo FILES; cat /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; true; }'; \
+chk sshd sh -c 'PATH=$PATH:/usr/sbin:/sbin; { sshd -T 2>/dev/null || sudo -n sshd -T 2>/dev/null; } || exit 1; if grep -rqiE \"^[[:space:]]*match[[:space:]]\" /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null; then echo MATCH_PRESENT; fi'; \
 chk docker docker version --format '{{.Server.Version}}'; \
 exit 0";
 
@@ -150,18 +155,28 @@ impl SshDocker {
         self.run_with(CLEANUP_DF, None, READ_LIMIT).await
     }
 
-    pub async fn cleanup_remove_containers(&self, ids: &[String]) -> Result<String, RuntimeError> {
-        self.run_with(&remove_containers(ids)?, None, REMOVE_LIMIT)
-            .await
+    async fn cleanup_step(&self, script: &str) -> Result<StepResult, RuntimeError> {
+        let out = self.exec(script, None, REMOVE_LIMIT).await?;
+        Ok(StepResult {
+            exit_code: out.code,
+            output: out.stdout,
+        })
     }
 
-    pub async fn cleanup_remove_images(&self, refs: &[String]) -> Result<String, RuntimeError> {
-        self.run_with(&remove_images(refs)?, None, REMOVE_LIMIT)
-            .await
+    /// A non-zero exit status is a result, not an error: the caller records it.
+    pub async fn cleanup_remove_containers(
+        &self,
+        ids: &[String],
+    ) -> Result<StepResult, RuntimeError> {
+        self.cleanup_step(&remove_containers(ids)?).await
     }
 
-    pub async fn cleanup_prune_cache(&self) -> Result<String, RuntimeError> {
-        self.run_with(PRUNE_CACHE, None, REMOVE_LIMIT).await
+    pub async fn cleanup_remove_images(&self, ids: &[String]) -> Result<StepResult, RuntimeError> {
+        self.cleanup_step(&remove_images(ids)?).await
+    }
+
+    pub async fn cleanup_prune_cache(&self) -> Result<StepResult, RuntimeError> {
+        self.cleanup_step(PRUNE_CACHE).await
     }
 
     /// The text the judge in `qalaa_core::secchecks` reads.
@@ -182,8 +197,10 @@ mod tests {
     fn a_job_command_is_one_quoted_argument_to_sh_c() {
         let s = job_exec("web-1", "echo 'hi'; rm -rf /tmp/x").unwrap();
         assert!(s.contains("docker exec 'web-1' sh -c 'echo '\\''hi'\\''; rm -rf /tmp/x'"));
-        assert!(s.contains("tail -c 65536"));
-        assert!(s.ends_with("exit $rc"));
+        // Bounded while running: the output is piped through tail, never a growing file.
+        assert!(s.contains("| tail -c 65536 >\"$d/out\""));
+        assert!(!s.contains("mktemp)") && s.contains("mktemp -d"));
+        assert!(s.contains("trap 'rm -rf"));
     }
 
     #[test]
@@ -205,19 +222,14 @@ mod tests {
     #[test]
     fn the_removals_name_each_target_and_never_force_or_touch_volumes() {
         let s = remove_containers(&[hex('a'), hex('b')]).unwrap();
-        assert_eq!(
-            s,
-            format!("docker rm '{}' '{}' 2>&1; exit 0", hex('a'), hex('b'))
-        );
+        assert_eq!(s, format!("docker rm '{}' '{}' 2>&1", hex('a'), hex('b')));
         assert!(!s.contains(" -f") && !s.contains(" -v") && !s.contains("volume"));
         let refs = [
             format!("sha256:{}", hex('c')),
-            format!("ghcr.io/acme/web@sha256:{}", hex('d')),
-            "registry.example:5000/web:ci-1".to_owned(),
-            "nginx:1.27".to_owned(),
+            format!("sha256:{}", hex('d')),
         ];
         let s = remove_images(&refs).unwrap();
-        assert!(s.starts_with("docker rmi '") && s.ends_with(" 2>&1; exit 0"));
+        assert!(s.starts_with("docker rmi '") && s.ends_with(" 2>&1") && !s.contains("exit 0"));
         assert!(!s.contains(" -f") && !s.contains("prune") && !s.contains("volume"));
         assert_eq!(s.matches('\'').count(), 2 * refs.len());
     }
@@ -236,6 +248,10 @@ mod tests {
             "a b:1",
             "x;id:1",
             "$(id)",
+            // Tags and digests are refused: only the id the plan inspected may be removed.
+            "nginx:1.27",
+            "ghcr.io/acme/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "registry.example:5000/web:ci-1",
             "nginx:1;id",
             "sha256:zz",
             "repo@sha256:short",
@@ -287,6 +303,9 @@ mod tests {
             assert!(SECURITY_SCRIPT.contains(&format!("chk {n} ")), "{n}");
         }
         assert!(SECURITY_SCRIPT.ends_with("exit 0"));
+        // A cut output must not look complete, and there is no file-reading fallback.
+        assert!(SECURITY_SCRIPT.contains("rc=999") && !SECURITY_SCRIPT.contains("FILES"));
+        assert!(!SECURITY_SCRIPT.contains("sshd_config.d/*.conf"));
         assert!(CLEANUP_INVENTORY.ends_with("exit 0"));
     }
 }

@@ -35,15 +35,25 @@ const JOB_SLOTS: usize = 4;
 const RETRY_SECS: i64 = 3600;
 /// Images removed by one cleanup at most; the rest goes in the next one.
 const MAX_IMAGES_PER_RUN: usize = 500;
+/// Tries for the write that closes a run.
+const WRITE_TRIES: u32 = 10;
+/// The wait between tries doubles up to this long (about four minutes in all).
+const WRITE_WAIT_MAX: Duration = Duration::from_secs(60);
 
 /// Marks runs a stopped panel left running as failed, then starts the worker.
 pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
-    let stale = jobs_store::fail_interrupted(&st.pool).await?
-        + cleanup_store::fail_interrupted(&st.pool).await?;
-    if stale > 0 {
+    let jobs = jobs_store::fail_interrupted(&st.pool).await?;
+    let cleanups = cleanup_store::fail_interrupted(&st.pool).await?;
+    if !jobs.is_empty() || cleanups > 0 {
         tracing::warn!(
-            "{stale} job or cleanup run(s) were interrupted by the last stop and are marked failed"
+            "{} job and {cleanups} cleanup run(s) were interrupted by the last stop and are marked failed",
+            jobs.len()
         );
+    }
+    // Like any other failed run, so a job whose run was cut short can still alert.
+    let obs: Vec<Obs> = jobs.iter().map(|r| job_obs(r, false)).collect();
+    if !obs.is_empty() {
+        check_rules(&st, &obs, now_secs()).await;
     }
     tokio::spawn(worker(st));
     Ok(())
@@ -126,15 +136,76 @@ pub fn job_obs(run: &Claimed, ok: bool) -> Obs {
     }
 }
 
+/// Tries a database write again a few times, so a short outage does not leave a finished
+/// run marked `running` (which would block the next one). The work is never run again, only
+/// the write.
+async fn retry_write<T, F, Fut>(what: &str, write: F) -> Result<T, sqlx::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+{
+    retry_with(
+        what,
+        WRITE_TRIES,
+        Duration::from_secs(1),
+        WRITE_WAIT_MAX,
+        write,
+    )
+    .await
+}
+
+async fn retry_with<T, F, Fut>(
+    what: &str,
+    tries: u32,
+    first_wait: Duration,
+    max_wait: Duration,
+    mut write: F,
+) -> Result<T, sqlx::Error>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
+{
+    let mut wait = first_wait;
+    let mut last = None;
+    for attempt in 1..=tries {
+        match write().await {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                tracing::error!("{what}: write failed (try {attempt} of {tries}): {e}");
+                last = Some(e);
+                if attempt < tries {
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(max_wait);
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or(sqlx::Error::PoolClosed))
+}
+
 async fn run_job(st: &AppState, run: Claimed) {
     let resource = format!("app:{}", run.app_id);
     let (exit, output, error) = execute(st, &run).await;
-    let recorded = jobs_store::finish_run(&st.pool, run.run_id, exit, &output, error).await;
+    let ok = exit == Some(0) && error.is_none();
+    // The alert state is settled before the job is free again, so the next run of the same
+    // job cannot be judged ahead of this one.
+    check_rules(st, &[job_obs(&run, ok)], now_secs()).await;
+    let recorded = retry_write("job run", || {
+        jobs_store::finish_run(&st.pool, run.run_id, exit, &output, error)
+    })
+    .await;
     match recorded {
         Ok(true) => {}
         other => tracing::error!("job run {} could not be recorded: {other:?}", run.run_id),
     }
-    let ok = exit == Some(0) && error.is_none();
+    if error == Some("timed_out") {
+        // The process may still be running inside the container, and the unique index no
+        // longer covers this run. Switching the job off keeps the schedule from starting a
+        // second copy; a person switches it on again after looking.
+        if let Err(e) = jobs_store::disable_job(&st.pool, run.job_id).await {
+            tracing::error!("job {} not switched off after a timeout: {e}", run.job_id);
+        }
+    }
     audit(
         st,
         None,
@@ -148,7 +219,6 @@ async fn run_job(st: &AppState, run: Claimed) {
         serde_json::json!({ "job": run.job_id, "run": run.run_id, "exit": exit, "code": error }),
     )
     .await;
-    check_rules(st, &[job_obs(&run, ok)], now_secs()).await;
 }
 
 /// Runs the command. `(exit status, output, error code)`; the code is set when the command
@@ -173,7 +243,13 @@ async fn execute(st: &AppState, run: &Claimed) -> (Option<i32>, String, Option<&
         ),
         Err(e) => {
             tracing::warn!("job {} on {} did not run: {e}", run.job_name, server.name);
-            (None, String::new(), Some("run_failed"))
+            let timed_out =
+                matches!(&e, qalaa_core::runtime::RuntimeError::Command(m) if m == "timed out");
+            (
+                None,
+                String::new(),
+                Some(if timed_out { "timed_out" } else { "run_failed" }),
+            )
         }
     }
 }
@@ -196,61 +272,140 @@ async fn scheduled_cleanup(st: &AppState, server_id: Uuid) {
     }
 }
 
+/// The image plan made again from a new inventory and the current database state.
+async fn fresh_image_plan(
+    st: &AppState,
+    docker: &qalaa_ssh::SshDocker,
+    server: Uuid,
+) -> Result<cleanup::ImagePlan, &'static str> {
+    let text = docker.cleanup_inventory().await.map_err(|e| {
+        tracing::warn!("cleanup re-check inventory failed: {e}");
+        "ssh_failed"
+    })?;
+    let inv = cleanup::parse_inventory(&text);
+    if !cleanup::consistent(&inv) {
+        return Err("inventory_incomplete");
+    }
+    let keep = cleanup_store::keep_set(&st.pool, server)
+        .await
+        .map_err(|e| {
+            tracing::error!("cleanup re-check keep set not read: {e}");
+            "db_failed"
+        })?;
+    Ok(cleanup::analyze(&inv, &keep, now_secs()).images)
+}
+
+/// Runs the cleanup steps. Returns what was done and the error code of the first kind of
+/// failure, if any: the numbers are recorded either way. A cache prune that Docker refuses
+/// because another one is running is skipped, not a failure.
 async fn cleanup_steps(
     st: &AppState,
     server: &ServerRecord,
-) -> Result<(CleanupOutcome, Analysis), String> {
+) -> (CleanupOutcome, Analysis, Option<&'static str>) {
+    let mut out = CleanupOutcome::default();
+    let mut plan = Analysis::default();
     let docker = docker_of(server);
-    let ssh = |what: &str, e: qalaa_core::runtime::RuntimeError| format!("{what}: {e}");
-    let inv = cleanup::parse_inventory(
-        &docker
-            .cleanup_inventory()
-            .await
-            .map_err(|e| ssh("inventory", e))?,
-    );
-    let before = cleanup::df_total(&inv.df);
-    let keep = cleanup_store::keep_set(&st.pool, server.id)
-        .await
-        .map_err(|e| format!("keep set: {e}"))?;
-    let plan = cleanup::analyze(&inv, &keep, now_secs());
-
-    let ids: Vec<String> = plan.containers.iter().map(|c| c.id.clone()).collect();
-    let mut containers_removed = 0;
-    for chunk in ids.chunks(REMOVE_CHUNK) {
-        let out = docker
-            .cleanup_remove_containers(chunk)
-            .await
-            .map_err(|e| ssh("containers", e))?;
-        containers_removed += cleanup::count_removed_containers(&out);
+    let text = match docker.cleanup_inventory().await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("cleanup inventory of {} failed: {e}", server.name);
+            return (out, plan, Some("ssh_failed"));
+        }
+    };
+    let inv = cleanup::parse_inventory(&text);
+    if !cleanup::consistent(&inv) {
+        tracing::warn!("cleanup inventory of {} is incomplete", server.name);
+        return (out, plan, Some("inventory_incomplete"));
     }
-    let mut images_removed = 0;
-    for chunk in plan
+    let before = cleanup::df_total(&inv.df);
+    let keep = match cleanup_store::keep_set(&st.pool, server.id).await {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::error!("cleanup keep set of {} not read: {e}", server.name);
+            return (out, plan, Some("db_failed"));
+        }
+    };
+    plan = cleanup::analyze(&inv, &keep, now_secs());
+
+    let mut failed = false;
+    let mut skipped = 0u32;
+    let ids: Vec<String> = plan.containers.iter().map(|c| c.id.clone()).collect();
+    for chunk in ids.chunks(REMOVE_CHUNK) {
+        match docker.cleanup_remove_containers(chunk).await {
+            Ok(r) => {
+                let n = cleanup::count_removed_containers(&r.output);
+                let done = cleanup::classify_removal(&r.output, r.ok(), n);
+                out.containers_removed += n;
+                skipped += done.skipped_in_use;
+                failed |= done.failed > 0;
+            }
+            Err(e) => {
+                tracing::warn!("removing containers on {} failed: {e}", server.name);
+                return (out, plan, Some("ssh_failed"));
+            }
+        }
+    }
+    // Right before deleting, plan again from a new inventory and the database as it is now,
+    // and remove only what both plans agree on. An image that got a container, was pinned
+    // or became a rollback target in between is skipped.
+    let planned: Vec<String> = plan
         .images
-        .refs
+        .ids
         .iter()
         .take(MAX_IMAGES_PER_RUN)
         .cloned()
-        .collect::<Vec<_>>()
-        .chunks(REMOVE_CHUNK)
-    {
-        let out = docker
-            .cleanup_remove_images(chunk)
-            .await
-            .map_err(|e| ssh("images", e))?;
-        images_removed += cleanup::count_deleted_images(&out);
+        .collect();
+    let mut ids: Vec<String> = Vec::new();
+    if !planned.is_empty() {
+        let fresh = match fresh_image_plan(st, &docker, server.id).await {
+            Ok(f) => f,
+            Err(code) => return (out, plan, Some(code)),
+        };
+        let (go, dropped) = cleanup::still_removable(&planned, &fresh);
+        skipped += dropped;
+        ids = go;
     }
-    docker
-        .cleanup_prune_cache()
-        .await
-        .map_err(|e| ssh("cache", e))?;
-    let after = cleanup::parse_system_df(&docker.cleanup_df().await.map_err(|e| ssh("df", e))?);
-    let outcome = CleanupOutcome {
-        freed_bytes: cleanup::freed(before, cleanup::df_total(&after)),
-        images_removed,
-        containers_removed,
-        cache_pruned: true,
-    };
-    Ok((outcome, plan))
+    for chunk in ids.chunks(REMOVE_CHUNK) {
+        match docker.cleanup_remove_images(chunk).await {
+            Ok(r) => {
+                let n = cleanup::count_deleted_images(&r.output);
+                let done = cleanup::classify_removal(&r.output, r.ok(), n);
+                out.images_removed += n;
+                skipped += done.skipped_in_use;
+                failed |= done.failed > 0;
+            }
+            Err(e) => {
+                tracing::warn!("removing images on {} failed: {e}", server.name);
+                return (out, plan, Some("ssh_failed"));
+            }
+        }
+    }
+    match docker.cleanup_prune_cache().await {
+        Ok(r) if r.ok() => out.cache_pruned = true,
+        Ok(r) if cleanup::prune_already_running(&r.output) => {}
+        Ok(_) => failed = true,
+        Err(e) => {
+            tracing::warn!("pruning the build cache on {} failed: {e}", server.name);
+            return (out, plan, Some("ssh_failed"));
+        }
+    }
+    match docker.cleanup_df().await {
+        Ok(t) => {
+            out.freed_bytes =
+                cleanup::freed(before, cleanup::df_total(&cleanup::parse_system_df(&t)))
+        }
+        Err(e) => {
+            tracing::warn!("reading the disk use of {} failed: {e}", server.name);
+            return (out, plan, Some("ssh_failed"));
+        }
+    }
+    if skipped > 0 {
+        tracing::info!(
+            "cleanup of {}: {skipped} item(s) skipped because they are in use",
+            server.name
+        );
+    }
+    (out, plan, failed.then_some("docker_failed"))
 }
 
 /// One cleanup on one server, for a run record that `begin_run` already made. Records the
@@ -262,28 +417,11 @@ pub(super) async fn run_cleanup(
     by: Option<(Uuid, Role)>,
 ) {
     let resource = format!("server:{}", server.id);
-    let result = cleanup_steps(st, server).await;
-    let (finished, detail, ok) = match &result {
-        Ok((o, plan)) => (
-            cleanup_store::finish_run(&st.pool, run, Ok(o)).await,
-            serde_json::json!({
-                "run": run,
-                "freed_bytes": o.freed_bytes,
-                "images_removed": o.images_removed,
-                "containers_removed": o.containers_removed,
-                "images_planned": plan.images.refs.len(),
-            }),
-            true,
-        ),
-        Err(e) => {
-            tracing::error!("cleanup of {} failed: {e}", server.name);
-            (
-                cleanup_store::finish_run(&st.pool, run, Err("ssh_failed")).await,
-                serde_json::json!({ "run": run, "code": "ssh_failed" }),
-                false,
-            )
-        }
-    };
+    let (outcome, plan, code) = cleanup_steps(st, server).await;
+    let finished = retry_write("cleanup run", || {
+        cleanup_store::finish_run(&st.pool, run, &outcome, code)
+    })
+    .await;
     if !matches!(finished, Ok(true)) {
         tracing::error!("cleanup run {run} could not be recorded: {finished:?}");
     }
@@ -292,12 +430,20 @@ pub(super) async fn run_cleanup(
         by,
         actions::CLEANUP_FINISH,
         &resource,
-        if ok {
+        if code.is_none() {
             Outcome::Success
         } else {
             Outcome::Failure
         },
-        detail,
+        serde_json::json!({
+            "run": run,
+            "code": code,
+            "freed_bytes": outcome.freed_bytes,
+            "images_removed": outcome.images_removed,
+            "containers_removed": outcome.containers_removed,
+            "cache_pruned": outcome.cache_pruned,
+            "images_planned": plan.images.ids.len(),
+        }),
     )
     .await;
 }
@@ -327,17 +473,18 @@ impl Drop for Checking {
     }
 }
 
-/// What the alert rules read: 1 for a passing check, 0 for a check that just turned from
-/// pass to warn. A check that is still warn, or unknown, says nothing, so an alert is sent
-/// once per turn and resolves when the check passes again.
-pub fn security_obs(server: &ServerRecord, checks: &[Check], turned: &[&str]) -> Vec<Obs> {
+/// What the alert rules read: 1 for a passing check, 0 for a warning. The warning is sent
+/// at every check, not only when it begins: a rule with a duration needs the value again to
+/// see that it lasted, and an alert already firing is not sent twice (the rule engine
+/// dedups). An unknown check says nothing, so silence never resolves or fires an alert.
+pub fn security_obs(server: &ServerRecord, checks: &[Check]) -> Vec<Obs> {
     checks
         .iter()
         .filter_map(|c| {
             let value = match c.status {
                 Status::Pass => 1.0,
-                Status::Warn if turned.contains(&c.id) => 0.0,
-                _ => return None,
+                Status::Warn => 0.0,
+                Status::Unknown => return None,
             };
             Some(Obs {
                 target: format!("server:{}/security:{}", server.id, c.id),
@@ -397,7 +544,7 @@ pub(super) async fn check_security(
         }),
     )
     .await;
-    check_rules(st, &security_obs(server, &checks, &turned), now_secs()).await;
+    check_rules(st, &security_obs(server, &checks), now_secs()).await;
     Ok(checks)
 }
 
@@ -458,23 +605,78 @@ mod tests {
     }
 
     #[test]
-    fn only_a_turn_to_warn_alerts_and_a_pass_resolves() {
+    fn a_warning_keeps_being_reported_and_a_pass_resolves() {
         let checks = [
             check("updates", Status::Warn),
             check("reboot", Status::Warn),
             check("firewall", Status::Pass),
             check("ports", Status::Unknown),
         ];
-        let obs = security_obs(&server(), &checks, &["updates"]);
+        let obs = security_obs(&server(), &checks);
         let by: Vec<(&str, f64)> = obs
             .iter()
             .map(|o| (o.target.rsplit(':').next().unwrap(), o.value))
             .collect();
-        assert_eq!(by, [("updates", 0.0), ("firewall", 1.0)]);
+        assert_eq!(by, [("updates", 0.0), ("reboot", 0.0), ("firewall", 1.0)]);
         assert!(
             obs.iter()
                 .all(|o| o.metric == "security_ok" && o.app_id.is_none())
         );
+    }
+
+    #[test]
+    fn a_security_rule_with_a_duration_fires_while_the_warning_lasts() {
+        use super::super::monitor_worker::evaluate;
+        use qalaa_core::monitor::rules::{Op, Rule, Severity, State};
+        let s = server();
+        let checks = [check("updates", Status::Warn)];
+        let rule = Rule {
+            id: Uuid::from_u128(9),
+            metric: "security_ok".into(),
+            op: Op::Lt,
+            threshold: 1.0,
+            for_secs: 600,
+            severity: Severity::Warning,
+            cooldown_secs: 0,
+            server_id: None,
+            app_id: None,
+            enabled: true,
+        };
+        let mut states: std::collections::HashMap<(Uuid, String), State> = Default::default();
+        let obs = security_obs(&s, &checks);
+        // The first check starts the timer, a later check (the warning is still there)
+        // sees that it lasted and fires, and a third one does not fire again.
+        let (e0, _) = evaluate(std::slice::from_ref(&rule), &mut states, &obs, 1_000);
+        let (e1, _) = evaluate(std::slice::from_ref(&rule), &mut states, &obs, 1_700);
+        let (e2, _) = evaluate(std::slice::from_ref(&rule), &mut states, &obs, 2_400);
+        assert_eq!((e0.len(), e1.len(), e2.len()), (0, 1, 0));
+        assert!(e1[0].fire);
+        // The pass resolves it.
+        let pass = security_obs(&s, &[check("updates", Status::Pass)]);
+        let (e3, _) = evaluate(&[rule], &mut states, &pass, 3_000);
+        assert!(e3.len() == 1 && !e3[0].fire);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_is_tried_again_without_rerunning_anything() {
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        let ms = Duration::from_millis(1);
+        let r = retry_with("test", 5, ms, ms, || async {
+            let n = tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < 2 {
+                Err(sqlx::Error::PoolTimedOut)
+            } else {
+                Ok(n)
+            }
+        })
+        .await;
+        assert_eq!(r.unwrap(), 2);
+        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let never = retry_with::<(), _, _>("test", 3, ms, ms, || async {
+            Err(sqlx::Error::PoolTimedOut)
+        })
+        .await;
+        assert!(never.is_err());
     }
 
     #[test]

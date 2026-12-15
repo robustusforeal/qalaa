@@ -159,6 +159,7 @@ fn every_key_built_at_run_time_is_translated() {
         "run_failed",
         "no_exit_status",
         "interrupted",
+        "timed_out",
     ] {
         keys.push(format!("jobs.code.{c}"));
     }
@@ -168,7 +169,13 @@ fn every_key_built_at_run_time_is_translated() {
     for s in ["schedule", "manual"] {
         keys.push(format!("jobs.trigger.{s}"));
     }
-    for c in ["ssh_failed", "interrupted"] {
+    for c in [
+        "ssh_failed",
+        "interrupted",
+        "inventory_incomplete",
+        "docker_failed",
+        "db_failed",
+    ] {
         keys.push(format!("cleanup.code.{c}"));
     }
     for s in ["off", "daily", "weekly"] {

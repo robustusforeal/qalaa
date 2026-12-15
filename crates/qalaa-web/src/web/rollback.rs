@@ -122,7 +122,7 @@ pub async fn rollback_post(
             return internal(cx.locale);
         }
     };
-    let targets = match apps::list_rollback_targets(&st.pool, id, 50).await {
+    let targets = match apps::list_rollback_targets(&st.pool, id, apps::ROLLBACK_LOOKUP).await {
         Ok(t) => t,
         Err(e) => {
             tracing::error!("list rollback targets failed: {e}");

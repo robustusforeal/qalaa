@@ -35,6 +35,11 @@ pub fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || " _.-".contains(c))
 }
 
+/// Browsers send a textarea with `\r\n` line ends. Shell text wants `\n`.
+pub fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// A command is shell text run by `sh -c` inside the app's container, so it may hold
 /// anything a shell accepts, but not NUL or other control characters apart from newline
 /// and tab, and not more than `COMMAND_MAX` bytes.
@@ -58,7 +63,8 @@ pub fn validate(i: &JobInput, now: i64) -> Result<JobSpec, &'static str> {
         i.timezone.trim()
     };
     let zone = Zone::parse(zone_text)?;
-    let command = i.command.trim();
+    // Kept exactly as typed: a trailing space or backslash can be part of the shell syntax.
+    let command = i.command.as_str();
     if !valid_command(command) {
         return Err("jobs.invalid.command");
     }
@@ -122,7 +128,7 @@ mod tests {
         assert_eq!(s.name, "nightly");
         assert_eq!(s.cron, "30 3 * * *");
         assert_eq!(s.timezone, "UTC");
-        assert_eq!(s.command, "rake cleanup");
+        assert_eq!(s.command, " rake cleanup ", "the command is kept as typed");
         assert_eq!(s.first_run, T0 + 3 * 3600 + 30 * 60);
     }
 
@@ -143,6 +149,23 @@ mod tests {
             run(ok.0, ok.1, ok.2, &"x".repeat(COMMAND_MAX + 1)),
             "jobs.invalid.command"
         );
+    }
+
+    #[test]
+    fn form_line_breaks_become_plain_newlines() {
+        let typed = normalize_newlines("echo one\r\necho two\recho three");
+        assert_eq!(typed, "echo one\necho two\necho three");
+        assert!(valid_command(&typed));
+        assert!(
+            !valid_command("echo one\r\necho two"),
+            "raw CRLF is still refused"
+        );
+    }
+
+    #[test]
+    fn a_trailing_escape_survives_validation() {
+        let i = input("n", "0 3 * * *", "UTC", "printf x\\ ");
+        assert_eq!(validate(&i, T0).unwrap().command, "printf x\\ ");
     }
 
     #[test]

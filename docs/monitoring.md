@@ -243,7 +243,8 @@ expression, a time zone and a command.
 - **No overlap.** A unique index allows one waiting or running run per job. A schedule slot
   that finds the previous run still going is skipped (logged), and "Run now" is refused with a
   message. A run longer than one hour is given up on; the process inside the container may
-  still be running (the job is then free to start again).
+  still be running, so the job is **switched off** (code "timed out") until a person enables
+  it again. A run cut short by a panel restart raises the same failure alert as any other.
 - **Results.** The last 64 KiB of output (stdout and stderr together) and the exit code of
   the latest 20 runs are kept. The page shows the latest five per job.
 - **Alerts.** After each run the metric `job_ok` (1 or 0) goes through the alert rules and
@@ -259,14 +260,17 @@ and the schedule need Owner or Admin.
 
 - **What is shown.** Disk use of `/`, Docker's own table (`docker system df`), what Clean now
   would remove, and the unused volumes by name.
-- **What is removed**, by explicit id or reference chosen in the panel, never by a Docker
-  filter: images no container uses, older than a day, that are untagged leftovers or an old
+- **What is removed**, by explicit id chosen in the panel (images by `sha256:` id, never by tag, which can move), never by a Docker
+  filter. Right before images are deleted the plan is made again from a new inventory and the
+  database as it is then, and only what both plans agree on is removed (the rest is skipped): images no container uses, older than a day, that are untagged leftovers or an old
   version of an app Qalaa manages on that server; stopped containers older than a day that
   Qalaa did not start; build cache older than a day.
 - **What is never removed.** An image any container uses (running or stopped), the pinned
-  digest of each app and the newest 20 successfully deployed digests of each app (the ones a
-  rollback can pick), anything younger than a day, images of other projects (a database image
-  you pulled), managed containers, and **volumes**. Docker's `rm` and `rmi` run without
+  digest of each app and the newest 50 successfully deployed digests of each app (as many as a
+  rollback request accepts), anything younger than a day, images of other projects (a database image
+  you pulled), managed containers, the current container of any app (adopted ones carry no
+  label), and **volumes**. Repository names are compared the way Docker lists them
+  (`docker.io/library/nginx` is `nginx`). Docker's `rm` and `rmi` run without
   `-f` and `-v`, so Docker refuses an image or container still in use.
 - **Schedule.** Off, daily or weekly (Sunday), at an hour in UTC.
 - **Audit and log.** Each cleanup is audited (`cleanup.run` for the button, `cleanup.finish`
@@ -286,19 +290,18 @@ demand ("Check now", Owner or Admin) and every 6 hours.
 |---|---|---|
 | Pending security updates | no `Inst` line from a security archive in `apt-get -s upgrade` | Debian or Ubuntu, a recent `apt-get update` |
 | Reboot required | no `/var/run/reboot-required`, and `needrestart` (if installed and allowed) does not report a waiting kernel | Debian or Ubuntu |
-| Firewall active | `ufw status` says active, or the `ufw`, `firewalld` or `nftables` service is active | `systemctl` |
+| Firewall active | `ufw status` says active, or the `firewalld` or `nftables` service is active (the `ufw` service alone proves nothing: it stays active after `ufw disable`) | `systemctl`, and `ufw status` rights for ufw |
 | Ports open to the network | every non-loopback listener from `ss -ltnH` is 22, 80, 443 or the server's SSH port | `ss` |
-| SSH password login | `PasswordAuthentication no` | `sshd -T`, or `sudo -n sshd -T`, or the config files |
+| SSH password login | `PasswordAuthentication no` in `sshd -T` and no `Match` block in the config | `sshd -T` or `sudo -n sshd -T` |
 | SSH root login | `PermitRootLogin` is `no`, `prohibit-password` or `forced-commands-only` | same |
 | Docker version | engine major version at least 28 | access to the Docker socket |
 
 A check that cannot run (not Debian, no permission, command missing) is shown as **unknown**,
-never as pass, with the reason. SSH options come from `sshd -T` when the user may run it;
-otherwise the config files are read (first value wins, options after a `Match` line are
-ignored). A firewall at the hosting provider cannot be seen from inside the server.
+never as pass, with the reason. SSH options come only from `sshd -T`; the config files are not guessed at. A `Match` block
+makes a pass unknown, because `sshd -T` does not expand it. An output cut at 2000 lines is
+unknown, never pass. A firewall at the hosting provider cannot be seen from inside the server.
 
 The alert goes through the existing rules and channels, per check: the metric `security_ok`
-is sent as 1 when a check passes and 0 when it turns from pass to warning. A check that was
-already warning, or unknown, sends nothing, so an alert fires once per turn and resolves
-when the check passes again. The first run alerts nothing. Audit: `security.run` (button) and
+is sent as 1 when a check passes and 0 while it warns. The failing value is sent again at every check while the warning lasts, so nothing hangs on a one-off hand-off: a restart or a rule-read error delays the alert to the next check (at most 6 hours), never loses it, and a rule with a duration can see that the warning lasted. An unknown check sends nothing. An alert fires once and resolves
+when the check passes again. A warning is reported at every check (the rule engine sends one alert while it lasts), so it also alerts on the first run and a rule with a duration can see that it lasted. Audit: `security.run` (button) and
 `security.finish` (every run, with the number of warnings).

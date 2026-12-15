@@ -2,8 +2,11 @@
 --
 -- New tables only, plus three alert rules, so this is safe to apply while the previous
 -- panel version still runs. Nothing existing is altered.
--- To undo: drop the six new tables and delete the alert rules whose metric is
--- 'job_ok' or 'security_ok'. (The disk alert is the existing 'disk_pct' rule.)
+-- To undo, in this order: stop the new panel, drop the six new tables, delete the alert
+-- rules whose metric is 'job_ok' or 'security_ok', and DELETE FROM _sqlx_migrations WHERE
+-- version = 26 (otherwise the previous panel, whose migration list ends at 25, refuses to
+-- start, and the new one would skip this file and query tables that are gone). The disk
+-- alert is the existing 'disk_pct' rule.
 
 -- One command per row, run inside the app's current container on a cron schedule.
 CREATE TABLE app_jobs (

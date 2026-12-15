@@ -1089,9 +1089,15 @@
   "security.fix.docker": "This Docker version is out of support. Upgrade Docker Engine to a supported release.",
   "security.unknown.updates": "Could not be read. This check needs apt-get, so it works on Debian and Ubuntu only.",
   "security.unknown.reboot": "Could not be read. This check needs a Debian or Ubuntu server.",
-  "security.unknown.firewall": "Could not be read. The panel's SSH user needs systemctl, or permission to run ufw status.",
+  "security.unknown.firewall": "Could not be read. ufw status needs root: an active ufw service alone does not prove rules are loaded. Allow the SSH user to run ufw status, or use firewalld or nftables.",
   "security.unknown.ports": "Could not be read. The ss command is missing or failed.",
-  "security.unknown.ssh_password": "Could not be read. The SSH user cannot run sshd -T or read the SSH daemon configuration.",
-  "security.unknown.ssh_root": "Could not be read. The SSH user cannot run sshd -T or read the SSH daemon configuration.",
-  "security.unknown.docker": "Could not be read. The SSH user cannot talk to the Docker daemon."
+  "security.unknown.ssh_password": "Could not be read. The SSH user cannot run sshd -T (directly or with sudo -n), or the SSH configuration has Match blocks that sshd -T does not expand, so a pass cannot be confirmed.",
+  "security.unknown.ssh_root": "Could not be read. The SSH user cannot run sshd -T (directly or with sudo -n), or the SSH configuration has Match blocks that sshd -T does not expand, so a pass cannot be confirmed.",
+  "security.unknown.docker": "Could not be read. The SSH user cannot talk to the Docker daemon.",
+  "cleanup.error.unavailable": "This part could not be read from the panel database, so it is not shown.",
+  "cleanup.error.incomplete": "The server's Docker listing is incomplete, so nothing can be planned or cleaned now. Try again.",
+  "cleanup.code.inventory_incomplete": "The server's Docker listing was incomplete, so nothing was removed",
+  "cleanup.code.docker_failed": "Docker refused part of the cleanup. See the numbers for what was done",
+  "cleanup.code.db_failed": "The panel database could not be read, so nothing was removed",
+  "jobs.code.timed_out": "The command ran past one hour and may still be running. The job was switched off, so it will not start a second copy. Check the app, then enable the job again"
 }

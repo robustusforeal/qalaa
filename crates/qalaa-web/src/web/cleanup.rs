@@ -16,7 +16,7 @@ use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::cleanup::{self, Analysis, Every, Inventory};
 use qalaa_core::cleanup_store::{self, RunRow, Settings};
 use qalaa_core::i18n::{Locale, t};
-use qalaa_core::monitor::rules::Op;
+use qalaa_core::monitor::rules::{Obs, Op};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::store;
 use serde::Deserialize;
@@ -82,7 +82,7 @@ fn plan_text(l: Locale, inv: &Inventory, plan: &Analysis) -> String {
          <p>{}</p><p>{} {volumes}</p>",
         esc(&t(l, "cleanup.plan.title")),
         esc(&t(l, "cleanup.plan.images")),
-        plan.images.refs.len(),
+        plan.images.ids.len(),
         esc(&bytes(plan.images.bytes)),
         esc(&t(l, "cleanup.plan.containers")),
         plan.containers.len(),
@@ -181,25 +181,50 @@ fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
     )
 }
 
+/// The thresholds of the enabled disk rules that cover this server, the way the monitor
+/// applies them (a rule for another server or app does not count).
+fn disk_thresholds(rules: &[qalaa_core::monitor::rules::Rule], server: Uuid) -> Vec<f64> {
+    let probe = Obs {
+        target: format!("server:{server}/disk:/"),
+        label: String::new(),
+        metric: "disk_pct",
+        value: 0.0,
+        server_id: server,
+        app_id: None,
+    };
+    let mut v: Vec<f64> = rules
+        .iter()
+        .filter(|r| r.op == Op::Gt && r.applies(&probe))
+        .map(|r| r.threshold)
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v
+}
+
 /// The line about disk use and the alert that watches it.
-async fn disk_line(st: &AppState, l: Locale, inv: &Inventory) -> String {
+async fn disk_line(st: &AppState, l: Locale, server: Uuid, inv: &Inventory) -> String {
     let used = inv.disk_used_pct.map_or_else(
         || esc(&t(l, "cleanup.disk.unknown")),
         |p| format!("{p:.0}%"),
     );
-    let threshold = match mstore::list_rules(&st.pool).await {
-        Ok(rules) => rules
-            .iter()
-            .find(|r| r.enabled && r.metric == "disk_pct" && r.op == Op::Gt)
-            .map(|r| r.threshold),
+    let alert_text = match mstore::list_rules(&st.pool).await {
+        Ok(rules) => {
+            let th = disk_thresholds(&rules, server);
+            if th.is_empty() {
+                esc(&t(l, "cleanup.disk.no_alert"))
+            } else {
+                let list: Vec<String> = th.iter().map(|x| format!("{x:.0}%")).collect();
+                format!(
+                    "{} {}",
+                    esc(&t(l, "cleanup.disk.alert_at")),
+                    esc(&list.join(", "))
+                )
+            }
+        }
         Err(e) => {
             tracing::error!("alert rules not read: {e}");
-            None
+            esc(&t(l, "cleanup.error.unavailable"))
         }
-    };
-    let alert_text = match threshold {
-        Some(th) => format!("{} {th:.0}%", esc(&t(l, "cleanup.disk.alert_at"))),
-        None => esc(&t(l, "cleanup.disk.no_alert")),
     };
     format!(
         "<p>{}: <strong>{used}</strong>. {alert_text} <a href=\"/monitoring/rules\">{}</a></p>",
@@ -244,20 +269,29 @@ pub async fn get(
     );
     match &inv {
         Some(inv) => {
-            let keep = cleanup_store::keep_set(&st.pool, id)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::error!("keep set unavailable: {e}");
-                    Default::default()
-                });
-            let plan = cleanup::analyze(inv, &keep, now_secs());
-            body.push_str(&disk_line(&st, l, inv).await);
+            body.push_str(&disk_line(&st, l, id, inv).await);
             body.push_str(&df_table(l, inv));
-            body.push_str(&plan_text(l, inv, &plan));
+            // Without the keep set nothing can be said about what would be removed, and
+            // an empty one would claim everything is removable.
+            match (
+                cleanup::consistent(inv),
+                cleanup_store::keep_set(&st.pool, id).await,
+            ) {
+                (true, Ok(keep)) => {
+                    let plan = cleanup::analyze(inv, &keep, now_secs());
+                    body.push_str(&plan_text(l, inv, &plan));
+                }
+                (false, _) => body.push_str(&alert(l, "cleanup.error.incomplete")),
+                (_, Err(e)) => {
+                    tracing::error!("keep set unavailable: {e}");
+                    body.push_str(&alert(l, "cleanup.error.unavailable"));
+                }
+            }
         }
         None => body.push_str(&alert(l, "cleanup.error.inventory")),
     }
-    if can_manage && inv.is_some() {
+    let runnable = inv.as_ref().is_some_and(cleanup::consistent);
+    if can_manage && runnable {
         body.push_str(&form(
             &format!("/servers/{id}/cleanup/run"),
             &cx.csrf,
@@ -269,24 +303,25 @@ pub async fn get(
         ));
     }
     if can_manage {
-        let settings = cleanup_store::get_settings(&st.pool, id)
-            .await
-            .unwrap_or_else(|e| {
+        // A failed read must not show "Off": saving that form would delete the schedule.
+        match cleanup_store::get_settings(&st.pool, id).await {
+            Ok(settings) => body.push_str(&schedule_form(&cx, id, settings.as_ref())),
+            Err(e) => {
                 tracing::error!("cleanup settings unavailable: {e}");
-                None
-            });
-        body.push_str(&schedule_form(&cx, id, settings.as_ref()));
+                body.push_str(&alert(l, "cleanup.error.unavailable"));
+            }
+        }
     }
-    let runs = cleanup_store::list_runs(&st.pool, id, RUNS_SHOWN)
-        .await
-        .unwrap_or_else(|e| {
+    let runs = match cleanup_store::list_runs(&st.pool, id, RUNS_SHOWN).await {
+        Ok(runs) => run_rows(l, &runs),
+        Err(e) => {
             tracing::error!("cleanup runs unavailable: {e}");
-            Vec::new()
-        });
+            alert(l, "cleanup.error.unavailable")
+        }
+    };
     body.push_str(&format!(
-        "<h3>{}</h3>{}",
-        esc(&t(l, "cleanup.runs.title")),
-        run_rows(l, &runs)
+        "<h3>{}</h3>{runs}",
+        esc(&t(l, "cleanup.runs.title"))
     ));
     page(l, StatusCode::OK, "cleanup.title", &nav(&cx), &body)
 }
@@ -427,6 +462,33 @@ mod tests {
         assert!(h.contains("name=\"csrf\" value=\"tok\"") && h.contains("value=\"4\""));
         let off = schedule_form(&cx(), Uuid::nil(), None);
         assert!(off.contains("<option value=\"off\" selected>"));
+    }
+
+    #[test]
+    fn only_the_disk_rules_that_cover_this_server_are_shown() {
+        use qalaa_core::monitor::rules::{Rule, Severity};
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let rule = |threshold: f64, server: Option<Uuid>, enabled: bool, metric: &str| Rule {
+            id: Uuid::new_v4(),
+            metric: metric.into(),
+            op: Op::Gt,
+            threshold,
+            for_secs: 0,
+            severity: Severity::Warning,
+            cooldown_secs: 0,
+            server_id: server,
+            app_id: None,
+            enabled,
+        };
+        let rules = [
+            rule(85.0, None, false, "disk_pct"),
+            rule(70.0, Some(a), true, "disk_pct"),
+            rule(90.0, Some(b), true, "disk_pct"),
+            rule(95.0, None, true, "mem_pct"),
+        ];
+        assert_eq!(disk_thresholds(&rules, a), [70.0]);
+        assert_eq!(disk_thresholds(&rules, b), [90.0]);
+        assert!(disk_thresholds(&rules, Uuid::from_u128(3)).is_empty());
     }
 
     #[test]

@@ -380,6 +380,10 @@ pub async fn list_deployments(
 
 /// Earlier successful deployments to roll back to: the latest success of each digest
 /// the app is not running now, newest first.
+/// How many distinct earlier digests a rollback request may name. Cleanup keeps this many
+/// images per app, so a rollback never needs one that cleanup removed.
+pub const ROLLBACK_LOOKUP: i64 = 50;
+
 pub async fn list_rollback_targets(
     pool: &PgPool,
     app: Uuid,

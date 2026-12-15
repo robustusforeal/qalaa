@@ -152,41 +152,52 @@ fn reboot(s: &Sections) -> Check {
     }
 }
 
-/// `ufw status` text, then `SYS name=state` lines from `systemctl is-active`.
+/// `ufw status` text, then `SYS name=state` lines from `systemctl is-active`. The `ufw`
+/// service stays active after `ufw disable`, so only `Status: active` counts for ufw;
+/// without it (not root) ufw is unknown. `firewalld` and `nftables` load their rules when
+/// they start, so an active service of those counts.
 fn firewall(s: &Sections) -> Check {
-    let Some((lines, _)) = s.get("firewall") else {
-        return unknown("firewall", "missing");
+    let Some((lines, Some(0))) = s.get("firewall") else {
+        return unknown("firewall", "systemctl");
     };
-    let mut active: Vec<&str> = Vec::new();
+    let (mut ufw_active, mut ufw_inactive, mut ufw_service) = (false, false, false);
+    let mut others: BTreeSet<&str> = BTreeSet::new();
     let mut inactive = 0;
-    let mut ufw_inactive = false;
     for l in lines {
         let l = l.trim();
         if l.eq_ignore_ascii_case("status: active") {
-            active.push("ufw");
+            ufw_active = true;
         } else if l.eq_ignore_ascii_case("status: inactive") {
             ufw_inactive = true;
         } else if let Some((name, state)) = l.strip_prefix("SYS ").and_then(|r| r.split_once('=')) {
-            match state.trim() {
-                "active" => active.push(match name {
-                    "firewalld" => "firewalld",
-                    "nftables" => "nftables",
-                    _ => "ufw",
-                }),
-                "inactive" | "failed" | "unknown" => inactive += 1,
+            match (state.trim(), name) {
+                ("active", "ufw") => ufw_service = true,
+                ("active", "firewalld") => {
+                    others.insert("firewalld");
+                }
+                ("active", "nftables") => {
+                    others.insert("nftables");
+                }
+                ("inactive" | "failed" | "unknown", _) => inactive += 1,
                 _ => {}
             }
         }
     }
-    let names: BTreeSet<&str> = active.into_iter().collect();
-    if !names.is_empty() {
-        return check(
-            "firewall",
-            Status::Pass,
-            names.into_iter().collect::<Vec<_>>().join(", "),
-        );
+    let mut names: Vec<&str> = others.into_iter().collect();
+    if ufw_active {
+        names.insert(0, "ufw");
     }
-    if ufw_inactive || inactive > 0 {
+    if !names.is_empty() {
+        return check("firewall", Status::Pass, names.join(", "));
+    }
+    if ufw_inactive {
+        return check("firewall", Status::Warn, "inactive");
+    }
+    if ufw_service {
+        // The service is up but its rules cannot be read without root.
+        return unknown("firewall", "ufw");
+    }
+    if inactive > 0 {
         return check("firewall", Status::Warn, "inactive");
     }
     unknown("firewall", "systemctl")
@@ -230,52 +241,46 @@ fn ports(s: &Sections, ssh_port: u16) -> Check {
     }
 }
 
-/// Effective sshd options. `sshd -T` prints one lower-case `key value` per line; the
-/// fallback prints `FILES` and then the config files, where the first value of an option
-/// wins and the options after a `Match` line do not apply to everyone.
+/// Effective sshd options from `sshd -T`, one lower-case `key value` per line, and whether
+/// the config has `Match` blocks (which `sshd -T` does not expand). Config files are never
+/// read as a fallback: which of them apply depends on `Include` order, so a guess could
+/// show a safe value that is not the real one.
 fn sshd_options(lines: &[String]) -> Option<(HashMap<String, String>, bool)> {
-    let from_files = lines.first().is_some_and(|l| l.trim() == "FILES");
     let mut opts = HashMap::new();
-    let mut real = 0;
-    for l in lines.iter().skip(usize::from(from_files)) {
+    let mut matches = false;
+    for l in lines {
         let l = l.trim();
-        if l.is_empty() || l.starts_with('#') {
+        if l == "MATCH_PRESENT" {
+            matches = true;
             continue;
         }
-        real += 1;
         let mut it = l.splitn(2, char::is_whitespace);
-        let (Some(key), Some(value)) = (it.next(), it.next()) else {
-            continue;
-        };
-        let key = key.to_ascii_lowercase();
-        if key == "match" {
-            break;
+        if let (Some(key), Some(value)) = (it.next(), it.next()) {
+            opts.entry(key.to_ascii_lowercase())
+                .or_insert_with(|| value.trim().to_ascii_lowercase());
         }
-        opts.entry(key)
-            .or_insert_with(|| value.trim().to_ascii_lowercase());
     }
-    (real > 0).then_some((opts, from_files))
+    (!opts.is_empty()).then_some((opts, matches))
 }
 
-fn ssh(s: &Sections, id: &'static str, key: &str, default: &str, safe: &[&str]) -> Check {
-    let Some((lines, _)) = s.get("sshd") else {
+fn ssh(s: &Sections, id: &'static str, key: &str, safe: &[&str]) -> Check {
+    let Some((lines, Some(0))) = s.get("sshd") else {
         return unknown(id, "sshd");
     };
-    let Some((opts, from_files)) = sshd_options(lines) else {
+    let Some((opts, has_match)) = sshd_options(lines) else {
         return unknown(id, "sshd");
     };
-    let (value, shown) = match opts.get(key) {
-        Some(v) => (v.as_str(), v.clone()),
-        // `sshd -T` always prints the option; only the files can leave it out.
-        None if from_files => (default, "default".to_owned()),
-        None => return unknown(id, "sshd"),
+    let Some(value) = opts.get(key) else {
+        return unknown(id, "sshd");
     };
-    let status = if safe.contains(&value) {
-        Status::Pass
-    } else {
-        Status::Warn
-    };
-    check(id, status, shown)
+    if !safe.contains(&value.as_str()) {
+        return check(id, Status::Warn, value.clone());
+    }
+    // A `Match` block may switch the option back on for some users.
+    if has_match {
+        return unknown(id, "match");
+    }
+    check(id, Status::Pass, value.clone())
 }
 
 fn docker(s: &Sections) -> Check {
@@ -314,12 +319,11 @@ pub fn evaluate(out: &str, ssh_port: u16) -> Vec<Check> {
         reboot(&s),
         firewall(&s),
         ports(&s, ssh_port),
-        ssh(&s, "ssh_password", "passwordauthentication", "yes", &["no"]),
+        ssh(&s, "ssh_password", "passwordauthentication", &["no"]),
         ssh(
             &s,
             "ssh_root",
             "permitrootlogin",
-            "prohibit-password",
             &[
                 "no",
                 "prohibit-password",
@@ -412,11 +416,16 @@ Conf libssl3 (3.0.11-1~deb12u2 Debian-Security:12/stable-security [amd64])\n\
         ]);
         assert_eq!(by(&c, "firewall").status, Status::Pass);
         assert_eq!(by(&c, "firewall").detail, "ufw");
-        // Not root: ufw cannot print its status, the service still says it is running.
+        // Not root: ufw cannot print its status. The ufw service stays active after
+        // `ufw disable`, so that alone proves nothing.
         let c = run(&[
             "@@firewall\nERROR: You need to be root to run this script\nSYS ufw=active\nSYS firewalld=inactive\nSYS nftables=inactive\n@@rc 0\n",
         ]);
-        assert_eq!(by(&c, "firewall").status, Status::Pass);
+        assert_eq!(by(&c, "firewall").status, Status::Unknown);
+        let c = run(&[
+            "@@firewall\nStatus: inactive\nSYS ufw=active\nSYS firewalld=inactive\nSYS nftables=inactive\n@@rc 0\n",
+        ]);
+        assert_eq!(by(&c, "firewall").status, Status::Warn);
         let c = run(&[
             "@@firewall\nSYS ufw=inactive\nSYS firewalld=active\nSYS nftables=active\n@@rc 0\n",
         ]);
@@ -481,34 +490,38 @@ LISTEN 0      4096           [::1]:5432          [::]:*\n\
     }
 
     #[test]
-    fn the_config_files_fallback_takes_the_first_value_and_stops_at_match() {
-        let files = "@@sshd\nFILES\n\
-PasswordAuthentication no\n\
-\n# a comment\n\
-Include /etc/ssh/sshd_config.d/*.conf\n\
-PasswordAuthentication yes\n\
-Match User deploy\n\
-PermitRootLogin yes\n\
-@@rc 0\n";
-        let c = run(&[files]);
-        assert_eq!(
-            by(&c, "ssh_password").status,
-            Status::Pass,
-            "first value wins"
-        );
-        // PermitRootLogin only appears after Match, so the default applies.
-        assert_eq!(by(&c, "ssh_root").status, Status::Pass);
-        assert_eq!(by(&c, "ssh_root").detail, "default");
+    fn a_match_block_turns_a_pass_into_unknown_but_never_hides_a_warning() {
+        let c = run(&[
+            "@@sshd\npermitrootlogin no\npasswordauthentication no\nMATCH_PRESENT\n@@rc 0\n",
+        ]);
+        assert_eq!(by(&c, "ssh_password").status, Status::Unknown);
+        assert_eq!(by(&c, "ssh_root").status, Status::Unknown);
+        let c = run(&[
+            "@@sshd\npermitrootlogin no\npasswordauthentication yes\nMATCH_PRESENT\n@@rc 0\n",
+        ]);
+        assert_eq!(by(&c, "ssh_password").status, Status::Warn);
     }
 
     #[test]
-    fn the_password_default_warns_and_unreadable_config_is_unknown() {
-        let c = run(&["@@sshd\nFILES\nPort 22\nUsePAM yes\n@@rc 0\n"]);
-        assert_eq!(by(&c, "ssh_password").status, Status::Warn);
-        assert_eq!(by(&c, "ssh_password").detail, "default");
-        let c = run(&["@@sshd\nFILES\n@@rc 0\n"]);
+    fn without_sshd_t_the_ssh_checks_are_unknown() {
+        // Both `sshd -T` attempts failed: the section has a non-zero status and no options.
+        let c = run(&["@@sshd\n@@rc 1\n"]);
         assert_eq!(by(&c, "ssh_password").status, Status::Unknown);
         assert_eq!(by(&c, "ssh_root").status, Status::Unknown);
+        // An option that `sshd -T` did not print is unknown, not a default.
+        let c = run(&["@@sshd\nport 22\n@@rc 0\n"]);
+        assert_eq!(by(&c, "ssh_root").status, Status::Unknown);
+    }
+
+    #[test]
+    fn a_cut_output_is_unknown_not_pass() {
+        // The script marks an output cut at its line limit with status 999.
+        let c = run(&["@@ports\nLISTEN 0 4096 127.0.0.1:1 0.0.0.0:*\n@@rc 999\n"]);
+        assert_eq!(by(&c, "ports").status, Status::Unknown);
+        let c = run(&["@@updates\nReading package lists...\n@@rc 999\n"]);
+        assert_eq!(by(&c, "updates").status, Status::Unknown);
+        let c = run(&["@@firewall\nStatus: active\n@@rc 999\n"]);
+        assert_eq!(by(&c, "firewall").status, Status::Unknown);
     }
 
     #[test]

@@ -138,7 +138,7 @@ async fn one_cleanup_runs_at_a_time_and_the_schedule_is_handed_out_once() {
         cache_pruned: true,
     };
     assert!(
-        cleanup_store::finish_run(&pool, first.unwrap(), Ok(&done))
+        cleanup_store::finish_run(&pool, first.unwrap(), &done, None)
             .await
             .unwrap()
     );

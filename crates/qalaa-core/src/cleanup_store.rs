@@ -8,9 +8,9 @@ use uuid::Uuid;
 
 use crate::cleanup::{Every, Keep};
 
-/// How many of an app's newest distinct successful digests are kept. The rollback list
-/// shows ten; keeping more is the safe side.
-pub const ROLLBACK_KEEP: i64 = 20;
+/// How many of an app's newest distinct successful digests are kept: as many as a
+/// rollback request accepts.
+pub const ROLLBACK_KEEP: i64 = crate::apps::ROLLBACK_LOOKUP;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -141,35 +141,32 @@ pub struct Outcome {
     pub cache_pruned: bool,
 }
 
+/// Closes a run with what it did. With an error code the run is `failed`, and the numbers
+/// still say how far it got.
 pub async fn finish_run(
     pool: &PgPool,
     id: i64,
-    result: Result<&Outcome, &str>,
+    o: &Outcome,
+    error_code: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let r = match result {
-        Ok(o) => sqlx::query(
-            "UPDATE cleanup_runs SET status = 'succeeded', finished_at = now(), freed_bytes = $2,
-                        images_removed = $3, containers_removed = $4, cache_pruned = $5
-                  WHERE id = $1 AND status = 'running'",
-        )
-        .bind(id)
-        .bind(i64::try_from(o.freed_bytes).unwrap_or(i64::MAX))
-        .bind(i32::try_from(o.images_removed).unwrap_or(i32::MAX))
-        .bind(i32::try_from(o.containers_removed).unwrap_or(i32::MAX))
-        .bind(o.cache_pruned)
-        .execute(pool)
-        .await?,
-        Err(code) => {
-            sqlx::query(
-                "UPDATE cleanup_runs SET status = 'failed', finished_at = now(), error_code = $2
-                  WHERE id = $1 AND status = 'running'",
-            )
-            .bind(id)
-            .bind(code)
-            .execute(pool)
-            .await?
-        }
-    };
+    let r = sqlx::query(
+        "UPDATE cleanup_runs SET status = $2, finished_at = now(), freed_bytes = $3,
+                images_removed = $4, containers_removed = $5, cache_pruned = $6, error_code = $7
+          WHERE id = $1 AND status = 'running'",
+    )
+    .bind(id)
+    .bind(if error_code.is_some() {
+        "failed"
+    } else {
+        "succeeded"
+    })
+    .bind(i64::try_from(o.freed_bytes).unwrap_or(i64::MAX))
+    .bind(i32::try_from(o.images_removed).unwrap_or(i32::MAX))
+    .bind(i32::try_from(o.containers_removed).unwrap_or(i32::MAX))
+    .bind(o.cache_pruned)
+    .bind(error_code)
+    .execute(pool)
+    .await?;
     Ok(r.rows_affected() == 1)
 }
 
@@ -229,13 +226,17 @@ pub async fn list_runs(
 /// each app (the ones a rollback can still pick).
 pub async fn keep_set(pool: &PgPool, server: Uuid) -> Result<Keep, sqlx::Error> {
     let mut keep = Keep::default();
-    for r in sqlx::query("SELECT image_repo, pinned_digest FROM apps WHERE server_id = $1")
-        .bind(server)
-        .fetch_all(pool)
-        .await?
+    for r in sqlx::query(
+        "SELECT image_repo, pinned_digest, current_container FROM apps WHERE server_id = $1",
+    )
+    .bind(server)
+    .fetch_all(pool)
+    .await?
     {
         let repo: String = r.try_get("image_repo")?;
         let digest: String = r.try_get("pinned_digest")?;
+        let current: Option<String> = r.try_get("current_container")?;
+        keep.current_containers.extend(current);
         keep.app_repos.insert(repo.clone());
         keep.rollback.insert((repo, digest));
     }

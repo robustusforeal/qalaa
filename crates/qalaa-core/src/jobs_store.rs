@@ -71,12 +71,24 @@ pub enum AddOutcome {
     /// The app already has a job with this name.
     Duplicate,
     TooMany,
+    /// The app does not exist.
+    NoApp,
 }
 
+/// Counts and inserts under a lock on the app row, so two requests at 19 jobs cannot both
+/// add one.
 pub async fn add_job(pool: &PgPool, app: Uuid, s: &JobSpec) -> Result<AddOutcome, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let locked: Option<Uuid> = sqlx::query_scalar("SELECT id FROM apps WHERE id = $1 FOR UPDATE")
+        .bind(app)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if locked.is_none() {
+        return Ok(AddOutcome::NoApp);
+    }
     let have: i64 = sqlx::query_scalar("SELECT count(*) FROM app_jobs WHERE app_id = $1")
         .bind(app)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
     if have >= JOBS_PER_APP {
         return Ok(AddOutcome::TooMany);
@@ -94,8 +106,9 @@ pub async fn add_job(pool: &PgPool, app: Uuid, s: &JobSpec) -> Result<AddOutcome
     .bind(&s.timezone)
     .bind(&s.command)
     .bind(s.first_run as f64)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(if r.rows_affected() == 1 {
         AddOutcome::Added(id)
     } else {
@@ -132,17 +145,40 @@ pub async fn set_enabled(
     let Some(next) = next_after(&job.cron, &job.timezone, now) else {
         return Ok(false);
     };
-    Ok(sqlx::query(
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
         "UPDATE app_jobs SET enabled = $2, next_run_at = to_timestamp($3::double precision)
           WHERE id = $1",
     )
     .bind(id)
     .bind(on)
     .bind(next as f64)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected()
-        == 1)
+        == 1;
+    if changed && !on {
+        // A scheduled run still waiting for a slot must not start after the job is off.
+        // "Run now" runs are the person's explicit choice and stay.
+        sqlx::query(
+            "UPDATE app_job_runs SET status = 'failed', finished_at = now(), error_code = 'cancelled'
+              WHERE job_id = $1 AND status = 'due' AND trigger = 'schedule'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(changed)
+}
+
+/// Switches a job off without touching its runs, after a run that timed out.
+pub async fn disable_job(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE app_jobs SET enabled = false WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 async fn insert_run(
@@ -243,6 +279,19 @@ pub struct Claimed {
     pub container: Option<String>,
 }
 
+fn claimed_of(r: &sqlx::postgres::PgRow) -> Result<Claimed, sqlx::Error> {
+    Ok(Claimed {
+        run_id: r.try_get("run_id")?,
+        job_id: r.try_get("job_id")?,
+        job_name: r.try_get("job_name")?,
+        command: r.try_get("command")?,
+        app_id: r.try_get("app_id")?,
+        app_name: r.try_get("app_name")?,
+        server_id: r.try_get("server_id")?,
+        container: r.try_get("current_container")?,
+    })
+}
+
 pub async fn claim_next(pool: &PgPool) -> Result<Option<Claimed>, sqlx::Error> {
     sqlx::query(
         "WITH c AS (
@@ -256,18 +305,8 @@ pub async fn claim_next(pool: &PgPool) -> Result<Option<Claimed>, sqlx::Error> {
     )
     .fetch_optional(pool)
     .await?
-    .map(|r| {
-        Ok(Claimed {
-            run_id: r.try_get("run_id")?,
-            job_id: r.try_get("job_id")?,
-            job_name: r.try_get("job_name")?,
-            command: r.try_get("command")?,
-            app_id: r.try_get("app_id")?,
-            app_name: r.try_get("app_name")?,
-            server_id: r.try_get("server_id")?,
-            container: r.try_get("current_container")?,
-        })
-    })
+    .as_ref()
+    .map(claimed_of)
     .transpose()
 }
 
@@ -309,15 +348,23 @@ pub async fn finish_run(
     Ok(true)
 }
 
-/// After a stop, runs that were running will never finish.
-pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query(
-        "UPDATE app_job_runs SET status = 'failed', finished_at = now(), error_code = 'interrupted'
-          WHERE status = 'running'",
+/// After a stop, runs that were running will never finish. Returns them, so the caller can
+/// tell the alert rules about each one like any other failed run.
+pub async fn fail_interrupted(pool: &PgPool) -> Result<Vec<Claimed>, sqlx::Error> {
+    sqlx::query(
+        "WITH u AS (
+             UPDATE app_job_runs SET status = 'failed', finished_at = now(),
+                    error_code = 'interrupted'
+              WHERE status = 'running' RETURNING id, job_id)
+         SELECT u.id AS run_id, j.id AS job_id, j.name AS job_name, j.command,
+                a.id AS app_id, a.name AS app_name, a.server_id, a.current_container
+           FROM u JOIN app_jobs j ON j.id = u.job_id JOIN apps a ON a.id = j.app_id",
     )
-    .execute(pool)
+    .fetch_all(pool)
     .await?
-    .rows_affected())
+    .iter()
+    .map(claimed_of)
+    .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

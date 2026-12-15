@@ -76,7 +76,8 @@ fn field(s: &str, lo: u32, hi: u32) -> Result<(u64, bool), &'static str> {
             v += step;
         }
     }
-    Ok((bits, s.starts_with('*')))
+    // Only a bare `*` leaves the field unrestricted: `*/2` is a real filter.
+    Ok((bits, s == "*"))
 }
 
 impl Cron {
@@ -274,6 +275,20 @@ mod tests {
         );
         // Only the day of month restricted: the 15th.
         assert_eq!(c("0 0 15 * *").next_after(T0), Some(T0 + 14 * 86_400));
+    }
+
+    #[test]
+    fn a_step_in_a_day_field_is_a_real_filter() {
+        // Odd days of the month: 2026-01-01 matches, so the next run after it is the 3rd.
+        assert_eq!(c("0 0 */2 * *").next_after(T0), Some(T0 + 2 * 86_400));
+        assert_eq!(
+            c("0 0 */2 * *").next_after(T0 + 2 * 86_400),
+            Some(T0 + 4 * 86_400)
+        );
+        // Even weekdays (Sun, Tue, Thu, Sat): after Thursday 00:00 the next is Saturday.
+        assert_eq!(c("0 0 * * */2").next_after(T0), Some(T0 + 2 * 86_400));
+        // Both restricted: either matches, so Friday (dow 5 not in */2) or an odd day.
+        assert_eq!(c("0 0 */2 * 5").next_after(T0), Some(T0 + 86_400));
     }
 
     #[test]

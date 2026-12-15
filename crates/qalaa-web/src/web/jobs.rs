@@ -251,7 +251,7 @@ pub async fn add_post(
         name: f.name,
         cron: f.cron,
         timezone: f.timezone,
-        command: f.command,
+        command: jobs::normalize_newlines(&f.command),
     };
     let spec = match jobs::validate(&input, now_secs()) {
         Ok(s) => s,
@@ -280,6 +280,7 @@ pub async fn add_post(
             .await;
             redirect(&format!("/apps/{id}"))
         }
+        Ok(AddOutcome::NoApp) => not_found(cx.locale),
         Ok(AddOutcome::Duplicate) => refused(&cx, StatusCode::CONFLICT, "jobs.error.duplicate"),
         Ok(AddOutcome::TooMany) => refused(&cx, StatusCode::CONFLICT, "jobs.error.too_many"),
         Err(e) => {

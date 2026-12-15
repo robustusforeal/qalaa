@@ -1089,9 +1089,15 @@
   "security.fix.docker": "إصدار Docker هذا خارج الدعم. حدّث Docker Engine إلى إصدار مدعوم.",
   "security.unknown.updates": "تعذّرت القراءة. يحتاج هذا الفحص إلى apt-get، لذلك يعمل على Debian وUbuntu فقط.",
   "security.unknown.reboot": "تعذّرت القراءة. يحتاج هذا الفحص إلى خادم Debian أو Ubuntu.",
-  "security.unknown.firewall": "تعذّرت القراءة. يحتاج مستخدم SSH الخاص باللوحة إلى systemctl أو إلى صلاحية تنفيذ ufw status.",
+  "security.unknown.firewall": "تعذّرت القراءة. يحتاج ufw status إلى صلاحيات الجذر، ووجود خدمة ufw تعمل وحده لا يثبت تحميل القواعد. اسمح لمستخدم SSH بتنفيذ ufw status أو استخدم firewalld أو nftables.",
   "security.unknown.ports": "تعذّرت القراءة. الأمر ss غير موجود أو فشل.",
-  "security.unknown.ssh_password": "تعذّرت القراءة. لا يستطيع مستخدم SSH تنفيذ sshd -T ولا قراءة إعدادات خدمة SSH.",
-  "security.unknown.ssh_root": "تعذّرت القراءة. لا يستطيع مستخدم SSH تنفيذ sshd -T ولا قراءة إعدادات خدمة SSH.",
-  "security.unknown.docker": "تعذّرت القراءة. لا يستطيع مستخدم SSH التواصل مع خدمة Docker."
+  "security.unknown.ssh_password": "تعذّرت القراءة. لا يستطيع مستخدم SSH تنفيذ sshd -T (مباشرة أو عبر sudo -n)، أو أن إعدادات SSH فيها كتل Match لا يوسّعها sshd -T، لذلك لا يمكن تأكيد النجاح.",
+  "security.unknown.ssh_root": "تعذّرت القراءة. لا يستطيع مستخدم SSH تنفيذ sshd -T (مباشرة أو عبر sudo -n)، أو أن إعدادات SSH فيها كتل Match لا يوسّعها sshd -T، لذلك لا يمكن تأكيد النجاح.",
+  "security.unknown.docker": "تعذّرت القراءة. لا يستطيع مستخدم SSH التواصل مع خدمة Docker.",
+  "cleanup.error.unavailable": "تعذّرت قراءة هذا الجزء من قاعدة بيانات اللوحة، لذلك لا يُعرض.",
+  "cleanup.error.incomplete": "قائمة Docker على الخادم غير مكتملة، لذلك لا يمكن التخطيط أو التنظيف الآن. حاول مرة أخرى.",
+  "cleanup.code.inventory_incomplete": "كانت قائمة Docker على الخادم غير مكتملة، لذلك لم يُزَل شيء",
+  "cleanup.code.docker_failed": "رفض Docker جزءًا من التنظيف. تبيّن الأرقام ما تم فعلًا",
+  "cleanup.code.db_failed": "تعذّرت قراءة قاعدة بيانات اللوحة، لذلك لم يُزَل شيء",
+  "jobs.code.timed_out": "استمر الأمر أكثر من ساعة وقد يكون ما زال يعمل. عُطّلت المهمة حتى لا تبدأ نسخة ثانية. افحص التطبيق ثم فعّل المهمة من جديد"
 }
