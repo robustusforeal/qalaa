@@ -5,13 +5,16 @@ use std::collections::HashMap;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::proxy_config::RouteEntry;
+use crate::proxy_config::{Access, BasicAuth, Maintenance, RouteEntry, parse_cidr_list};
 
 #[derive(Debug, Clone)]
 pub struct DomainRow {
     pub id: Uuid,
     pub hostname: String,
     pub verified: bool,
+    pub basic_auth_user: Option<String>,
+    /// One address or range per line, as stored. Empty = open to everyone.
+    pub ip_allow: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,7 +79,7 @@ pub async fn get_domain(
     app: Uuid,
     id: Uuid,
 ) -> Result<Option<DomainRow>, sqlx::Error> {
-    sqlx::query("SELECT id, hostname, verified FROM domains WHERE id = $1 AND app_id = $2")
+    sqlx::query("SELECT id, hostname, verified, basic_auth_user, ip_allow FROM domains WHERE id = $1 AND app_id = $2")
         .bind(id)
         .bind(app)
         .fetch_optional(pool)
@@ -86,7 +89,7 @@ pub async fn get_domain(
 }
 
 pub async fn list_domains(pool: &PgPool, app: Uuid) -> Result<Vec<DomainRow>, sqlx::Error> {
-    sqlx::query("SELECT id, hostname, verified FROM domains WHERE app_id = $1 ORDER BY hostname")
+    sqlx::query("SELECT id, hostname, verified, basic_auth_user, ip_allow FROM domains WHERE app_id = $1 ORDER BY hostname")
         .bind(app)
         .fetch_all(pool)
         .await?
@@ -100,7 +103,52 @@ fn domain_of(r: &sqlx::postgres::PgRow) -> Result<DomainRow, sqlx::Error> {
         id: r.try_get("id")?,
         hostname: r.try_get("hostname")?,
         verified: r.try_get("verified")?,
+        basic_auth_user: r.try_get("basic_auth_user")?,
+        ip_allow: r.try_get("ip_allow")?,
     })
+}
+
+/// How to change the basic auth of a domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthChange {
+    Keep,
+    Remove,
+    /// A new user and the Argon2 hash of the new password.
+    Set {
+        user: String,
+        hash: String,
+    },
+}
+
+/// Updates the access rules of a domain of `app`. False if the domain is not found.
+pub async fn set_access(
+    pool: &PgPool,
+    app: Uuid,
+    id: Uuid,
+    ip_allow: &str,
+    auth: &AuthChange,
+) -> Result<bool, sqlx::Error> {
+    let (change, user, hash) = match auth {
+        AuthChange::Keep => (false, None, None),
+        AuthChange::Remove => (true, None, None),
+        AuthChange::Set { user, hash } => (true, Some(user.as_str()), Some(hash.as_str())),
+    };
+    Ok(sqlx::query(
+        "UPDATE domains SET ip_allow = $3,
+             basic_auth_user = CASE WHEN $4 THEN $5 ELSE basic_auth_user END,
+             basic_auth_hash = CASE WHEN $4 THEN $6 ELSE basic_auth_hash END
+         WHERE id = $1 AND app_id = $2",
+    )
+    .bind(id)
+    .bind(app)
+    .bind(ip_allow)
+    .bind(change)
+    .bind(user)
+    .bind(hash)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 /// The routes of every verified domain on `server`. An app is routed to its current
@@ -112,7 +160,9 @@ pub async fn server_routes(
     overrides: &HashMap<Uuid, String>,
 ) -> Result<Vec<RouteEntry>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT a.id AS app_id, a.internal_port, a.current_container, d.hostname
+        "SELECT a.id AS app_id, a.internal_port, a.current_container, d.hostname,
+                d.basic_auth_user, d.basic_auth_hash, d.ip_allow,
+                a.maintenance, a.maintenance_message, a.maintenance_allow
          FROM domains d JOIN apps a ON a.id = d.app_id
          WHERE a.server_id = $1 AND d.verified ORDER BY d.hostname",
     )
@@ -131,9 +181,34 @@ pub async fn server_routes(
             host: r.try_get("hostname")?,
             container,
             port: u16::try_from(port).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+            access: access_of(r)?,
         });
     }
     Ok(out)
+}
+
+/// The stored lists were validated on save; one that no longer parses is a database
+/// error, not a reason to leave the domain open.
+fn access_of(r: &sqlx::postgres::PgRow) -> Result<Access, sqlx::Error> {
+    let bad = |e: &'static str| sqlx::Error::Decode(e.into());
+    let user: Option<String> = r.try_get("basic_auth_user")?;
+    let hash: Option<String> = r.try_get("basic_auth_hash")?;
+    let allow: String = r.try_get("ip_allow")?;
+    let on: bool = r.try_get("maintenance")?;
+    let message: String = r.try_get("maintenance_message")?;
+    let m_allow: String = r.try_get("maintenance_allow")?;
+    Ok(Access {
+        auth: user.zip(hash).map(|(user, hash)| BasicAuth { user, hash }),
+        allow: parse_cidr_list(&allow).map_err(bad)?,
+        maintenance: if on {
+            Some(Maintenance {
+                message,
+                allow: parse_cidr_list(&m_allow).map_err(bad)?,
+            })
+        } else {
+            None
+        },
+    })
 }
 
 /// Records the container that now serves traffic, right after the proxy switched to it.

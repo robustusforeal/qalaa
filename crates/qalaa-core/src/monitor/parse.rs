@@ -150,7 +150,8 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
     }
     for l in get("ctr").iter().take(MAX_ITEMS) {
         let f: Vec<&str> = l.split('|').collect();
-        if let [name, state, restarts] = f[..] {
+        // The fourth field (`OOMKilled`) is optional: a line without it still counts.
+        if let [name, state, restarts, rest @ ..] = &f[..] {
             let name = name.trim_start_matches('/');
             if container_name_ok(name)
                 && let Ok(r) = restarts.trim().parse::<u32>()
@@ -162,6 +163,13 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
                     "container_restart_count",
                     f64::from(r),
                 );
+                if let [oom] = rest {
+                    push(
+                        Entity::Container(name.into()),
+                        "container_oom",
+                        f64::from(u8::from(oom.trim() == "true")),
+                    );
+                }
             }
         }
     }
@@ -198,7 +206,7 @@ mod tests {
              @@mem\nMemTotal:        8000000 kB\nMemAvailable:    2000000 kB\n\
              @@disk\n/dev/sda1 100000 90000 10000 90% /\n/dev/sdb1 500000 100000 400000 20% /mnt/data disk\ntmpfs 0 0 0 0% /zero\n\
              @@stats\nweb-1|12.50%|3.25%\nbad name|1%|1%\ndb|--|--\n\
-             @@ctr\n/web-1|running|2\n/db|exited|7\n/weird|running|x\n\
+             @@ctr\n/web-1|running|2|false\n/db|exited|7|true\n/weird|running|x\n\
              @@health\n{APP}|0\n{APP}x|0\nnot-a-uuid|1\n\
              @@proxy\nnot json\n\
              @@end\n"
@@ -233,6 +241,8 @@ mod tests {
         let db = Entity::Container("db".into());
         assert_eq!(find(&v, &db, "container_running"), Some(0.0));
         assert_eq!(find(&v, &db, "container_restart_count"), Some(7.0));
+        assert_eq!(find(&v, &web, "container_oom"), Some(0.0));
+        assert_eq!(find(&v, &db, "container_oom"), Some(1.0));
         assert!(
             find(&v, &db, "container_cpu_pct").is_none(),
             "-- is skipped"

@@ -216,6 +216,10 @@ pub struct ContainerSpec {
     /// `repo@sha256:...`
     pub image: String,
     pub env: Vec<(String, String)>,
+    /// `docker run --memory` value from `limits::parse_memory`, empty = no limit.
+    pub memory: String,
+    /// `docker run --cpus` value from `limits::parse_cpus`, empty = no limit.
+    pub cpus: String,
 }
 
 /// Where the health probe goes. The container has no published port, so the probe runs

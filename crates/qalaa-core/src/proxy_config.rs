@@ -6,6 +6,7 @@
 //! detectable error and not a silent overwrite.
 
 use std::collections::HashSet;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,146 @@ pub const MAX_ROUTES: usize = 1000;
 pub const MAX_FILE_BYTES: usize = 1 << 20;
 
 /// i18n keys the validators in this module can return.
-pub const ERROR_KEYS: &[&str] = &["domains.invalid.host"];
+pub const ERROR_KEYS: &[&str] = &[
+    "domains.invalid.host",
+    "access.invalid.cidr",
+    "access.invalid.user",
+    "access.invalid.password",
+    "maintenance.invalid.message",
+];
+
+pub const MAX_ALLOW_ENTRIES: usize = 100;
+pub const MAX_MESSAGE_CHARS: usize = 500;
+pub const MAX_USER_CHARS: usize = 64;
+
+/// An address range: one IP (a /32 or /128) or a CIDR block. The stored address has its
+/// host bits cleared, so equal ranges compare and print the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Cidr {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl Cidr {
+    pub fn parse(s: &str) -> Result<Self, &'static str> {
+        const BAD: &str = "access.invalid.cidr";
+        let (ip, prefix) = match s.split_once('/') {
+            Some((ip, p)) => (ip, Some(p)),
+            None => (s, None),
+        };
+        let addr: IpAddr = ip.parse().map_err(|_| BAD)?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            None => max,
+            Some(p) if !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) => {
+                p.parse::<u8>().map_err(|_| BAD)?
+            }
+            Some(_) => return Err(BAD),
+        };
+        if prefix > max {
+            return Err(BAD);
+        }
+        Ok(Self {
+            addr: mask(addr, prefix),
+            prefix,
+        })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        // A v4 client on a dual-stack socket arrives as ::ffff:a.b.c.d.
+        let ip = ip.to_canonical();
+        ip.is_ipv4() == self.addr.is_ipv4() && mask(ip, self.prefix) == self.addr
+    }
+}
+
+fn mask(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(a) => {
+            let m = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V4((u32::from(a) & m).into())
+        }
+        IpAddr::V6(a) => {
+            let m = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+            IpAddr::V6((u128::from(a) & m).into())
+        }
+    }
+}
+
+impl TryFrom<String> for Cidr {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::parse(&s)
+    }
+}
+
+impl From<Cidr> for String {
+    fn from(c: Cidr) -> String {
+        format!("{}/{}", c.addr, c.prefix)
+    }
+}
+
+/// Splits on commas, spaces and line breaks. Any bad entry refuses the whole list, so a
+/// typo can never silently widen or narrow who gets in. Empty text is an empty list.
+pub fn parse_cidr_list(text: &str) -> Result<Vec<Cidr>, &'static str> {
+    let list = text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .map(Cidr::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    if list.len() > MAX_ALLOW_ENTRIES {
+        return Err("access.invalid.cidr");
+    }
+    Ok(list)
+}
+
+/// The list as editable text, one range per line.
+pub fn cidr_list_text(list: &[Cidr]) -> String {
+    list.iter()
+        .map(|c| String::from(*c))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Basic auth of one domain. Only an Argon2 hash is stored, never the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BasicAuth {
+    pub user: String,
+    pub hash: String,
+}
+
+pub fn valid_auth_user(u: &str) -> bool {
+    (1..=MAX_USER_CHARS).contains(&u.len())
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._@-".contains(c))
+}
+
+/// Maintenance mode of an app. The proxy answers 503 for every client outside `allow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Maintenance {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Cidr>,
+}
+
+pub fn parse_maintenance_message(s: &str) -> Result<String, &'static str> {
+    let s = s.trim();
+    if s.chars().count() > MAX_MESSAGE_CHARS || s.contains('\0') {
+        return Err("maintenance.invalid.message");
+    }
+    Ok(s.to_owned())
+}
+
+/// Who may reach a domain. The default (all empty) is the open behaviour of before.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Access {
+    pub auth: Option<BasicAuth>,
+    pub allow: Vec<Cidr>,
+    pub maintenance: Option<Maintenance>,
+}
 
 /// A DNS name the proxy may serve: lowercase, at least two labels, never an IP.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -124,6 +264,14 @@ pub struct Route {
     pub host: Hostname,
     #[serde(with = "upstream_serde")]
     pub upstream: Upstream,
+    /// Everything below is left out of the file when unset, so a route without access
+    /// rules keeps exactly the bytes (and sha256) it had before these existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<BasicAuth>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<Cidr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<Maintenance>,
 }
 
 mod host_serde {
@@ -181,6 +329,7 @@ pub struct RouteEntry {
     pub host: String,
     pub container: String,
     pub port: u16,
+    pub access: Access,
 }
 
 impl RouteConfig {
@@ -208,6 +357,13 @@ impl RouteConfig {
             if !seen.insert(r.host.as_str()) {
                 return Err(ConfigError::Duplicate(r.host.as_str().to_owned()));
             }
+            let auth_ok = r
+                .auth
+                .as_ref()
+                .is_none_or(|a| valid_auth_user(&a.user) && a.hash.starts_with("$argon2"));
+            if !auth_ok || r.allow.len() > MAX_ALLOW_ENTRIES {
+                return Err(ConfigError::Entry(r.host.as_str().to_owned()));
+            }
         }
         Ok(())
     }
@@ -219,7 +375,13 @@ impl RouteConfig {
             let host = Hostname::parse(&e.host).map_err(|k| ConfigError::Entry(k.to_owned()))?;
             let upstream = Upstream::new(&e.container, e.port)
                 .map_err(|k| ConfigError::Entry(k.to_owned()))?;
-            routes.push(Route { host, upstream });
+            routes.push(Route {
+                host,
+                upstream,
+                auth: e.access.auth.clone(),
+                allow: e.access.allow.clone(),
+                maintenance: e.access.maintenance.clone(),
+            });
         }
         routes.sort_by(|a, b| a.host.cmp(&b.host));
         let c = Self { version, routes };
@@ -311,6 +473,7 @@ mod tests {
             host: h.into(),
             container: c.into(),
             port: p,
+            access: Access::default(),
         }
     }
 
@@ -496,6 +659,109 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn cidr_parses_masks_and_matches() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let c = Cidr::parse("10.1.2.3/8").unwrap();
+        assert_eq!(String::from(c), "10.0.0.0/8");
+        assert!(c.contains(ip("10.255.0.1")) && !c.contains(ip("11.0.0.1")));
+        let one = Cidr::parse("203.0.113.7").unwrap();
+        assert_eq!(String::from(one), "203.0.113.7/32");
+        assert!(one.contains(ip("203.0.113.7")) && !one.contains(ip("203.0.113.8")));
+        let v6 = Cidr::parse("2001:db8::/32").unwrap();
+        assert!(v6.contains(ip("2001:db8:ffff::1")) && !v6.contains(ip("2001:db9::1")));
+        assert!(!v6.contains(ip("10.0.0.1")), "families never mix");
+        // A v4 client seen through a dual-stack socket still matches its v4 range.
+        assert!(c.contains(ip("::ffff:10.0.0.9")));
+        assert!(Cidr::parse("0.0.0.0/0").unwrap().contains(ip("8.8.8.8")));
+        for bad in [
+            "",
+            "10.0.0.0/33",
+            "::/129",
+            "10.0.0/8",
+            "10.0.0.0/",
+            "10.0.0.0/-1",
+            "10.0.0.0/8/8",
+            "example.com",
+            "10.0.0.0/ 8",
+            "300.1.1.1",
+            "10.0.0.0/+8",
+            "10.0.0.0/08x",
+        ] {
+            assert_eq!(Cidr::parse(bad), Err("access.invalid.cidr"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_with_one_bad_entry_is_refused_whole() {
+        assert_eq!(parse_cidr_list(" \n ,").unwrap(), vec![]);
+        let l = parse_cidr_list("10.0.0.0/8, 192.168.1.5\n2001:db8::1").unwrap();
+        assert_eq!(l.len(), 3);
+        assert_eq!(
+            cidr_list_text(&l),
+            "10.0.0.0/8\n192.168.1.5/32\n2001:db8::1/128"
+        );
+        assert!(parse_cidr_list("10.0.0.0/8 nope").is_err());
+        let many = (0..=MAX_ALLOW_ENTRIES)
+            .map(|i| format!("10.0.{i}.0/24"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(parse_cidr_list(&many).is_err());
+    }
+
+    #[test]
+    fn access_rules_round_trip_and_unset_ones_leave_no_bytes() {
+        let mut e = entry("a.example.com", "web-1", 80);
+        let plain = RouteConfig::generate(1, std::slice::from_ref(&e))
+            .unwrap()
+            .render();
+        assert!(!plain.contains("auth") && !plain.contains("allow") && !plain.contains("maint"));
+        e.access = Access {
+            auth: Some(BasicAuth {
+                user: "ops".into(),
+                hash: "$argon2id$v=19$x".into(),
+            }),
+            allow: parse_cidr_list("10.0.0.0/8").unwrap(),
+            maintenance: Some(Maintenance {
+                message: "back soon".into(),
+                allow: parse_cidr_list("192.0.2.1").unwrap(),
+            }),
+        };
+        let c = RouteConfig::generate(2, &[e.clone()]).unwrap();
+        let back = RouteConfig::parse(&c.render()).unwrap();
+        assert_eq!(back, c);
+        // Changing only the rules is a change: the proxy must get a new version.
+        let open = RouteConfig::generate(2, &[entry("a.example.com", "web-1", 80)]).unwrap();
+        assert!(!c.same_routes(&open));
+        // A hash that is not Argon2 or a bad user name is refused.
+        for (user, hash) in [
+            ("ops", "plain"),
+            ("o:ps", "$argon2id$x"),
+            ("", "$argon2id$x"),
+        ] {
+            e.access.auth = Some(BasicAuth {
+                user: user.into(),
+                hash: hash.into(),
+            });
+            assert!(RouteConfig::generate(1, &[e.clone()]).is_err(), "{user}");
+        }
+        assert!(
+            RouteConfig::parse(
+                r#"{"version":1,"routes":[{"host":"a.example.com","upstream":"w:1","allow":["nope"]}]}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_maintenance_message_is_bounded() {
+        assert_eq!(parse_maintenance_message("  hi  ").as_deref(), Ok("hi"));
+        assert_eq!(parse_maintenance_message(""), Ok(String::new()));
+        assert!(parse_maintenance_message(&"x".repeat(MAX_MESSAGE_CHARS + 1)).is_err());
+        assert!(parse_maintenance_message("a\0b").is_err());
+        assert!(valid_auth_user("ops.team@x-1") && !valid_auth_user("a:b") && !valid_auth_user(""));
     }
 
     #[test]

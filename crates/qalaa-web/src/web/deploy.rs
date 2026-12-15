@@ -15,7 +15,7 @@ use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo
 use qalaa_core::deploy_flow::{self, Plan, Switch, Timing};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{health_store, proxy_apply, proxy_store};
+use qalaa_core::{app_ops_store, health_store, proxy_apply, proxy_store};
 use qalaa_ssh::SshDocker;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -305,11 +305,23 @@ async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) 
             );
         }
     };
+    let limits = match app_ops_store::get_limits(&st.pool, app.id).await {
+        Ok(Some(l)) => l,
+        other => {
+            tracing::error!("limits of app {} unreadable: {other:?}", app.id);
+            return (
+                false,
+                Recorded::failed("invalid_config", "stored resource limits are unreadable"),
+            );
+        }
+    };
     let plan = Plan {
         spec: ContainerSpec {
             name: container.to_owned(),
             image: repo.with_digest(&job.digest),
             env,
+            memory: limits.memory,
+            cpus: limits.cpus,
         },
         health: HealthTarget {
             port: app.internal_port,

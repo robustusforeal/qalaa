@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use qalaa_core::proxy_config::{MAX_FILE_BYTES, RouteConfig, Upstream, sha256_hex};
+use qalaa_core::proxy_config::{MAX_FILE_BYTES, Route, RouteConfig, Upstream, sha256_hex};
 
 pub struct Active {
     pub config: RouteConfig,
     pub sha256: String,
-    by_host: HashMap<String, Upstream>,
+    by_host: HashMap<String, Route>,
 }
 
 impl Active {
@@ -18,7 +18,7 @@ impl Active {
         let by_host = config
             .routes
             .iter()
-            .map(|r| (r.host.as_str().to_owned(), r.upstream.clone()))
+            .map(|r| (r.host.as_str().to_owned(), r.clone()))
             .collect();
         Self {
             config,
@@ -28,8 +28,12 @@ impl Active {
     }
 
     /// `host` is the normalized request host, see `normalize_host`.
-    pub fn lookup(&self, host: &str) -> Option<&Upstream> {
+    pub fn route(&self, host: &str) -> Option<&Route> {
         self.by_host.get(host)
+    }
+
+    pub fn lookup(&self, host: &str) -> Option<&Upstream> {
+        self.route(host).map(|r| &r.upstream)
     }
 
     pub fn hosts(&self) -> impl Iterator<Item = &str> {

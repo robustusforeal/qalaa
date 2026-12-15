@@ -4,7 +4,7 @@
 pub mod crypto;
 pub mod password;
 pub mod policy;
-pub mod ratelimit;
+pub use crate::ratelimit;
 pub mod token;
 pub mod totp;
 

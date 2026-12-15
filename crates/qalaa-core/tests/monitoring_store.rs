@@ -203,6 +203,8 @@ async fn the_default_rules_are_seeded() {
         (restarts.threshold as i64, restarts.severity),
         (3, Severity::Critical)
     );
+    let oom = find("container_oom").expect("out-of-memory rule");
+    assert_eq!((oom.op, oom.severity), (Op::Gt, Severity::Critical));
     let health = find("app_health_ok").expect("health rule");
     assert_eq!((health.op, health.for_secs), (Op::Lt, 120));
     let up = find("server_up").expect("reachability rule");

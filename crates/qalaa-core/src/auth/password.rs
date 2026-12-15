@@ -2,14 +2,12 @@
 
 use std::sync::OnceLock;
 
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use crate::passhash;
 
 use super::AuthError;
 
 pub const MIN_LEN: usize = 12;
-/// Upper bound so a huge password cannot be used to burn CPU.
-pub const MAX_LEN: usize = 256;
+pub use passhash::MAX_LEN;
 
 pub fn check_policy(password: &str) -> Result<(), AuthError> {
     let n = password.chars().count();
@@ -22,22 +20,11 @@ pub fn check_policy(password: &str) -> Result<(), AuthError> {
 
 pub fn hash(password: &str) -> Result<String, AuthError> {
     check_policy(password)?;
-    Argon2::default()
-        .hash_password(password.as_bytes())
-        .map(|h| h.to_string())
-        .map_err(|_| AuthError::Hash)
+    passhash::hash(password).ok_or(AuthError::Hash)
 }
 
 pub fn verify(password: &str, phc: &str) -> bool {
-    if password.chars().count() > MAX_LEN {
-        return false;
-    }
-    match PasswordHash::new(phc) {
-        Ok(parsed) => Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .is_ok(),
-        Err(_) => false,
-    }
+    passhash::verify(password, phc)
 }
 
 /// Burns the same time as a real verification, for logins naming an unknown user.
