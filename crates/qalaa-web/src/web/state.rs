@@ -128,6 +128,8 @@ pub struct AppState {
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
     pub backup_wake: Arc<tokio::sync::Notify>,
+    /// Wakes the job, cleanup and security worker when a run is requested.
+    pub ops_wake: Arc<tokio::sync::Notify>,
     /// Terminal sessions that may be open at once.
     pub terminal_slots: Arc<tokio::sync::Semaphore>,
 }
@@ -154,6 +156,7 @@ impl AppState {
             demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
+            ops_wake: Arc::new(tokio::sync::Notify::new()),
             terminal_slots: Arc::new(tokio::sync::Semaphore::new(TERMINAL_SESSIONS)),
         }
     }

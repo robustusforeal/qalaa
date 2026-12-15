@@ -243,7 +243,8 @@ pub fn evaluate(
     (events, changed)
 }
 
-async fn check_rules(st: &AppState, obs: &[Obs], now: i64) {
+/// Runs the alert rules over these observations. Also used by the job and security workers.
+pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) {
     let rules = match mstore::list_rules(&st.pool).await {
         Ok(r) => r,
         Err(e) => return tracing::error!("monitoring: rules not read: {e}"),

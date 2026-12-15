@@ -1,0 +1,193 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! Role guards of the scheduled jobs, the Docker cleanup and the security checks. They need
+//! no database: the pool is lazy and points nowhere, so a request that passes a gate fails
+//! later with 500 and one that is refused answers 403 before any query.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::Extension;
+use axum::http::{Request, StatusCode, header};
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::i18n::Locale;
+use qalaa_core::role::Role;
+use qalaa_core::store::{SessionInfo, Stage};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, routes};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn state() -> AppState {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(300))
+        .connect_lazy("postgres://nobody:none@127.0.0.1:1/none")
+        .expect("lazy pool");
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).unwrap();
+    AppState::new(
+        pool,
+        SecretBox::from_key_bytes(&key).unwrap(),
+        Config::default(),
+    )
+}
+
+fn as_role(role: Role) -> axum::Router {
+    let cx = Ctx {
+        locale: Locale::En,
+        csrf: "t".into(),
+        ip: "203.0.113.9".into(),
+        side: Default::default(),
+        session: Some(Authed {
+            id_hash: [0; 32],
+            info: SessionInfo {
+                user_id: Uuid::new_v4(),
+                username: "someone".into(),
+                role,
+                stage: Stage::Full,
+                csrf_token: "t".into(),
+                totp_enrolled: true,
+            },
+        }),
+    };
+    routes().layer(Extension(cx)).with_state(state())
+}
+
+fn post(path: &str, body: &str) -> Request<Body> {
+    Request::post(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+async fn status(role: Role, req: Request<Body>) -> StatusCode {
+    as_role(role).oneshot(req).await.unwrap().status()
+}
+
+/// Every route that changes something, with a plausible body.
+fn writes(app: Uuid, job: Uuid, server: Uuid) -> Vec<(String, &'static str)> {
+    vec![
+        (
+            format!("/apps/{app}/jobs"),
+            "name=nightly&cron=0+3+*+*+*&timezone=UTC&command=ls",
+        ),
+        (format!("/apps/{app}/jobs/{job}/run"), ""),
+        (format!("/apps/{app}/jobs/{job}/toggle"), "on=0"),
+        (format!("/apps/{app}/jobs/{job}/delete"), ""),
+        (format!("/servers/{server}/cleanup/run"), ""),
+        (
+            format!("/servers/{server}/cleanup/schedule"),
+            "schedule=daily&hour=3",
+        ),
+        (format!("/servers/{server}/security/run"), ""),
+    ]
+}
+
+#[tokio::test]
+async fn a_viewer_cannot_change_jobs_cleanup_or_run_checks() {
+    let (app, job, server) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (path, body) in writes(app, job, server) {
+        assert_eq!(
+            status(Role::Viewer, post(&path, body)).await,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn owner_and_admin_pass_the_gate_and_then_meet_the_missing_database() {
+    let (app, job, server) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for role in [Role::Owner, Role::Admin] {
+        for (path, body) in writes(app, job, server) {
+            let s = status(role, post(&path, body)).await;
+            assert_ne!(s, StatusCode::FORBIDDEN, "{role:?} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn bad_job_input_is_refused_before_the_database() {
+    let app = Uuid::new_v4();
+    let path = format!("/apps/{app}/jobs");
+    for body in [
+        "name=&cron=0+3+*+*+*&timezone=UTC&command=ls",
+        "name=x&cron=61+*+*+*+*&timezone=UTC&command=ls",
+        "name=x&cron=0+0+31+2+*&timezone=UTC&command=ls",
+        "name=x&cron=0+3+*+*+*&timezone=Mars&command=ls",
+        "name=x&cron=0+3+*+*+*&timezone=UTC&command=",
+    ] {
+        assert_eq!(
+            status(Role::Admin, post(&path, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bad_cleanup_schedule_is_refused_before_the_database() {
+    let path = format!("/servers/{}/cleanup/schedule", Uuid::new_v4());
+    for body in [
+        "schedule=hourly&hour=3",
+        "schedule=daily&hour=24",
+        "schedule=daily&hour=x",
+    ] {
+        assert_eq!(
+            status(Role::Admin, post(&path, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+}
+
+/// The pages build some keys at run time (`security.fix.<check>`, `jobs.code.<code>`), which
+/// the key scanner cannot see. Each one must exist in both languages.
+#[test]
+fn every_key_built_at_run_time_is_translated() {
+    use qalaa_core::i18n::{AR_JSON, EN_JSON, parse};
+    let mut keys: Vec<String> = Vec::new();
+    for id in qalaa_core::secchecks::IDS {
+        for family in ["check", "fix", "unknown"] {
+            keys.push(format!("security.{family}.{id}"));
+        }
+    }
+    for s in ["pass", "warn", "unknown"] {
+        keys.push(format!("security.status.{s}"));
+    }
+    for c in [
+        "no_container",
+        "no_server",
+        "run_failed",
+        "no_exit_status",
+        "interrupted",
+    ] {
+        keys.push(format!("jobs.code.{c}"));
+    }
+    for s in ["due", "running", "succeeded", "failed"] {
+        keys.push(format!("jobs.status.{s}"));
+    }
+    for s in ["schedule", "manual"] {
+        keys.push(format!("jobs.trigger.{s}"));
+    }
+    for c in ["ssh_failed", "interrupted"] {
+        keys.push(format!("cleanup.code.{c}"));
+    }
+    for s in ["off", "daily", "weekly"] {
+        keys.push(format!("cleanup.schedule.{s}"));
+    }
+    for k in [
+        "jobs.invalid.name",
+        "jobs.invalid.cron",
+        "jobs.invalid.timezone",
+        "jobs.invalid.command",
+    ] {
+        keys.push(k.to_owned());
+    }
+    for m in qalaa_core::monitor::RULE_METRICS {
+        keys.push(format!("metric.{m}"));
+    }
+    let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
+    for k in keys {
+        assert!(ar.contains_key(&k), "missing in ar.json: {k}");
+        assert!(en.contains_key(&k), "missing in en.json: {k}");
+    }
+}
