@@ -162,22 +162,27 @@ pub async fn request(
         .await?;
         // None: it was decided meanwhile, so the next try can insert.
         if let Some((open, d)) = open {
-            return Ok(if d == digest {
-                // An Owner who asks again during a freeze adds the override to the waiting
-                // request (it is only ever true for an Owner). Nothing else about it changes.
-                if override_freeze {
-                    sqlx::query(
-                        "UPDATE deploy_approvals SET override_freeze = true
-                          WHERE id = $1 AND status = 'pending'",
-                    )
-                    .bind(open)
-                    .execute(pool)
-                    .await?;
+            if d != digest {
+                return Ok(Requested::Different(open));
+            }
+            // An Owner who asks again during a freeze adds the override to the waiting
+            // request (it is only ever true for an Owner). Nothing else about it changes.
+            if override_freeze {
+                let stored = sqlx::query(
+                    "UPDATE deploy_approvals SET override_freeze = true
+                      WHERE id = $1 AND status = 'pending'",
+                )
+                .bind(open)
+                .execute(pool)
+                .await?
+                .rows_affected();
+                // Decided meanwhile: the override was not stored, so ask again from the start
+                // (the next try can insert a request that carries it).
+                if stored == 0 {
+                    continue;
                 }
-                Requested::Existing(open)
-            } else {
-                Requested::Different(open)
-            });
+            }
+            return Ok(Requested::Existing(open));
         }
     }
     Err(sqlx::Error::RowNotFound)
