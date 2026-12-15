@@ -315,8 +315,6 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
         return (StatusCode::TOO_MANY_REQUESTS, "too many searches").into_response();
     };
     let mut found = search(&servers, targets, &text, window).await;
-    // The reads are done: free the slot before the audit write, which may wait on the database.
-    drop(slot);
     let matches = found.hits.len();
     let (shown_hits, more) = logsearch::merge(std::mem::take(&mut found.hits));
     let audited = tokio::time::timeout(
@@ -342,6 +340,9 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
     if audited.is_err() {
         tracing::error!("audit of a log search timed out");
     }
+    // Held through the audit write (or its timeout), so at most MAX_SEARCHES audits can wait on
+    // the database at once and searches cannot fill the connection pool.
+    drop(slot);
     shown(
         StatusCode::OK,
         &text,
