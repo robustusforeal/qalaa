@@ -42,7 +42,7 @@ at the first hop instead. An IPv6 client shares one bucket with its whole /64 ne
 ## Memory
 
 Buckets live in the proxy's memory, one per domain and client address, and are lost on a
-restart. A bucket not used for 10 minutes is dropped at the next sweep (every 30 seconds).
+restart. A bucket is dropped at the next sweep (every 30 seconds) only after it has been unused for 100000 seconds, the longest any allowed limit needs to refill, so dropping one never gives a client more requests than it would have regained.
 The table holds at most 100000 buckets. When it is full, a new address replaces the least
 recently used of a small sample, so the limit keeps counting during a flood of addresses.
 

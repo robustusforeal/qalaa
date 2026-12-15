@@ -11,12 +11,14 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use qalaa_core::proxy_config::RateLimit;
+use qalaa_core::proxy_config::{MAX_RATE_BURST, RateLimit};
 
 /// Most buckets kept at once.
 pub const MAX_TRACKED: usize = 100_000;
-/// A bucket not touched for this long is dropped.
-const IDLE_MAX: Duration = Duration::from_secs(600);
+/// A bucket not touched for this long is dropped. It is the longest any supported limit
+/// takes to refill (the largest burst at the slowest rate), so dropping a bucket never
+/// hands out more tokens than it would have regained.
+const IDLE_MAX: Duration = Duration::from_secs(MAX_RATE_BURST as u64);
 /// The table is swept for idle buckets at most this often.
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
 /// How many buckets are looked at to pick the one to replace when the table is full.
@@ -270,7 +272,7 @@ mod tests {
             l.check(HOST, ip(&format!("203.0.113.{i}")), &r, t);
         }
         assert_eq!(l.tracked(), 50);
-        // Used again just before the sweep: kept. The other 49 are not touched for 10 minutes.
+        // Used again just before the sweep: kept. The other 49 are idle for IDLE_MAX.
         let almost = t + IDLE_MAX - Duration::from_secs(1);
         l.check(HOST, ip("203.0.113.0"), &r, almost);
         let sweep = t + IDLE_MAX + SWEEP_EVERY;
@@ -319,6 +321,26 @@ mod tests {
             assert!(passed <= 40, "a full burst came back");
         }
         assert!((30..=32).contains(&passed), "{passed}");
+    }
+
+    #[test]
+    fn an_idle_bucket_is_not_dropped_before_the_slowest_limit_could_refill() {
+        let l = RateLimiter::default();
+        let t = Instant::now();
+        let c = ip("203.0.113.1");
+        let slow = rate(1, 100_000);
+        for _ in 0..100_000 {
+            l.check(HOST, c, &slow, t);
+        }
+        // 630 s later another client triggers a sweep: only 630 tokens are back.
+        let later = t + Duration::from_secs(630);
+        l.check(HOST, ip("203.0.113.2"), &slow, later);
+        let mut passed = 0;
+        while l.check(HOST, c, &slow, later) == Verdict::Allowed {
+            passed += 1;
+            assert!(passed <= 700, "a full burst came back");
+        }
+        assert!((629..=631).contains(&passed), "{passed}");
     }
 
     #[test]
