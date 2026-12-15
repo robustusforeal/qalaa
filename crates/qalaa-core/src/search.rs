@@ -99,12 +99,19 @@ mod queries {
         .collect()
     }
 
-    pub async fn apps(pool: &PgPool, q: &str) -> Result<Vec<AppHit>, sqlx::Error> {
+    /// `only` limits the answer to those app ids (a limited user), `None` means every app.
+    pub async fn apps(
+        pool: &PgPool,
+        q: &str,
+        only: Option<&[uuid::Uuid]>,
+    ) -> Result<Vec<AppHit>, sqlx::Error> {
         sqlx::query(
-            r"SELECT id, name FROM apps WHERE name ILIKE $1 ESCAPE '\' ORDER BY name LIMIT $2",
+            r"SELECT id, name FROM apps WHERE name ILIKE $1 ESCAPE '\'
+              AND ($3::uuid[] IS NULL OR id = ANY($3)) ORDER BY name LIMIT $2",
         )
         .bind(like_pattern(q))
         .bind(LIMIT)
+        .bind(only)
         .fetch_all(pool)
         .await?
         .iter()
@@ -117,15 +124,21 @@ mod queries {
         .collect()
     }
 
-    pub async fn domains(pool: &PgPool, q: &str) -> Result<Vec<DomainHit>, sqlx::Error> {
+    pub async fn domains(
+        pool: &PgPool,
+        q: &str,
+        only: Option<&[uuid::Uuid]>,
+    ) -> Result<Vec<DomainHit>, sqlx::Error> {
         sqlx::query(
             r"SELECT d.hostname, a.id AS app_id, a.name AS app_name
               FROM domains d JOIN apps a ON a.id = d.app_id
               WHERE d.hostname ILIKE $1 ESCAPE '\'
+              AND ($3::uuid[] IS NULL OR a.id = ANY($3))
               ORDER BY d.hostname LIMIT $2",
         )
         .bind(like_pattern(q))
         .bind(LIMIT)
+        .bind(only)
         .fetch_all(pool)
         .await?
         .iter()

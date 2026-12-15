@@ -96,6 +96,21 @@ pub fn logs_view(name: &str, tail: u32) -> Result<String, RuntimeError> {
     ))
 }
 
+/// The newest `tail` lines of the last `since_secs` seconds, with timestamps. Both numbers are
+/// bounded here and printed as digits; the search text is never part of the command.
+pub fn logs_since(name: &str, since_secs: u32, tail: u32) -> Result<String, RuntimeError> {
+    if !(1..=LOG_SINCE_MAX_SECS).contains(&since_secs) || !(1..=LOG_TAIL_MAX).contains(&tail) {
+        return Err(bad("log range"));
+    }
+    Ok(format!(
+        "docker logs --since {since_secs}s --tail {tail} --timestamps {} 2>&1",
+        container(name)?
+    ))
+}
+
+/// The widest window `logs_since` accepts: one day.
+pub const LOG_SINCE_MAX_SECS: u32 = 24 * 3600;
+
 /// New output only, until the connection is closed.
 pub fn logs_follow(name: &str) -> Result<String, RuntimeError> {
     Ok(format!(
@@ -312,6 +327,20 @@ mod tests {
         for bad in ["a; id", "$(id)", "", "-rf", "a b"] {
             assert!(logs_view(bad, 10).is_err(), "{bad:?}");
             assert!(logs_follow(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_log_search_command_holds_only_numbers_and_a_quoted_name() {
+        assert_eq!(
+            logs_since("web-1", 3600, 2000).unwrap(),
+            "docker logs --since 3600s --tail 2000 --timestamps 'web-1' 2>&1"
+        );
+        for (secs, tail) in [(0, 10), (LOG_SINCE_MAX_SECS + 1, 10), (60, 0), (60, 2001)] {
+            assert!(logs_since("web-1", secs, tail).is_err(), "{secs} {tail}");
+        }
+        for bad in ["a; id", "$(id)", "", "-rf", "a b"] {
+            assert!(logs_since(bad, 60, 10).is_err(), "{bad:?}");
         }
     }
     use super::*;

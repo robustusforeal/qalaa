@@ -21,6 +21,7 @@ pub mod home_servers;
 pub mod i18n;
 pub mod jobs;
 pub mod limits;
+pub mod logsearch;
 pub mod monitor;
 pub mod proxy_config;
 pub mod ratelimit;

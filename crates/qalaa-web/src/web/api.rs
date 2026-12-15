@@ -20,6 +20,7 @@ use qalaa_core::apps::{self, AppRecord, Begin, DeployStatus, DeploymentRow};
 use qalaa_core::audit::{self, AuditEvent, Outcome};
 use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::auth::scope::AppScope;
 use qalaa_core::auth::token::{hash_token, new_token};
 use qalaa_core::deploy::Digest;
 use qalaa_core::role::Role;
@@ -201,6 +202,8 @@ struct Principal {
     token: Uuid,
     user: Uuid,
     role: Role,
+    /// The apps the token's user is limited to; every app lookup goes through it.
+    scope: AppScope,
 }
 
 async fn audit_token(
@@ -305,6 +308,7 @@ async fn authenticate(
         token: t.id,
         user: t.user_id,
         role: t.role,
+        scope: t.scope,
     })
 }
 
@@ -417,7 +421,16 @@ fn accepted(dep: Uuid, replayed: bool) -> Response {
         .into_response()
 }
 
-async fn load_app(st: &AppState, id: Uuid) -> Result<(AppRecord, ServerRecord), ApiError> {
+/// The app and its server, or "not found" when the token's user may not reach that app. It
+/// takes the principal so no handler can load an app without the limit being applied.
+async fn load_app(
+    st: &AppState,
+    p: &Principal,
+    id: Uuid,
+) -> Result<(AppRecord, ServerRecord), ApiError> {
+    if !p.scope.allows(id) {
+        return Err(ApiError::NOT_FOUND);
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(a)) => a,
         Ok(None) => return Err(ApiError::NOT_FOUND),
@@ -454,7 +467,7 @@ async fn list_get(
         ApiError::INTERNAL
     })?;
     let mut out = Vec::with_capacity(list.len());
-    for a in &list {
+    for a in list.iter().filter(|a| p.scope.allows(a.id)) {
         let latest = apps::list_deployments(&st.pool, a.id, 1)
             .await
             .map_err(|e| {
@@ -475,7 +488,7 @@ async fn app_get(
     let p = authenticate(&st, &headers, peer).await?;
     let id = parse_id(&id)?;
     allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
-    let (app, _) = load_app(&st, id).await?;
+    let (app, _) = load_app(&st, &p, id).await?;
     let deps = apps::list_deployments(&st.pool, id, DEPLOYMENTS_SHOWN)
         .await
         .map_err(|e| {
@@ -496,7 +509,7 @@ async fn deployment_get(
     let p = authenticate(&st, &headers, peer).await?;
     let (id, dep) = (parse_id(&id)?, parse_id(&dep)?);
     allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
-    load_app(&st, id).await?;
+    load_app(&st, &p, id).await?;
     // shortcut: only the latest DEPLOYMENT_LOOKUP deployments of an app can be looked up.
     let deps = apps::list_deployments(&st.pool, id, DEPLOYMENT_LOOKUP)
         .await
@@ -528,7 +541,7 @@ async fn deploy_post(
         idempotency_header(&headers),
         str_field(&req, "idempotency_key")?,
     )?;
-    let (app, server) = load_app(&st, id).await?;
+    let (app, server) = load_app(&st, &p, id).await?;
     // The same rules as the deploy button. A token cannot override a freeze window.
     match approvals::check(
         &st,
@@ -600,7 +613,7 @@ async fn rollback_post(
         idempotency_header(&headers),
         str_field(&req, "idempotency_key")?,
     )?;
-    let (app, server) = load_app(&st, id).await?;
+    let (app, server) = load_app(&st, &p, id).await?;
     let targets = apps::list_rollback_targets(&st.pool, id, 50)
         .await
         .map_err(|e| {
