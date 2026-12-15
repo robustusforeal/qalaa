@@ -1,5 +1,7 @@
 # Demo mode
 
+Hosting it: [demo-deploy.md](demo-deploy.md).
+
 `QALAA_DEMO=1` turns the panel into a public, read-only demo. A visitor opens every page and changes nothing. This page is the guarantee and the list of places that enforce it. Phase 1 is the enforcement. Phase 2 is the sample data, the metrics generator, the canned logs and the nightly reset (the sections near the end).
 
 Never set it on a panel that manages real servers. Use a database of its own.
