@@ -57,11 +57,95 @@ pub fn parse_outcome(raw: Option<&str>) -> Option<&'static str> {
     OUTCOMES.into_iter().find(|o| Some(*o) == raw)
 }
 
+/// A date filter value: `YYYY-MM-DD` and a real calendar day, or none. Returned as the
+/// same text, so only a checked value ever reaches the query.
+pub fn parse_date(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let b = raw.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !digits(0..4)
+        || !digits(5..7)
+        || !digits(8..10)
+    {
+        return None;
+    }
+    let (y, m, d): (u32, u32, u32) = (
+        raw[0..4].parse().ok()?,
+        raw[5..7].parse().ok()?,
+        raw[8..10].parse().ok()?,
+    );
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (y >= 1970 && (1..=days).contains(&d)).then(|| raw.to_owned())
+}
+
+/// A row id from a query string: a positive number, or none.
+pub fn parse_before(raw: Option<&str>) -> Option<i64> {
+    raw?.parse().ok().filter(|n| *n > 0)
+}
+
+/// The checked filter of the feed. Built from query values by `Filter::parse`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub outcome: Option<&'static str>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub before: Option<i64>,
+}
+
+impl Filter {
+    pub fn parse(
+        outcome: Option<&str>,
+        from: Option<&str>,
+        to: Option<&str>,
+        before: Option<&str>,
+    ) -> Self {
+        Self {
+            outcome: parse_outcome(outcome),
+            from: parse_date(from),
+            to: parse_date(to),
+            before: parse_before(before),
+        }
+    }
+
+    /// The filter as a query string (with a leading `?`, or empty). `before` is left out
+    /// unless the caller passes the next page's id.
+    pub fn query(&self, before: Option<i64>) -> String {
+        let mut parts = Vec::new();
+        if let Some(o) = self.outcome {
+            parts.push(format!("outcome={o}"));
+        }
+        if let Some(f) = &self.from {
+            parts.push(format!("from={f}"));
+        }
+        if let Some(t) = &self.to {
+            parts.push(format!("to={t}"));
+        }
+        if let Some(b) = before {
+            parts.push(format!("before={b}"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", parts.join("&"))
+        }
+    }
+}
+
 #[cfg(feature = "db")]
 pub async fn list(
     pool: &sqlx::PgPool,
     limit: i64,
-    outcome: Option<&str>,
+    f: &Filter,
 ) -> Result<Vec<ActivityRow>, sqlx::Error> {
     type R = (
         i64,
@@ -76,10 +160,17 @@ pub async fn list(
     let rows: Vec<R> = sqlx::query_as(
         "SELECT id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), \
                 actor_kind, actor_id, actor_role, action, resource, outcome \
-         FROM audit_log WHERE ($2::text IS NULL OR outcome = $2) ORDER BY id DESC LIMIT $1",
+         FROM audit_log WHERE ($2::text IS NULL OR outcome = $2) \
+           AND ($3::bigint IS NULL OR id < $3) \
+           AND ($4::text IS NULL OR at >= ($4::date)::timestamp AT TIME ZONE 'UTC') \
+           AND ($5::text IS NULL OR at < (($5::date) + 1)::timestamp AT TIME ZONE 'UTC') \
+         ORDER BY id DESC LIMIT $1",
     )
     .bind(limit)
-    .bind(outcome)
+    .bind(f.outcome)
+    .bind(f.before)
+    .bind(f.from.as_deref())
+    .bind(f.to.as_deref())
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -150,5 +241,45 @@ mod tests {
         assert_eq!(parse_outcome(Some("denied")), Some("denied"));
         assert_eq!(parse_outcome(Some("x' OR 1=1")), None);
         assert_eq!(parse_outcome(None), None);
+    }
+
+    #[test]
+    fn only_real_calendar_days_filter() {
+        assert_eq!(
+            parse_date(Some("2026-02-28")).as_deref(),
+            Some("2026-02-28")
+        );
+        assert_eq!(
+            parse_date(Some("2024-02-29")).as_deref(),
+            Some("2024-02-29")
+        );
+        for bad in [
+            "2026-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-1-1",
+            "x'; --",
+            "",
+            "2026-04-31",
+        ] {
+            assert_eq!(parse_date(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(parse_date(None), None);
+    }
+
+    #[test]
+    fn before_must_be_a_positive_number() {
+        assert_eq!(parse_before(Some("42")), Some(42));
+        for bad in ["0", "-3", "4 OR 1=1", ""] {
+            assert_eq!(parse_before(Some(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_query_string_keeps_only_checked_values() {
+        let f = Filter::parse(Some("denied"), Some("2026-12-01"), Some("nope"), Some("9"));
+        assert_eq!(f.query(None), "?outcome=denied&from=2026-12-01");
+        assert_eq!(f.query(Some(5)), "?outcome=denied&from=2026-12-01&before=5");
+        assert_eq!(Filter::default().query(None), "");
     }
 }
