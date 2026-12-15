@@ -20,7 +20,9 @@ required, and a pending request.
   **The person who started it cannot approve it.** Anyone with deploy rights, including the
   requester, may refuse it.
 - The request keeps the idempotency key it came with, and the approved deploy starts under it, so
-  retrying the same call neither asks again nor deploys twice. While a request waits for one
+  retrying the same call neither asks again nor deploys twice, for as long as the request is
+  pending or its deploy has started. Once a request is refused or has expired, the same call
+  makes a new request. While a request waits for one
   digest, a request for another digest is refused (`409 approval_pending`): decide the first one.
   A build that is not queued by a person has no requester, so any approver may approve it; a
   build queued by a person cannot be approved by that person.

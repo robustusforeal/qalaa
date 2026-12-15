@@ -106,6 +106,19 @@ pub(super) async fn check(
                 Requested::Existing(id) => (id, false),
                 Requested::Different(_) => return Ok(Verdict::OtherPending),
             };
+            if !new && override_freeze {
+                // The Owner's override is added to the request already waiting. The requester and
+                // the rule that they cannot approve it stay as they were.
+                audit(
+                    st,
+                    actor,
+                    actions::DEPLOY_OVERRIDE,
+                    &resource,
+                    Outcome::Success,
+                    serde_json::json!({ "approval": id, "digest": digest.as_str() }),
+                )
+                .await;
+            }
             if new {
                 audit(
                     st,

@@ -169,8 +169,9 @@ impl Recorded {
     }
 }
 
-pub(super) async fn run_job(st: AppState, job: Job) {
-    run_job_with(st, job, false).await;
+/// Runs the job. True when it succeeded and the outcome was recorded.
+pub(super) async fn run_job(st: AppState, job: Job) -> bool {
+    run_job_with(st, job, false).await
 }
 
 /// The same run for a recovery: with `hold` the container is started and health checked,
@@ -179,13 +180,13 @@ pub(super) async fn run_job_held(st: AppState, job: Job) {
     run_job_with(st, job, true).await;
 }
 
-async fn run_job_with(st: AppState, job: Job, hold: bool) {
+async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
     let resource = format!("app:{}", job.app.id);
     match apps::mark_running(&st.pool, job.dep).await {
         Ok(true) => {}
         other => {
             tracing::error!("deployment {} could not start: {other:?}", job.dep);
-            return;
+            return false;
         }
     }
     let container = AppName::parse(&job.app.name)
@@ -232,6 +233,7 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) {
         // A rollback is never watched: two bad versions must not bounce each other.
         autorollback::watch_after_deploy(&st, job.app.id, job.dep, &job.digest, &container);
     }
+    ok && landed
 }
 
 /// Queues the one failure mail. Runs after the outcome is recorded, in its own task, so

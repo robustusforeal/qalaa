@@ -310,7 +310,6 @@ async fn roll_back(
                     target.digest
                 ),
             };
-            let app_id = app.id;
             let job = Job {
                 app,
                 server,
@@ -319,16 +318,10 @@ async fn roll_back(
                 actor: None,
                 rollback_of: Some(target.id),
             };
-            run_job(st.clone(), job).await;
             // The mail says the app is back only once it is: a rollback that failed has its
-            // own failure mail from un_job, which this one must not use up.
-            let back = apps::list_deployments(&st.pool, app_id, 5)
-                .await
-                .is_ok_and(|rows| {
-                    rows.iter()
-                        .any(|d| d.id == rb && d.status == apps::DeployStatus::Succeeded)
-                });
-            if back {
+            // own failure mail from `run_job`, which this one must not use up. The answer of
+            // `run_job` itself is used, so no further read can lose the mail.
+            if run_job(st.clone(), job).await {
                 alerts::spawn_failure(st, done, env);
             }
         }

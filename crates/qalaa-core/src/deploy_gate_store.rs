@@ -163,6 +163,17 @@ pub async fn request(
         // None: it was decided meanwhile, so the next try can insert.
         if let Some((open, d)) = open {
             return Ok(if d == digest {
+                // An Owner who asks again during a freeze adds the override to the waiting
+                // request (it is only ever true for an Owner). Nothing else about it changes.
+                if override_freeze {
+                    sqlx::query(
+                        "UPDATE deploy_approvals SET override_freeze = true
+                          WHERE id = $1 AND status = 'pending'",
+                    )
+                    .bind(open)
+                    .execute(pool)
+                    .await?;
+                }
                 Requested::Existing(open)
             } else {
                 Requested::Different(open)
