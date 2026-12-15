@@ -170,14 +170,14 @@ pub async fn request(
             if override_freeze {
                 let stored = sqlx::query(
                     "UPDATE deploy_approvals SET override_freeze = true
-                      WHERE id = $1 AND status = 'pending'",
+                      WHERE id = $1 AND status = 'pending' AND expires_at > now()",
                 )
                 .bind(open)
                 .execute(pool)
                 .await?
                 .rows_affected();
-                // Decided meanwhile: the override was not stored, so ask again from the start
-                // (the next try can insert a request that carries it).
+                // Decided or run out meanwhile: the override was not stored, so ask again from
+                // the start (the sweep expires it, and the next try inserts a live request).
                 if stored == 0 {
                     continue;
                 }
