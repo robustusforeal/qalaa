@@ -134,7 +134,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             String::new()
         };
         rows.push_str(&format!(
-            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> {remove}</td></tr>",
+            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a> {remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,
@@ -142,6 +142,10 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             esc(&rec.host_key_fingerprint),
             rec.id,
             esc(&t(l, "servers.containers")),
+            rec.id,
+            esc(&t(l, "servers.cleanup")),
+            rec.id,
+            esc(&t(l, "servers.security")),
         ));
     }
     let add = if can_manage {

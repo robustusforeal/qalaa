@@ -1,0 +1,468 @@
+//! Scheduled jobs of an app: a cron expression, a command and a zone. The command runs
+//! inside the app's current container through `docker exec ... sh -c '<command>'`, with the
+//! command as one quoted argument. Only Owner and Admin see or change jobs: a command may
+//! hold secrets and its output may print them, which is why logs are limited the same way.
+//! A job never overlaps itself, which the database enforces (see `jobs_store`).
+
+use axum::Form;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
+use qalaa_core::auth::policy::Action;
+use qalaa_core::i18n::{Locale, t};
+use qalaa_core::jobs::{self, JobInput};
+use qalaa_core::jobs_store::{self, AddOutcome, JobRow, RunRow};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::actions;
+use super::backup_worker::now_secs;
+use super::common::{audit, authorize, internal, not_found, who};
+use super::ctx::Ctx;
+use super::deploy::refused;
+use super::html::{esc, field, form, hidden, redirect, submit, textarea};
+use super::monitoring::utc_text;
+use super::state::AppState;
+
+/// Runs shown under each job.
+const RUNS_SHOWN: i64 = 5;
+
+#[derive(Deserialize)]
+pub struct JobForm {
+    name: String,
+    cron: String,
+    #[serde(default)]
+    timezone: String,
+    command: String,
+}
+
+fn status_label(l: Locale, status: &str) -> String {
+    let key = match status {
+        "succeeded" => "jobs.status.succeeded",
+        "failed" => "jobs.status.failed",
+        "running" => "jobs.status.running",
+        _ => "jobs.status.due",
+    };
+    esc(&t(l, key))
+}
+
+fn run_row(l: Locale, r: &RunRow) -> String {
+    let exit = r
+        .exit_code
+        .map_or_else(|| "-".to_owned(), |c| c.to_string());
+    let why = r
+        .error_code
+        .as_deref()
+        .map(|c| esc(&t(l, &format!("jobs.code.{c}"))))
+        .unwrap_or_default();
+    let output = if r.output.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
+            esc(&t(l, "jobs.output")),
+            esc(&r.output)
+        )
+    };
+    format!(
+        "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{why}{output}</td></tr>",
+        esc(&utc_text(r.created_at)),
+        esc(&t(l, &format!("jobs.trigger.{}", r.trigger))),
+        status_label(l, &r.status),
+        esc(&exit),
+    )
+}
+
+fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
+    let l = cx.locale;
+    let last = runs.first().map_or_else(
+        || esc(&t(l, "jobs.never")),
+        |r| {
+            format!(
+                "{} ({})",
+                status_label(l, &r.status),
+                esc(&utc_text(r.finished_at.unwrap_or(r.created_at)))
+            )
+        },
+    );
+    let next = if j.enabled {
+        esc(&utc_text(j.next_run_at))
+    } else {
+        esc(&t(l, "jobs.disabled"))
+    };
+    let post = |tail: &str, inner: &str| {
+        form(
+            &format!("/apps/{app}/jobs/{}/{tail}", j.id),
+            &cx.csrf,
+            inner,
+        )
+    };
+    let toggle = post(
+        "toggle",
+        &format!(
+            "{}{}",
+            hidden("on", if j.enabled { "0" } else { "1" }),
+            submit(
+                l,
+                if j.enabled {
+                    "jobs.disable"
+                } else {
+                    "jobs.enable"
+                }
+            )
+        ),
+    );
+    let history = if runs.is_empty() {
+        String::new()
+    } else {
+        let rows: String = runs.iter().map(|r| run_row(l, r)).collect();
+        format!(
+            "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th>\
+             <th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table></details>",
+            esc(&t(l, "jobs.recent")),
+            esc(&t(l, "apps.col.time")),
+            esc(&t(l, "jobs.col.trigger")),
+            esc(&t(l, "apps.col.status")),
+            esc(&t(l, "jobs.col.exit")),
+        )
+    };
+    format!(
+        "<tr><td>{}</td><td class=\"mono\">{} {}</td><td><code>{}</code></td><td>{next}</td><td>{last}</td>\
+         <td>{}{toggle}{}</td></tr><tr><td colspan=\"6\">{history}</td></tr>",
+        esc(&j.name),
+        esc(&j.cron),
+        esc(&j.timezone),
+        esc(&j.command),
+        post("run", &submit(l, "jobs.run_now")),
+        post("delete", &submit(l, "jobs.delete")),
+    )
+}
+
+/// The section of the app page. Empty for anyone who may not manage the app.
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+    if !can_manage {
+        return String::new();
+    }
+    let l = cx.locale;
+    let title = esc(&t(l, "jobs.title"));
+    let list = match jobs_store::list_jobs(&st.pool, app.id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("jobs of app {} unavailable: {e}", app.id);
+            return format!(
+                "<h3>{title}</h3>{}",
+                super::html::alert(l, "error.internal")
+            );
+        }
+    };
+    let mut blocks = String::new();
+    for j in &list {
+        let runs = jobs_store::list_runs(&st.pool, j.id, RUNS_SHOWN)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("runs of job {} unavailable: {e}", j.id);
+                Vec::new()
+            });
+        blocks.push_str(&job_block(cx, app.id, j, &runs));
+    }
+    let table = if list.is_empty() {
+        format!("<p>{}</p>", esc(&t(l, "jobs.empty")))
+    } else {
+        format!(
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead>\
+             <tbody>{blocks}</tbody></table>",
+            esc(&t(l, "jobs.col.name")),
+            esc(&t(l, "jobs.col.schedule")),
+            esc(&t(l, "jobs.col.command")),
+            esc(&t(l, "jobs.col.next")),
+            esc(&t(l, "jobs.col.last")),
+        )
+    };
+    let add = form(
+        &format!("/apps/{}/jobs", app.id),
+        &cx.csrf,
+        &format!(
+            "{}{}{}{}{}",
+            field(
+                l,
+                "jobs.field.name",
+                "name",
+                "text",
+                "",
+                "required maxlength=\"64\""
+            ),
+            field(
+                l,
+                "jobs.field.cron",
+                "cron",
+                "text",
+                "",
+                "required maxlength=\"100\" dir=\"ltr\" spellcheck=\"false\" placeholder=\"30 3 * * *\""
+            ),
+            field(
+                l,
+                "jobs.field.timezone",
+                "timezone",
+                "text",
+                "UTC",
+                "maxlength=\"6\" dir=\"ltr\" spellcheck=\"false\" placeholder=\"UTC\""
+            ),
+            textarea(
+                l,
+                "jobs.field.command",
+                "command",
+                "",
+                "required maxlength=\"4000\" dir=\"ltr\" spellcheck=\"false\""
+            ),
+            submit(l, "jobs.add"),
+        ),
+    );
+    format!(
+        "<h3>{title}</h3><p>{}</p>{table}{add}",
+        esc(&t(l, "jobs.intro"))
+    )
+}
+
+async fn load_app(st: &AppState, cx: &Ctx, id: Uuid) -> Result<AppRecord, Response> {
+    match apps::get_app(&st.pool, id).await {
+        Ok(Some(a)) => Ok(a),
+        Ok(None) => Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("get app failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+pub async fn add_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<JobForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let input = JobInput {
+        name: f.name,
+        cron: f.cron,
+        timezone: f.timezone,
+        command: jobs::normalize_newlines(&f.command),
+    };
+    let spec = match jobs::validate(&input, now_secs()) {
+        Ok(s) => s,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    if let Err(r) = load_app(&st, &cx, id).await {
+        return r;
+    }
+    match jobs_store::add_job(&st.pool, id, &spec).await {
+        Ok(AddOutcome::Added(job)) => {
+            // The command is never written to the audit log: it may hold a secret.
+            audit(
+                &st,
+                who(a),
+                actions::JOB_ADD,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({
+                    "job": job,
+                    "name": spec.name,
+                    "cron": spec.cron,
+                    "timezone": spec.timezone,
+                    "command_chars": spec.command.chars().count(),
+                }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(AddOutcome::NoApp) => not_found(cx.locale),
+        Ok(AddOutcome::Duplicate) => refused(&cx, StatusCode::CONFLICT, "jobs.error.duplicate"),
+        Ok(AddOutcome::TooMany) => refused(&cx, StatusCode::CONFLICT, "jobs.error.too_many"),
+        Err(e) => {
+            tracing::error!("adding a job to app {id} failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+/// The job, only if it belongs to this app.
+async fn load_job(st: &AppState, cx: &Ctx, app: Uuid, job: Uuid) -> Result<JobRow, Response> {
+    match jobs_store::get_job(&st.pool, job).await {
+        Ok(Some(j)) if j.app_id == app => Ok(j),
+        Ok(_) => Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("get job failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+pub async fn run_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, job)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(r) = load_job(&st, &cx, id, job).await {
+        return r;
+    }
+    match jobs_store::enqueue_now(&st.pool, id, job, a.info.user_id).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::JOB_RUN,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "job": job }),
+            )
+            .await;
+            st.ops_wake.notify_one();
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(false) => refused(&cx, StatusCode::CONFLICT, "jobs.error.busy"),
+        Err(e) => {
+            tracing::error!("queueing job {job} failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ToggleForm {
+    on: String,
+}
+
+pub async fn toggle_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, job)): Path<(Uuid, Uuid)>,
+    Form(f): Form<ToggleForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let on = f.on == "1";
+    if let Err(r) = load_job(&st, &cx, id, job).await {
+        return r;
+    }
+    match jobs_store::set_enabled(&st.pool, id, job, on, now_secs()).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::JOB_TOGGLE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "job": job, "enabled": on }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(false) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "jobs.invalid.cron"),
+        Err(e) => {
+            tracing::error!("switching job {job} failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+pub async fn delete_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, job)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match jobs_store::delete_job(&st.pool, id, job).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::JOB_DELETE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "job": job }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(false) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("deleting job {job} failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(status: &str, exit: Option<i32>, output: &str, code: Option<&str>) -> RunRow {
+        RunRow {
+            id: Uuid::nil(),
+            status: status.into(),
+            trigger: "schedule".into(),
+            exit_code: exit,
+            output: output.into(),
+            error_code: code.map(str::to_owned),
+            created_at: 1_767_225_600,
+            finished_at: Some(1_767_225_660),
+        }
+    }
+
+    #[test]
+    fn output_and_commands_are_escaped_in_the_page() {
+        let r = run("failed", Some(2), "<script>alert(1)</script>", None);
+        let h = run_row(Locale::En, &r);
+        assert!(h.contains("&lt;script&gt;") && !h.contains("<script>"));
+        assert!(h.contains(">2<"), "the exit code is shown");
+        let job = JobRow {
+            id: Uuid::nil(),
+            app_id: Uuid::nil(),
+            name: "<b>x</b>".into(),
+            cron: "0 3 * * *".into(),
+            timezone: "UTC".into(),
+            command: "echo \"$(id)\" <x>".into(),
+            enabled: true,
+            next_run_at: 1_767_225_600,
+        };
+        let cx = Ctx {
+            locale: Locale::En,
+            csrf: "tok".into(),
+            ip: String::new(),
+            side: Default::default(),
+            session: None,
+        };
+        let h = job_block(&cx, Uuid::nil(), &job, &[]);
+        assert!(!h.contains("<b>x</b>") && !h.contains("<x>"));
+        assert!(h.contains("&lt;x&gt;") && h.contains("name=\"csrf\" value=\"tok\""));
+        assert!(h.contains("/run\"") && h.contains("/toggle\"") && h.contains("/delete\""));
+    }
+
+    #[test]
+    fn a_run_with_an_error_code_shows_the_reason() {
+        let h = run_row(Locale::En, &run("failed", None, "", Some("no_container")));
+        assert!(h.contains(&esc(&t(Locale::En, "jobs.code.no_container"))));
+        // A missing key would show as itself, so look for the key prefix (built, not a literal).
+        assert!(
+            !h.contains(&format!("{}.code.", "jobs")),
+            "the key must be translated"
+        );
+    }
+}

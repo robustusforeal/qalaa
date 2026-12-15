@@ -155,6 +155,7 @@ See docs/configuration.md for everything else.";
             web::start_build_worker(state.clone()).await?;
             web::start_backup_worker(state.clone()).await?;
             web::start_monitor_worker(state.clone()).await?;
+            web::start_ops_worker(state.clone()).await?;
         }
         if demo {
             tokio::spawn(demo::tasks::run(state.pool.clone(), state.vault.clone()));

@@ -65,6 +65,8 @@ and a scope (everything, one server, or one app). These exist from the start:
 | An app's health check failing for 2 min | critical | 15 min |
 | A server unreachable for 3 min | critical | 15 min |
 | A TLS certificate with fewer than 14 days left | warning | 24 h |
+| A scheduled job run failed (metric `job_ok`) | warning | 10 min |
+| A server security check turned from pass to warning (metric `security_ok`) | warning | 60 min |
 
 How an alert behaves, for each rule and each target (each disk, container, app, server):
 
@@ -223,3 +225,83 @@ change to the page is an audit entry (`status.page_set`, with the slug and the c
 
 Limits: one page per panel, and the rate limit is in memory, which is enough while the panel
 runs as one instance.
+
+## Scheduled jobs of an app
+
+Section "Scheduled jobs" on an app's page, for the Owner and Admins only (a command may hold
+a secret and its output may print one, like logs). A job is a name, a five-field cron
+expression, a time zone and a command.
+
+- **Cron.** Minute, hour, day of month, month, day of week; numbers, `*`, ranges, lists and
+  `/step`. Names (`mon`) and `@daily` are refused. When both day fields are restricted a day
+  matches if either does. An expression that never matches (`0 0 31 2 *`) is refused. The next
+  run time is shown in the list. The time zone is `UTC` or a fixed offset such as `+03:30`,
+  so there is no daylight saving change (no zone database is bundled).
+- **Where it runs.** `docker exec <current container> sh -c '<command>'`, the command being one
+  quoted argument. Nothing in it can reach the host shell. An app with no current container
+  records a failed run ("no running container").
+- **No overlap.** A unique index allows one waiting or running run per job. A schedule slot
+  that finds the previous run still going is skipped (logged), and "Run now" is refused with a
+  message. A run longer than one hour is given up on; the process inside the container may
+  still be running, so the job is **switched off** (code "timed out") until a person enables
+  it again. A run cut short by a panel restart raises the same failure alert as any other.
+- **Results.** The last 64 KiB of output (stdout and stderr together) and the exit code of
+  the latest 20 runs are kept. The page shows the latest five per job.
+- **Alerts.** After each run the metric `job_ok` (1 or 0) goes through the alert rules and
+  channels above, per job.
+- **Audit.** `job.add`, `job.toggle`, `job.delete`, `job.run` (button) and `job.finish`
+  (every run, with the exit code). The command text is never written to the audit log, only
+  its length.
+
+## Docker disk cleanup
+
+Page "Disk cleanup" per server (link in the servers list). Looking is read-only; "Clean now"
+and the schedule need Owner or Admin.
+
+- **What is shown.** Disk use of `/`, Docker's own table (`docker system df`), what Clean now
+  would remove, and the unused volumes by name.
+- **What is removed**, by explicit id chosen in the panel (images by `sha256:` id, never by tag, which can move), never by a Docker
+  filter. Right before images are deleted the plan is made again from a new inventory and the
+  database as it is then, and only what both plans agree on is removed (the rest is skipped): images no container uses, older than a day, that are untagged leftovers or an old
+  version of an app Qalaa manages on that server; stopped containers older than a day that
+  Qalaa did not start; build cache older than a day.
+- **What is never removed.** An image any container uses (running or stopped), the pinned
+  digest of each app and the newest 50 successfully deployed digests of each app (as many as a
+  rollback request accepts), anything younger than a day, images of other projects (a database image
+  you pulled), managed containers, the current container of any app (adopted ones carry no
+  label), and **volumes**. Repository names are compared the way Docker lists them
+  (`docker.io/library/nginx` is `nginx`). Docker's `rm` and `rmi` run without
+  `-f` and `-v`, so Docker refuses an image or container still in use.
+- **Schedule.** Off, daily or weekly (Sunday), at an hour in UTC.
+- **Audit and log.** Each cleanup is audited (`cleanup.run` for the button, `cleanup.finish`
+  for every run) with the space freed, the images and containers removed. The same numbers
+  are in the "Past cleanups" table. Freed space is the drop of the Docker total
+  (images, containers, volumes, cache) reported by `docker system df` before and after.
+- **Disk alert.** The existing rule "disk above 85%" (`disk_pct`) sends the alert through
+  the channels above. The cleanup page shows its threshold, or says that no rule is enabled.
+
+## Security and updates checks
+
+Page "Security" per server. Every check is read-only and runs as the panel's SSH user; the
+page never changes the server and each warning says what to do by hand. Checks run on
+demand ("Check now", Owner or Admin) and every 6 hours.
+
+| Check | Pass when | Needs |
+|---|---|---|
+| Pending security updates | no `Inst` line from a security archive in `apt-get -s upgrade` | Debian or Ubuntu, a recent `apt-get update` |
+| Reboot required | no `/var/run/reboot-required`, and `needrestart` (if installed and allowed) does not report a waiting kernel | Debian or Ubuntu |
+| Firewall active | `ufw status` says active, or the `firewalld` or `nftables` service is active (the `ufw` service alone proves nothing: it stays active after `ufw disable`) | `systemctl`, and `ufw status` rights for ufw |
+| Ports open to the network | every non-loopback listener from `ss -ltnH` is 22, 80, 443 or the server's SSH port | `ss` |
+| SSH password login | `PasswordAuthentication no` in `sshd -T` and no `Match` block in the config | `sshd -T` or `sudo -n sshd -T` |
+| SSH root login | `PermitRootLogin` is `no`, `prohibit-password` or `forced-commands-only` | same |
+| Docker version | engine major version at least 28 | access to the Docker socket |
+
+A check that cannot run (not Debian, no permission, command missing) is shown as **unknown**,
+never as pass, with the reason. SSH options come only from `sshd -T`; the config files are not guessed at. A `Match` block
+makes a pass unknown, because `sshd -T` does not expand it. An output cut at 2000 lines is
+unknown, never pass. A firewall at the hosting provider cannot be seen from inside the server.
+
+The alert goes through the existing rules and channels, per check: the metric `security_ok`
+is sent as 1 when a check passes and 0 while it warns. The failing value is sent again at every check while the warning lasts, so nothing hangs on a one-off hand-off: a restart, a rule-read error or a failed alert-history write delays the alert to the next check (at most 6 hours) and raises it then only if the warning is still present (a restart while a notice is being sent can also drop that notice); and a rule with a duration can see that the warning lasted. An unknown check sends nothing. An alert fires once and resolves
+when the check passes again. A warning is reported at every check (the rule engine sends one alert while it lasts), so it also alerts on the first run and a rule with a duration can see that it lasted. Audit: `security.run` (button) and
+`security.finish` (every run, with the number of warnings).

@@ -6,6 +6,8 @@ pub mod appearance;
 pub mod backup;
 pub mod build;
 pub mod build_flow;
+pub mod cleanup;
+pub mod cron;
 pub mod database;
 #[cfg(feature = "db")]
 pub mod demo;
@@ -15,6 +17,7 @@ pub mod home;
 pub mod home_cards;
 pub mod home_servers;
 pub mod i18n;
+pub mod jobs;
 pub mod limits;
 pub mod monitor;
 pub mod proxy_config;
@@ -22,6 +25,7 @@ pub mod ratelimit;
 pub mod role;
 pub mod runtime;
 pub mod search;
+pub mod secchecks;
 pub mod secret;
 pub mod server;
 pub mod status;
@@ -46,6 +50,8 @@ pub mod backups;
 #[cfg(feature = "db")]
 pub mod builds;
 #[cfg(feature = "db")]
+pub mod cleanup_store;
+#[cfg(feature = "db")]
 pub mod database_store;
 #[cfg(feature = "db")]
 pub mod db;
@@ -59,6 +65,8 @@ pub mod home_store;
 pub mod hook;
 #[cfg(feature = "db")]
 pub mod import;
+#[cfg(feature = "db")]
+pub mod jobs_store;
 #[cfg(feature = "password")]
 pub mod passhash;
 #[cfg(feature = "password")]
@@ -67,6 +75,8 @@ pub mod proxy_access;
 pub mod proxy_apply;
 #[cfg(feature = "db")]
 pub mod proxy_store;
+#[cfg(feature = "db")]
+pub mod security_store;
 #[cfg(feature = "db")]
 pub mod status_store;
 #[cfg(feature = "db")]

@@ -64,6 +64,8 @@ pub const RULE_METRICS: &[&str] = &[
     "app_health_ok",
     "server_up",
     "tls_days_left",
+    "job_ok",
+    "security_ok",
 ];
 
 /// Raw samples are kept this long, then rolled into hours.

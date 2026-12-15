@@ -13,6 +13,7 @@ mod backup_worker;
 mod backups;
 mod build_worker;
 mod builds;
+mod cleanup;
 mod common;
 mod containers;
 mod ctx;
@@ -26,18 +27,21 @@ mod home_table;
 mod hooks;
 mod html;
 mod import;
+mod jobs;
 mod limits;
 mod logs;
 mod maintenance;
 mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
+mod ops_worker;
 mod registries;
 mod restore;
 mod rollback;
 mod s3;
 mod search;
 mod secrets;
+mod security;
 mod servers;
 mod sessions;
 mod sidebar;
@@ -151,6 +155,18 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/health", post(health::set_post))
         .route("/apps/{id}/limits", post(limits::set_post))
         .route("/apps/{id}/maintenance", post(maintenance::set_post))
+        .route("/apps/{id}/jobs", post(jobs::add_post))
+        .route("/apps/{id}/jobs/{job}/run", post(jobs::run_post))
+        .route("/apps/{id}/jobs/{job}/toggle", post(jobs::toggle_post))
+        .route("/apps/{id}/jobs/{job}/delete", post(jobs::delete_post))
+        .route("/servers/{id}/cleanup", get(cleanup::get))
+        .route("/servers/{id}/cleanup/run", post(cleanup::run_post))
+        .route(
+            "/servers/{id}/cleanup/schedule",
+            post(cleanup::schedule_post),
+        )
+        .route("/servers/{id}/security", get(security::get))
+        .route("/servers/{id}/security/run", post(security::run_post))
         .route(
             "/apps/{id}/domains/{did}/access",
             post(domains::access_post),
@@ -265,6 +281,12 @@ pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
 /// Starts the backup scheduler and workers. Call once, after migrations.
 pub async fn start_backup_worker(state: AppState) -> Result<(), sqlx::Error> {
     backup_worker::start(state).await
+}
+
+/// Starts the worker for app jobs, Docker cleanup and the server security checks. Call
+/// once, after migrations.
+pub async fn start_ops_worker(state: AppState) -> Result<(), sqlx::Error> {
+    ops_worker::start(state).await
 }
 
 /// Starts the monitor: collection every minute, alert rules, retention. Call once, after
