@@ -32,12 +32,26 @@ async fn the_seed_fills_the_demo_and_can_run_again() {
         count(&pool, "SELECT count(*) FROM managed_databases").await,
         3
     );
-    assert_eq!(count(&pool, "SELECT count(*) FROM backup_targets").await, 4);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM backup_targets").await,
+        12
+    );
     assert_eq!(count(&pool, "SELECT count(*) FROM alert_channels").await, 3);
     assert_eq!(
         count(
             &pool,
             "SELECT count(*) FROM servers WHERE host NOT LIKE '%.demo.invalid'"
+        )
+        .await,
+        0
+    );
+    // Every server has a successful backup, so no row of the servers table says "Never".
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM servers s WHERE NOT EXISTS (SELECT 1 FROM backup_targets t
+               JOIN backups b ON b.target_id = t.id
+              WHERE t.server_id = s.id AND b.status = 'succeeded')"
         )
         .await,
         0
