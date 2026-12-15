@@ -183,7 +183,12 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) {
         error: res.error.as_deref(),
         logs: res.logs.as_deref(),
     };
-    match apps::finish_deployment(&st.pool, &finish, ok).await {
+    let recorded = if hold {
+        apps::finish_deployment_held(&st.pool, &finish, ok).await
+    } else {
+        apps::finish_deployment(&st.pool, &finish, ok).await
+    };
+    match recorded {
         Ok(true) => {}
         // The row stays pending or running until the next start marks it interrupted.
         other => tracing::error!("deployment {} could not be recorded: {other:?}", job.dep),
@@ -354,7 +359,9 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
             path: health.path,
             expect: health.expect,
         },
-        check_health: health.enabled,
+        // A held deploy (recovery) is checked by the recovery after its data is restored: the
+        // app may need that data to answer, and a failed check here would remove it first.
+        check_health: health.enabled && !hold,
         old_container: app.current_container.clone(),
     };
     let docker = docker_of(&job.server);

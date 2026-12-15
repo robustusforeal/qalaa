@@ -12,19 +12,22 @@ Servers page, **Recover on another server** on the lost server's row:
 1. **Choose.** The new server (another, reachable server) and a recovery point in UTC
    (`YYYY-MM-DD HH:MM`, empty means now, never in the future).
 2. **Read the plan.** For every app on the lost server, and for each of its PostgreSQL and
-   volume backup targets, the newest succeeded backup that finished at or before the point.
-   A target with no such backup is listed as **data will start empty**. MySQL targets are
-   listed the same way, because the panel does not restore MySQL. Databases created by the
+   backup targets, the newest succeeded backup that finished at or before the point.
+   A target with no such backup is listed as **data will start empty**. MySQL and volume
+   targets are listed the same way: the panel does not restore MySQL, and an app is deployed
+   again without its volume mounts, so a restored volume would be invisible to it. Restore a
+   volume by hand from the backups page once the app has its mount. Databases created by the
    panel come first, so the apps that use them find them there.
-3. **Confirm.** Type the lost server's name. If the list of backups changed since you read it
-   (for example a backup was pruned), the panel refuses and you read the plan again.
-   Nothing runs before this step.
+3. **Confirm.** Type the lost server's name. If the plan changed since you read it (an app
+   added, a target changed, a backup pruned), the panel refuses and you read the plan again.
+   Nothing runs before this step. The chosen backups are kept from retention until restored,
+   and the app is reserved: deploys and rollbacks of it are refused until its steps finish.
 4. **The run.** A queued job, one app at a time. For each app:
    1. move the app record (and its backup targets) to the new server;
    2. deploy it there from the digest it last ran, with its stored env, health and limits.
       A managed database is created again with its own sealed password. No proxy route points
       at the app yet;
-   3. restore each database and volume from the planned backup;
+   3. restore each database from the planned backup;
    4. check the app's health again, now that its data is back;
    5. only then switch its domains: the new server's proxy is updated to route them.
 5. **The checklist** (`/recoveries/<id>`) shows every app and step as done, failed or skipped,
@@ -66,9 +69,12 @@ Do this before you need it. It uses two test servers and a throwaway app, never 
 7. Verify: the row is in the restored database on `new-test`, the app answers its health
    path from `new-test`, and, after you point the DNS record of the test domain at `new-test`,
    the domain serves the app.
-8. Also try the failure path: run it again with a recovery point before the first backup (the
-   plan must show **data will start empty**), and with a backup deleted from the object store
-   (that app must be marked failed and its domain left alone).
+8. Also try the failure paths. The apps now live on `new-test`, so for each one start again
+   from a fresh `lost-test` app: recreate the throwaway database and app on `lost-test` as in
+   steps 2 and 3 (or run a second test pair). Then (a) run the recovery with a recovery point
+   before the first backup (the plan must show **data will start empty**), and (b) delete the
+   backup from the object store first (that app must be marked failed and its domain left
+   alone). Reading the plan on a server with no apps only says that nothing is there to recover.
 9. Clean up: remove the test apps, then both test servers.
 
 Record the date and the result of each drill; repeat it after any change to the backup storage.

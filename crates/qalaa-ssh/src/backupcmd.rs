@@ -70,12 +70,18 @@ pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
             match &spec.pause_container {
                 None => Ok(tar),
                 // The trap runs on the server, so the app is resumed on every way out,
-                // including a dropped connection. Its exit status is the tar's.
+                // including a dropped connection. Its exit status is the tar's, unless the
+                // app cannot be resumed (tried twice): then the backup fails, not hides it.
+                // An app that is already stopped (a failed restore leaves it so) has nothing
+                // to pause, so its safety copy can still be taken.
                 Some(c) => {
                     let c = docker_name(c, "container name")?;
                     Ok(format!(
-                        "docker pause {c} >/dev/null || exit 1; \
-                         trap 'docker unpause {c} >/dev/null 2>&1' EXIT HUP INT TERM; {tar}"
+                        "s=$(docker inspect -f '{{{{.State.Status}}}}' {c}) || exit 1; \
+                         case \"$s\" in exited|created) ;; \
+                         *) docker pause {c} >/dev/null || exit 1; \
+                         trap 'docker unpause {c} >/dev/null 2>&1 || docker unpause {c} >/dev/null 2>&1 || exit 1' EXIT HUP INT TERM;; \
+                         esac; {tar}"
                     ))
                 }
             }
@@ -368,9 +374,12 @@ mod tests {
         let mut s = spec(Kind::Volume);
         s.pause_container = Some("shop-1".into());
         let c = dump(&s).unwrap();
-        assert!(c.starts_with("docker pause 'shop-1' >/dev/null || exit 1; trap "));
+        assert!(c.contains("docker pause 'shop-1' >/dev/null || exit 1; trap "));
         assert!(c.contains("docker unpause 'shop-1'") && c.contains("EXIT HUP INT TERM"));
         assert!(c.ends_with("tar -C /data -czf - ."));
+        // A stopped app is not paused, and an app that cannot be resumed fails the backup.
+        assert!(c.contains("exited|created) ;;"));
+        assert!(c.contains("unpause 'shop-1' >/dev/null 2>&1 || exit 1'"));
         for h in HOSTILE {
             s.pause_container = Some((*h).into());
             assert!(dump(&s).is_err(), "{h:?}");

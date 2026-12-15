@@ -326,7 +326,11 @@ pub async fn new_post(
         env,
         actor: who(a),
     };
-    tokio::spawn(run_create(st.clone(), job));
+    let st = st.clone();
+    tokio::spawn(async move {
+        // Logged and audited inside; nobody waits for the result here.
+        let _ = run_create(st, job).await;
+    });
     created_page(&cx, engine, name.as_str(), &password)
 }
 
@@ -362,7 +366,8 @@ struct Failed {
     detail: String,
 }
 
-async fn run_create(st: AppState, job: CreateJob) {
+/// The result is the creation's own, whether or not its status could be stored.
+async fn run_create(st: AppState, job: CreateJob) -> Result<(), Failed> {
     let docker = docker_of(&job.server);
     let res = create_flow(&docker, &job).await;
     let (status, code, detail) = match &res {
@@ -391,6 +396,7 @@ async fn run_create(st: AppState, job: CreateJob) {
         serde_json::json!({ "code": code }),
     )
     .await;
+    res
 }
 
 /// Creates a database container again on `server` (a recovery): the same engine, name and
@@ -424,16 +430,10 @@ pub(super) async fn recreate(
         env,
         actor: None,
     };
-    run_create(st.clone(), job).await;
-    match store_db::get(&st.pool, id).await {
-        Ok(Some(r)) if r.status == Status::Running => Ok(container),
-        Ok(Some(r)) => Err((
-            "deploy_failed",
-            r.error_code.unwrap_or_else(|| "not running".to_owned()),
-        )),
-        Ok(None) => Err(("no_app", "the database no longer exists".to_owned())),
-        Err(e) => Err(unreadable("the database status could not be read", &e)),
-    }
+    run_create(st.clone(), job)
+        .await
+        .map_err(|f| ("deploy_failed", format!("{}: {}", f.code, f.detail)))?;
+    Ok(container)
 }
 
 async fn create_flow(docker: &SshDocker, job: &CreateJob) -> Result<(), Failed> {

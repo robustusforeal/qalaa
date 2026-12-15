@@ -71,7 +71,9 @@ pub fn pick(candidates: &[Candidate], point: i64) -> Option<&Candidate> {
 }
 
 fn restorable(kind: Kind) -> bool {
-    matches!(kind, Kind::Postgres | Kind::Volume)
+    // A volume is not restored: the app is deployed again without its mounts, so restored
+    // files would be invisible to it.
+    matches!(kind, Kind::Postgres)
 }
 
 /// The plan for every app: databases first (the apps that use them come after), then by name.
@@ -109,17 +111,25 @@ pub fn build_plan(apps: Vec<AppIn>, point: i64) -> Vec<PlanApp> {
     plan
 }
 
-/// Every backup the plan restores, in plan order. The owner confirms this list, and the
-/// confirm step refuses to start if it is not the same list any more.
+/// Every app, its data targets and what happens to each (the backup restored, or empty or
+/// unsupported), in plan order. The owner confirms this, and the confirm step refuses to
+/// start if the plan is not the same any more, so no app is moved without having been seen.
 pub fn fingerprint(plan: &[PlanApp]) -> String {
     plan.iter()
-        .flat_map(|a| &a.data)
-        .filter_map(|d| match &d.data {
-            Data::Restore { backup, .. } => Some(backup.to_string()),
-            Data::Empty | Data::Unsupported => None,
+        .map(|a| {
+            let data: Vec<String> = a
+                .data
+                .iter()
+                .map(|d| match &d.data {
+                    Data::Restore { backup, .. } => format!("{}={backup}", d.target),
+                    Data::Empty => format!("{}=empty", d.target),
+                    Data::Unsupported => format!("{}=unsupported", d.target),
+                })
+                .collect();
+            format!("{}:{}", a.app, data.join(","))
         })
         .collect::<Vec<_>>()
-        .join(",")
+        .join(";")
 }
 
 /// The new server must be another server than the lost one.
@@ -358,7 +368,7 @@ mod tests {
                 false,
                 vec![
                     target(10, Kind::Postgres, vec![cand(1, 500)]),
-                    target(11, Kind::Volume, vec![]),
+                    target(11, Kind::Postgres, vec![]),
                     target(12, Kind::Postgres, vec![cand(2, 900)]),
                 ],
             )],
@@ -374,7 +384,41 @@ mod tests {
         );
         assert_eq!(d[1].data, Data::Empty);
         assert_eq!(d[2].data, Data::Empty, "its only backup is after the point");
-        assert_eq!(fingerprint(&plan), id(1).to_string());
+        assert_eq!(
+            fingerprint(&plan),
+            format!(
+                "{}:{}={},{}=empty,{}=empty",
+                id(1),
+                id(10),
+                id(1),
+                id(11),
+                id(12)
+            )
+        );
+    }
+
+    #[test]
+    fn a_volume_is_listed_but_never_restored() {
+        let plan = build_plan(
+            vec![app(
+                1,
+                "a",
+                false,
+                vec![target(10, Kind::Volume, vec![cand(1, 1)])],
+            )],
+            10,
+        );
+        assert_eq!(plan[0].data[0].data, Data::Unsupported);
+    }
+
+    #[test]
+    fn the_fingerprint_changes_when_an_app_without_backups_appears() {
+        let one = vec![app(1, "a", false, vec![])];
+        let two = vec![app(1, "a", false, vec![]), app(2, "b", false, vec![])];
+        assert_ne!(
+            fingerprint(&build_plan(one, 5)),
+            fingerprint(&build_plan(two, 5))
+        );
     }
 
     #[test]
@@ -389,7 +433,10 @@ mod tests {
             10,
         );
         assert_eq!(plan[0].data[0].data, Data::Unsupported);
-        assert_eq!(fingerprint(&plan), "");
+        assert_eq!(
+            fingerprint(&plan),
+            format!("{}:{}=unsupported", id(1), id(10))
+        );
     }
 
     #[test]
@@ -450,7 +497,7 @@ mod tests {
                     true,
                     vec![target(10, Kind::Postgres, vec![cand(1, 1)])],
                 ),
-                app(2, "web", false, vec![target(11, Kind::Volume, vec![])]),
+                app(2, "web", false, vec![target(11, Kind::Postgres, vec![])]),
             ],
             5,
         );
@@ -483,7 +530,7 @@ mod tests {
                 1,
                 "web",
                 false,
-                vec![target(10, Kind::Volume, vec![cand(1, 1)])],
+                vec![target(10, Kind::Postgres, vec![cand(1, 1)])],
             )],
             5,
         );

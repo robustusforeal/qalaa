@@ -881,9 +881,18 @@ pub async fn retention_candidates(
             succeeded: r.try_get("ok")?,
         });
     }
+    // A backup a running recovery has yet to restore is kept, whatever the count says.
+    let reserved: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.backup_id FROM recovery_steps s JOIN recoveries r ON r.id = s.recovery_id
+          WHERE r.status = 'running' AND s.status IN ('pending', 'running')
+            AND s.backup_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(
         crate::backup::schedule::retention_victims(&all, keep as usize)
             .into_iter()
+            .filter(|id| !reserved.contains(id))
             .map(|id| (id, keys.remove(&id).flatten()))
             .collect(),
     )

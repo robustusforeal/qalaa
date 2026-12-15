@@ -6,12 +6,13 @@
 //! was: a step it left running is failed (a half-done deploy or restore is not repeated
 //! blindly) and the apps that did not start yet run.
 
+use std::future::Future;
 use std::time::Duration;
 
 use qalaa_core::apps::{self, Begin, DeployStatus};
 use qalaa_core::audit::Outcome;
 use qalaa_core::backup::job::{self, Failed, StoredBackup};
-use qalaa_core::backup::spec::{Kind, RestoreSpec};
+use qalaa_core::backup::spec::RestoreSpec;
 use qalaa_core::backups::{self, backup_context};
 use qalaa_core::deploy::{AppName, Digest, HealthTarget};
 use qalaa_core::recovery::StepKind;
@@ -30,6 +31,8 @@ use super::servers::docker_of;
 use super::state::AppState;
 
 const HEALTH_POLL: Duration = Duration::from_secs(2);
+const DB_TRIES: u32 = 5;
+const DB_RETRY_WAIT: Duration = Duration::from_secs(3);
 /// A scheduled backup of a moved target waits this long, so none is taken of data that
 /// has not been restored yet (and its retention cannot prune the backup being restored).
 const BACKUP_HOLD_SECS: i64 = 6 * 3600;
@@ -69,23 +72,46 @@ pub fn spawn(st: AppState, id: Uuid) {
     tokio::spawn(run(st, id));
 }
 
+/// Runs a database call again after a short wait when it fails: a blip must not leave a
+/// running recovery that nothing takes up again until the panel restarts.
+async fn retried<T, F, Fut>(id: Uuid, what: &str, mut call: F) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, sqlx::Error>>,
+{
+    for n in 1..=DB_TRIES {
+        match call().await {
+            Ok(v) => return Some(v),
+            Err(e) => {
+                tracing::error!("recovery {id}: {what} failed (try {n} of {DB_TRIES}): {e}");
+                tokio::time::sleep(DB_RETRY_WAIT * n).await;
+            }
+        }
+    }
+    None
+}
+
 async fn run(st: AppState, id: Uuid) {
-    let rec = match recovery_store::get(&st.pool, id).await {
-        Ok(Some(r)) if r.status == "running" => r,
+    let Some(found) = retried(id, "the recovery was not read", || {
+        recovery_store::get(&st.pool, id)
+    })
+    .await
+    else {
+        return;
+    };
+    let rec = match found {
+        Some(r) if r.status == "running" => r,
         other => {
-            tracing::error!(
-                "recovery {id} cannot run: {:?}",
-                other.map(|r| r.map(|r| r.status))
-            );
+            tracing::error!("recovery {id} cannot run: {:?}", other.map(|r| r.status));
             return;
         }
     };
-    let steps = match recovery_store::steps(&st.pool, id).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::error!("recovery {id}: steps not read: {e}");
-            return;
-        }
+    let Some(steps) = retried(id, "the steps were not read", || {
+        recovery_store::steps(&st.pool, id)
+    })
+    .await
+    else {
+        return;
     };
     let mut from = 0;
     while from < steps.len() {
@@ -101,19 +127,24 @@ async fn run(st: AppState, id: Uuid) {
 }
 
 async fn close(st: &AppState, rec: &Recovery) {
-    let (mut ok, mut failed) = (0, 0);
-    match recovery_store::steps(&st.pool, rec.id).await {
-        Ok(steps) => {
-            for s in &steps {
-                match s.status.as_str() {
-                    "ok" => ok += 1,
-                    "failed" => failed += 1,
-                    _ => {}
-                }
-            }
-        }
-        Err(e) => tracing::error!("recovery {}: steps not counted: {e}", rec.id),
+    let Some(steps) = retried(rec.id, "the steps were not counted", || {
+        recovery_store::steps(&st.pool, rec.id)
+    })
+    .await
+    else {
+        return;
+    };
+    // A step with no recorded end means a write failed: stay running, so the next start
+    // fails that step and closes the run with the true counts.
+    if steps
+        .iter()
+        .any(|s| s.status == "running" || s.status == "pending")
+    {
+        tracing::error!("recovery {} has steps without a recorded end", rec.id);
+        return;
     }
+    let ok = steps.iter().filter(|s| s.status == "ok").count();
+    let failed = steps.iter().filter(|s| s.status == "failed").count();
     if !matches!(recovery_store::finish(&st.pool, rec.id).await, Ok(true)) {
         tracing::error!("recovery {} could not be closed", rec.id);
     }
@@ -163,10 +194,13 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
                 detail: &f.detail,
             },
         };
-        if !matches!(
-            recovery_store::end_step(&st.pool, s.id, &how).await,
-            Ok(true)
-        ) {
+        // The result is written again until it sticks, without running the step again. If it
+        // never does, the step stays running and the recovery stays open (see `close`).
+        let recorded = retried(rec.id, "the step result was not recorded", || {
+            recovery_store::end_step(&st.pool, s.id, &how)
+        })
+        .await;
+        if recorded != Some(true) {
             tracing::error!("recovery {}: step {} could not be recorded", rec.id, s.id);
         }
         match res {
@@ -201,7 +235,7 @@ async fn exec(
     match s.kind {
         StepKind::Move => move_app(st, rec, s).await,
         StepKind::Deploy => deploy_app(st, rec, s).await,
-        StepKind::Restore => restore_data(st, rec, s, container).await,
+        StepKind::Restore => restore_data(st, rec, s).await,
         StepKind::Health => check_health(st, rec, s, container).await,
         StepKind::Domains => switch_domains(st, rec, s, container).await,
     }
@@ -242,6 +276,10 @@ async fn move_app(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Faile
             "moved_elsewhere",
             "the app is no longer on the lost server",
         )),
+        Ok(Moved::Busy) => Err(fail(
+            "deploy_busy",
+            "a deploy of this app is still running on the lost server",
+        )),
         Err(e) => Err(internal("the app could not be moved", &e)),
     }
 }
@@ -260,7 +298,8 @@ async fn deploy_app(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Fai
     let digest = Digest::parse(&app.pinned_digest).map_err(|e| fail("internal", e))?;
     let key = format!("recovery-{}-{}", rec.id, app.id);
     let begun =
-        apps::begin_deployment(&st.pool, app.id, digest.as_str(), &key, rec.requested_by).await;
+        apps::begin_recovery_deployment(&st.pool, app.id, digest.as_str(), &key, rec.requested_by)
+            .await;
     let dep = match begun {
         Ok(Begin::Started(dep)) => {
             let job = Job {
@@ -298,19 +337,11 @@ async fn deploy_app(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Fai
     let container = AppName::parse(&app.name)
         .map_err(|e| fail("internal", e))?
         .container_for(dep);
-    // The deploy recorded it as serving; no domain may reach it before the checks.
-    recovery_store::hold_app(&st.pool, app.id)
-        .await
-        .map_err(|e| internal("the app could not be held back", &e))?;
+    // The held deploy left it unpublished: no domain reaches it before the checks.
     Ok(Done::Ok(Some(container)))
 }
 
-async fn restore_data(
-    st: &AppState,
-    rec: &Recovery,
-    s: &Step,
-    container: Option<&str>,
-) -> Result<Done, Failed> {
+async fn restore_data(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Failed> {
     let (Some(backup_id), Some(target_id)) = (s.backup_id, s.target_id) else {
         return Err(fail("internal", "the step has no backup"));
     };
@@ -341,9 +372,8 @@ async fn restore_data(
         db_name: target.db_name.clone(),
         db_user: target.db_user.clone(),
         volume: target.volume.clone(),
-        app_container: (target.kind == Kind::Volume)
-            .then(|| container.map(str::to_owned))
-            .flatten(),
+        // Volumes are not part of a plan: the deployed app has no mount to restore into.
+        app_container: None,
     };
     let res = job::run_restore(
         &docker_of(&server),
@@ -450,7 +480,11 @@ async fn switch_domains(
         serde_json::json!({ "recovery": rec.id, "result": result }),
     )
     .await;
-    applied
-        .map(|_| Done::Ok(None))
-        .map_err(|(_, why)| fail("proxy_failed", why))
+    applied.map_err(|(_, why)| fail("proxy_failed", why))?;
+    // The record is what keeps the route at the next proxy change on this server, so the
+    // step is not done until it is written (the write inside `apply_routes` only logs).
+    proxy_store::set_current_container(&st.pool, app.id, container)
+        .await
+        .map_err(|e| internal("the container could not be recorded", &e))?;
+    Ok(Done::Ok(None))
 }

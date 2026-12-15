@@ -363,6 +363,8 @@ pub enum Moved {
     AlreadyThere,
     /// The app is on a third server, or gone.
     No,
+    /// A deployment of the app is running on the lost server: it must settle first.
+    Busy,
 }
 
 /// Moves the app record, and its backup targets with it, from the lost server to the new
@@ -377,6 +379,23 @@ pub async fn move_app(
     backup_hold_secs: i64,
 ) -> Result<Moved, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // The row lock makes a deployment that starts now wait for this transaction (its insert
+    // takes a share lock on the app), and one that started before is seen below.
+    sqlx::query("SELECT 1 FROM apps WHERE id = $1 FOR UPDATE")
+        .bind(app)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let deploying: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments
+                         WHERE app_id = $1 AND status IN ('pending', 'running'))",
+    )
+    .bind(app)
+    .fetch_one(&mut *tx)
+    .await?;
+    if deploying {
+        tx.rollback().await?;
+        return Ok(Moved::Busy);
+    }
     let moved = sqlx::query(
         "UPDATE apps SET server_id = $3, current_container = NULL
           WHERE id = $1 AND server_id = $2",
@@ -415,12 +434,15 @@ pub async fn move_app(
     Ok(Moved::Yes)
 }
 
-/// Takes the app out of the proxy routes again: its container runs, but no domain may reach
-/// it until the recovery has restored its data and the health check passed.
-pub async fn hold_app(pool: &PgPool, app: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE apps SET current_container = NULL WHERE id = $1")
-        .bind(app)
-        .execute(pool)
-        .await?;
-    Ok(())
+/// True while a running recovery still has steps to run for the app. A deploy or rollback
+/// started by anyone else waits until then, so none can switch the app under the recovery.
+pub async fn app_reserved(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM recovery_steps s JOIN recoveries r ON r.id = s.recovery_id
+                         WHERE r.status = 'running' AND s.app_id = $1
+                           AND s.status IN ('pending', 'running'))",
+    )
+    .bind(app)
+    .fetch_one(pool)
+    .await
 }

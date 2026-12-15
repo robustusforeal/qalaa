@@ -6,6 +6,7 @@
 mod common;
 
 use common::{new_app, pool};
+use qalaa_core::apps;
 use qalaa_core::backups::{self, TargetInput, validate_target};
 use qalaa_core::recovery::{self, Data, StepKind};
 use qalaa_core::recovery_store::{self, Ended, Moved, ServerRef};
@@ -132,8 +133,8 @@ async fn the_plan_reads_the_stored_backups_and_picks_the_one_at_the_point() {
     let vol_item = data.iter().find(|d| d.target == vol).unwrap();
     assert_eq!(
         vol_item.data,
-        Data::Empty,
-        "a volume with no backup is listed"
+        Data::Unsupported,
+        "a volume is listed, but never restored"
     );
 }
 
@@ -189,6 +190,35 @@ async fn a_recovery_is_one_at_a_time_and_its_steps_are_recorded() {
     );
     assert!(steps.iter().all(|s| s.status == "pending"));
     assert!(steps[2].backup_id.is_some());
+
+    // Nobody else deploys the app while the recovery has steps for it, and the app is not
+    // moved from under a deployment that is still running on the lost server.
+    assert!(recovery_store::app_reserved(&pool, app).await.unwrap());
+    let digest = format!("sha256:{}", "a".repeat(64));
+    assert!(matches!(
+        apps::begin_deployment(&pool, app, &digest, "key-other-01", user)
+            .await
+            .unwrap(),
+        apps::Begin::Busy
+    ));
+    let apps::Begin::Started(dep) =
+        apps::begin_recovery_deployment(&pool, app, &digest, "key-recov-01", user)
+            .await
+            .unwrap()
+    else {
+        panic!("the recovery's own deploy is not held back");
+    };
+    assert_eq!(
+        recovery_store::move_app(&pool, app, lost, new, 3600)
+            .await
+            .unwrap(),
+        Moved::Busy
+    );
+    sqlx::query("UPDATE deployments SET status = 'failed' WHERE id = $1")
+        .bind(dep)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // The app and its backup target move together, and a repeat is recognised.
     assert_eq!(
