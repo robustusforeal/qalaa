@@ -200,7 +200,19 @@ pub struct TargetSpec {
     pub failing: bool,
 }
 
-pub const TARGETS: [TargetSpec; 4] = [
+/// A daily volume backup of the data an app keeps on its server.
+const fn volume(app: &'static str, name: &'static str) -> TargetSpec {
+    TargetSpec {
+        app,
+        name,
+        kind: "volume",
+        hourly: false,
+        failing: false,
+    }
+}
+
+/// Every server has at least one target, so no row of the servers table says "Never".
+pub const TARGETS: [TargetSpec; 12] = [
     TargetSpec {
         app: "orders-db",
         name: "nightly",
@@ -229,6 +241,14 @@ pub const TARGETS: [TargetSpec; 4] = [
         hourly: false,
         failing: false,
     },
+    volume("search", "index"),
+    volume("admin-portal", "files"),
+    volume("blog", "content"),
+    volume("image-resizer", "originals"),
+    volume("mobile-api", "media"),
+    volume("sessions-cache", "snapshot"),
+    volume("webhooks-relay", "queue"),
+    volume("billing-worker", "spool"),
 ];
 
 /// The app whose health rule is firing.

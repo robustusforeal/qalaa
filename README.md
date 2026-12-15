@@ -20,7 +20,15 @@
 
 Qalaa is for people who run their own Docker servers and want a web panel to deploy, roll back, back up and watch their apps, without installing an agent on those servers and without handing control to a hosted service. The panel and the reverse proxy are written in Rust.
 
-<!-- Demo screenshots go here once they exist (see docs/demo.md for the read-only demo mode). No image links until the files are in docs/assets. -->
+<p align="center">
+  <img src="docs/assets/demo/home-en.webp" alt="Qalaa home page: servers, load, services and backups at a glance" width="49%">
+  <img src="docs/assets/demo/home-ar.webp" alt="The same home page in Arabic, laid out right to left" width="49%">
+</p>
+<p align="center">
+  <img src="docs/assets/demo/servers-en.webp" alt="Servers table with load, services and last backup" width="49%">
+  <img src="docs/assets/demo/search-en.webp" alt="Quick search across servers, apps and domains" width="49%">
+</p>
+<p align="center"><sub>Captured from the read-only demo mode with made-up data (see <a href="docs/demo.md">docs/demo.md</a>).</sub></p>
 
 ## Why Qalaa
 

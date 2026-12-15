@@ -42,7 +42,7 @@ Registry pulls, git clones and webhooks to a git host all run on a target server
 
 ## Sample data (phase 2)
 
-The content lives in one file, `crates/qalaa-core/src/demo/content.rs`: 12 servers in 3 regions, 15 apps (one failed, one deploying, three managed databases), domains with certificates, four backup targets with 30 days of history (the newest backups of one fail), a firing monitor, alert channels, a status page and 30 days of activity. Every host ends in `.demo.invalid`, a reserved name that no lookup can resolve. Every key, token and password is random, made at seed time with the panel's own vault. None is written in the source, and nothing real is ever stored.
+The content lives in one file, `crates/qalaa-core/src/demo/content.rs`: 12 servers in 3 regions, 15 apps (one failed, one deploying, three managed databases), domains with certificates, twelve backup targets (at least one on every server) with 30 days of history (the newest backups of one fail), a firing monitor, alert channels, a status page and 30 days of activity. Every host ends in `.demo.invalid`, a reserved name that no lookup can resolve. Every key, token and password is random, made at seed time with the panel's own vault. None is written in the source, and nothing real is ever stored.
 
 On the home page "Needs attention" shows two items: the failed backup and the app whose health monitor fires.
 
