@@ -152,6 +152,16 @@ impl Recorded {
 }
 
 pub(super) async fn run_job(st: AppState, job: Job) {
+    run_job_with(st, job, false).await;
+}
+
+/// The same run for a recovery: with `hold` the container is started and health checked,
+/// but no proxy route is pointed at it. The recovery switches the domains itself, last.
+pub(super) async fn run_job_held(st: AppState, job: Job) {
+    run_job_with(st, job, true).await;
+}
+
+async fn run_job_with(st: AppState, job: Job, hold: bool) {
     let resource = format!("app:{}", job.app.id);
     match apps::mark_running(&st.pool, job.dep).await {
         Ok(true) => {}
@@ -163,7 +173,7 @@ pub(super) async fn run_job(st: AppState, job: Job) {
     let container = AppName::parse(&job.app.name)
         .map(|n| n.container_for(job.dep))
         .unwrap_or_default();
-    let (ok, res) = execute(&st, &job, &container).await;
+    let (ok, res) = execute(&st, &job, &container, hold).await;
     let finish = Finish {
         id: job.dep,
         app: job.app.id,
@@ -226,40 +236,56 @@ struct ProxySwitch<'a> {
     st: &'a AppState,
     job: &'a Job,
     docker: &'a SshDocker,
+    hold: bool,
+}
+
+/// Points the server's proxy at `container` for `app` and records it as the app's current
+/// container. The error is the audit label and the reason.
+pub(super) async fn apply_routes(
+    st: &AppState,
+    docker: &SshDocker,
+    app: Uuid,
+    server: Uuid,
+    container: &str,
+) -> Result<String, (&'static str, String)> {
+    let _one_at_a_time = st.proxy_locks.lock(server).await;
+    let overrides = HashMap::from([(app, container.to_owned())]);
+    let done = tokio::time::timeout(
+        PROXY_TIMEOUT,
+        proxy_apply::apply(&st.pool, docker, server, &overrides),
+    )
+    .await;
+    let applied = match done {
+        Ok(Ok(a)) => a,
+        Ok(Err(e)) => return Err(("failed", e.to_string())),
+        Err(_) => return Err(("timeout", "timed out".into())),
+    };
+    // Recorded now, not only when the deploy finishes, so a proxy change made by
+    // another app on this server a moment later already sees the new container.
+    if let Err(e) = proxy_store::set_current_container(&st.pool, app, container).await {
+        tracing::error!("current container of app {app} not recorded: {e}");
+    }
+    Ok(format!("{applied:?}"))
 }
 
 impl Switch for ProxySwitch<'_> {
     async fn switch_to(&self, container: &str) -> Result<(), String> {
-        let app = &self.job.app;
-        let _one_at_a_time = self.st.proxy_locks.lock(app.server_id).await;
-        let overrides = HashMap::from([(app.id, container.to_owned())]);
-        let done = tokio::time::timeout(
-            PROXY_TIMEOUT,
-            proxy_apply::apply(&self.st.pool, self.docker, app.server_id, &overrides),
-        )
-        .await;
-        let resource = format!("app:{}", app.id);
-        let applied = match done {
-            Ok(Ok(a)) => a,
-            Ok(Err(e)) => {
-                self.audit_apply(&resource, Outcome::Failure, "failed")
-                    .await;
-                return Err(e.to_string());
-            }
-            Err(_) => {
-                self.audit_apply(&resource, Outcome::Failure, "timeout")
-                    .await;
-                return Err("timed out".into());
-            }
-        };
-        // Recorded now, not only when the deploy finishes, so a proxy change made by
-        // another app on this server a moment later already sees the new container.
-        if let Err(e) = proxy_store::set_current_container(&self.st.pool, app.id, container).await {
-            tracing::error!("current container of app {} not recorded: {e}", app.id);
+        if self.hold {
+            return Ok(());
         }
-        self.audit_apply(&resource, Outcome::Success, &format!("{applied:?}"))
-            .await;
-        Ok(())
+        let app = &self.job.app;
+        let resource = format!("app:{}", app.id);
+        match apply_routes(self.st, self.docker, app.id, app.server_id, container).await {
+            Ok(applied) => {
+                self.audit_apply(&resource, Outcome::Success, &applied)
+                    .await;
+                Ok(())
+            }
+            Err((label, why)) => {
+                self.audit_apply(&resource, Outcome::Failure, label).await;
+                Err(why)
+            }
+        }
     }
 }
 
@@ -277,7 +303,7 @@ impl ProxySwitch<'_> {
     }
 }
 
-async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) {
+async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool, Recorded) {
     let app = &job.app;
     let Ok(repo) = ImageRepo::parse(&app.image_repo) else {
         return (
@@ -336,6 +362,7 @@ async fn execute(st: &AppState, job: &Job, container: &str) -> (bool, Recorded) 
         st,
         job,
         docker: &docker,
+        hold,
     };
     let timing = Timing {
         health_timeout: Duration::from_secs(health.timeout_secs.into()),

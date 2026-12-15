@@ -164,3 +164,6 @@ uploads, because an upload cut off by a crash leaves its parts behind.
   major version as the database.
 * The restore drill proves the dump restores and has rows. It does not prove the data is
   right.
+
+To bring every app of a lost server back on another server from these backups, see
+[recovery.md](recovery.md).

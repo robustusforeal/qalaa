@@ -139,6 +139,26 @@ async fn a_bad_cleanup_schedule_is_refused_before_the_database() {
     }
 }
 
+/// Recovering a server is the owner's alone: an administrator or a viewer is refused on
+/// every one of its pages before any query.
+#[tokio::test]
+async fn only_the_owner_reaches_the_recovery_pages() {
+    let server = Uuid::new_v4();
+    let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
+    for role in [Role::Admin, Role::Viewer] {
+        for req in [
+            get(format!("/servers/{server}/recover")),
+            post(&format!("/servers/{server}/recover/plan"), "to=x&point="),
+            post(&format!("/servers/{server}/recover"), "to=x&confirm=x"),
+        ] {
+            assert_eq!(status(role, req).await, StatusCode::FORBIDDEN, "{role:?}");
+        }
+    }
+    // Past the role gate the owner meets the missing database, not a refusal.
+    let s = status(Role::Owner, get(format!("/servers/{server}/recover"))).await;
+    assert_ne!(s, StatusCode::FORBIDDEN);
+}
+
 /// The pages build some keys at run time (`security.fix.<check>`, `jobs.code.<code>`), which
 /// the key scanner cannot see. Each one must exist in both languages.
 #[test]
@@ -190,6 +210,22 @@ fn every_key_built_at_run_time_is_translated() {
     ] {
         keys.push(k.to_owned());
     }
+    for c in qalaa_core::recovery::CODES {
+        keys.push(format!("recover.code.{c}"));
+    }
+    for c in qalaa_core::backup::job::CODES {
+        keys.push(format!("backups.code.{c}"));
+    }
+    for k in qalaa_core::recovery::StepKind::ALL {
+        keys.push(format!("recover.step.{}", k.as_str()));
+    }
+    for s in ["pending", "running", "ok", "failed", "skipped"] {
+        keys.push(format!("recover.step_status.{s}"));
+    }
+    for s in ["running", "finished"] {
+        keys.push(format!("recover.state.{s}"));
+    }
+    keys.push("recover.invalid.same_server".to_owned());
     for m in qalaa_core::monitor::RULE_METRICS {
         keys.push(format!("metric.{m}"));
     }

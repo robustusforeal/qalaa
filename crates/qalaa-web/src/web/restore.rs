@@ -35,17 +35,31 @@ pub(super) fn name_matches(typed: &str, app: &str) -> bool {
 /// Owner, fully signed in and re-authenticated within the window. Otherwise the answer to
 /// send instead: 403, or the re-authentication form that comes back to this page.
 async fn gate<'a>(st: &AppState, cx: &'a Ctx, id: Uuid) -> Result<&'a Authed, Response> {
-    let a = authorize(st, cx, Action::RestoreBackups, &format!("backup:{id}")).await?;
+    owner_gate(
+        st,
+        cx,
+        &format!("backup:{id}"),
+        &format!("/backups/files/{id}/restore"),
+    )
+    .await
+}
+
+/// The same gate for every restore-like action: the owner, re-authenticated recently, or
+/// the answer to send instead. `next` is where the re-authentication form comes back to.
+pub(super) async fn owner_gate<'a>(
+    st: &AppState,
+    cx: &'a Ctx,
+    resource: &str,
+    next: &str,
+) -> Result<&'a Authed, Response> {
+    let a = authorize(st, cx, Action::RestoreBackups, resource).await?;
     match store::reauth_age_secs(&st.pool, &a.id_hash).await {
         Ok(age) => match terminal::guard(a.info.role, age) {
             Ok(()) => Ok(a),
             Err(Deny::NotOwner) => Err(forbidden(cx.locale)),
-            Err(Deny::NeedReauth) => Err(super::terminal::reauth_page(
-                cx,
-                &format!("/backups/files/{id}/restore"),
-                None,
-                StatusCode::OK,
-            )),
+            Err(Deny::NeedReauth) => {
+                Err(super::terminal::reauth_page(cx, next, None, StatusCode::OK))
+            }
         },
         Err(e) => {
             tracing::error!("re-authentication age not read: {e}");

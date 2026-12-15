@@ -393,6 +393,49 @@ async fn run_create(st: AppState, job: CreateJob) {
     .await;
 }
 
+/// Creates a database container again on `server` (a recovery): the same engine, name and
+/// sealed password as before, through the same flow as a new database. Returns the
+/// container name once the engine accepts connections.
+pub(super) async fn recreate(
+    st: &AppState,
+    id: Uuid,
+    server: ServerRecord,
+) -> Result<String, (&'static str, String)> {
+    let unreadable = |what: &str, e: &dyn std::fmt::Display| {
+        tracing::error!("recreate database {id}: {what}: {e}");
+        ("internal", what.to_owned())
+    };
+    let row = store_db::get(&st.pool, id)
+        .await
+        .map_err(|e| unreadable("the database record could not be read", &e))?
+        .ok_or(("no_app", "the database no longer exists".to_owned()))?;
+    let app = apps::get_app(&st.pool, id)
+        .await
+        .map_err(|e| unreadable("the app record could not be read", &e))?
+        .ok_or(("no_app", "the app no longer exists".to_owned()))?;
+    let env = apps::open_env(&st.vault, id, &app.env_enc)
+        .map_err(|e| unreadable("the stored environment cannot be decrypted", &e))?;
+    let container = database::container_name(&row.name);
+    let job = CreateJob {
+        id,
+        name: row.name,
+        engine: row.engine,
+        server,
+        env,
+        actor: None,
+    };
+    run_create(st.clone(), job).await;
+    match store_db::get(&st.pool, id).await {
+        Ok(Some(r)) if r.status == Status::Running => Ok(container),
+        Ok(Some(r)) => Err((
+            "deploy_failed",
+            r.error_code.unwrap_or_else(|| "not running".to_owned()),
+        )),
+        Ok(None) => Err(("no_app", "the database no longer exists".to_owned())),
+        Err(e) => Err(unreadable("the database status could not be read", &e)),
+    }
+}
+
 async fn create_flow(docker: &SshDocker, job: &CreateJob) -> Result<(), Failed> {
     let e = job.engine;
     let fail = |code, detail: String| Failed {

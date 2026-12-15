@@ -22,6 +22,7 @@ pub mod limits;
 pub mod monitor;
 pub mod proxy_config;
 pub mod ratelimit;
+pub mod recovery;
 pub mod role;
 pub mod runtime;
 pub mod search;
@@ -75,6 +76,8 @@ pub mod proxy_access;
 pub mod proxy_apply;
 #[cfg(feature = "db")]
 pub mod proxy_store;
+#[cfg(feature = "db")]
+pub mod recovery_store;
 #[cfg(feature = "db")]
 pub mod security_store;
 #[cfg(feature = "db")]
