@@ -8,7 +8,7 @@ CREATE TABLE auto_rollback (
     app_id       UUID PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
     enabled      BOOLEAN NOT NULL DEFAULT false,
     -- How long the new version is watched after the deploy.
-    watch_secs   INTEGER NOT NULL DEFAULT 300 CHECK (watch_secs BETWEEN 60 AND 3600),
+    watch_secs   INTEGER NOT NULL DEFAULT 300 CHECK (watch_secs BETWEEN 120 AND 3600),
     -- The share of failed health probes (percent) at which the previous version comes back.
     fail_percent SMALLINT NOT NULL DEFAULT 50 CHECK (fail_percent BETWEEN 1 AND 100)
 );

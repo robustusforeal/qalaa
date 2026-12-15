@@ -466,21 +466,22 @@ pub async fn switch_server(
     Ok(Moved::Yes)
 }
 
-/// How the newest backup of `target` that ended at or after `since` (unix seconds) ended:
+/// How the newest backup of `target` that ended at or after `since_ms` (unix milliseconds)
+/// ended: whole seconds would let a backup that failed a moment before the request count:
 /// `Some(Ok(()))` succeeded, `Some(Err(code))` failed, `None` nothing has ended yet.
 pub async fn backup_outcome(
     pool: &PgPool,
     target: Uuid,
-    since: i64,
+    since_ms: i64,
 ) -> Result<Option<Result<(), String>>, sqlx::Error> {
     let row = sqlx::query(
         "SELECT status, error_code FROM backups
           WHERE target_id = $1 AND status IN ('succeeded', 'failed')
-            AND finished_at >= to_timestamp($2::double precision)
+            AND finished_at >= to_timestamp($2::double precision / 1000.0)
           ORDER BY finished_at DESC LIMIT 1",
     )
     .bind(target)
-    .bind(since as f64)
+    .bind(since_ms as f64)
     .fetch_optional(pool)
     .await?;
     row.map(|r| {

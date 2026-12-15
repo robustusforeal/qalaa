@@ -9,7 +9,9 @@
 /// Every i18n key a validator in this module can return. A test checks each one exists.
 pub const ERROR_KEYS: &[&str] = &["autorollback.invalid.watch", "autorollback.invalid.percent"];
 
-pub const WATCH_MIN: u32 = 60;
+/// The monitor probes an app once a minute and a verdict needs MIN_PROBES, so a shorter watch
+/// could end before it ever had enough probes.
+pub const WATCH_MIN: u32 = 120;
 pub const WATCH_MAX: u32 = 3600;
 pub const WATCH_DEFAULT: u32 = 300;
 pub const PERCENT_DEFAULT: u8 = 50;
@@ -129,9 +131,9 @@ mod tests {
     #[test]
     fn settings_are_bounded() {
         assert_eq!(parse_watch(" 300 "), Ok(300));
-        assert_eq!(parse_watch("60"), Ok(60));
+        assert_eq!(parse_watch("120"), Ok(120));
         assert_eq!(parse_watch("3600"), Ok(3600));
-        for bad in ["59", "3601", "0", "-5", "", "x", "1.5"] {
+        for bad in ["119", "3601", "0", "-5", "", "x", "1.5"] {
             assert_eq!(parse_watch(bad), Err("autorollback.invalid.watch"), "{bad}");
         }
         assert_eq!(parse_percent("1"), Ok(1));

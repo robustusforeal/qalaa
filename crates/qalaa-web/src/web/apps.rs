@@ -490,7 +490,8 @@ pub async fn detail_get(
         ),
     );
     let deploy = if can_manage {
-        let offer = a.info.role == Role::Owner && super::approvals::frozen_now(&st, id).await;
+        let offer = a.info.role == Role::Owner
+            && super::approvals::frozen_now(&st, id).await.unwrap_or(false);
         format!(
             "<h3>{}</h3>{}",
             esc(&t(l, "deploy.title")),

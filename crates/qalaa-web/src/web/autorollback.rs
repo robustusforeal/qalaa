@@ -67,7 +67,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             "watch",
             "number",
             &w.watch_secs.to_string(),
-            "required min=\"60\" max=\"3600\"",
+            "required min=\"120\" max=\"3600\"",
         ),
         field(
             l,
@@ -143,12 +143,26 @@ pub async fn set_post(
 
 // ---- the watch -----------------------------------------------------------------------
 
-/// Starts the watch of a deploy that just succeeded. Returns at once.
-pub(super) fn watch_after_deploy(st: &AppState, app: Uuid, dep: Uuid, digest: &Digest) {
-    tokio::spawn(watch(st.clone(), app, dep, digest.as_str().to_owned()));
+/// Starts the watch of a deploy that just succeeded. Returns at once. The watch belongs to
+/// the container this deploy started: a later deploy of the same image has another container,
+/// so an old watch never judges, or rolls back, a newer one.
+pub(super) fn watch_after_deploy(
+    st: &AppState,
+    app: Uuid,
+    dep: Uuid,
+    digest: &Digest,
+    container: &str,
+) {
+    let (digest, container) = (digest.as_str().to_owned(), container.to_owned());
+    tokio::spawn(watch(st.clone(), app, dep, digest, container));
 }
 
-async fn watch(st: AppState, app_id: Uuid, dep: Uuid, digest: String) {
+/// Whether the app still runs the container this watch belongs to.
+fn still_current(app: &AppRecord, container: &str) -> bool {
+    app.current_container.as_deref() == Some(container)
+}
+
+async fn watch(st: AppState, app_id: Uuid, dep: Uuid, digest: String, container: String) {
     let w = match store_of::get(&st.pool, app_id).await {
         Ok(w) if w.enabled => w,
         Ok(_) => return,
@@ -164,25 +178,39 @@ async fn watch(st: AppState, app_id: Uuid, dep: Uuid, digest: String) {
     loop {
         tokio::time::sleep(TICK).await;
         let elapsed = started.elapsed();
+        // The time is up even if reads kept failing: a late rollback is not this watch's.
+        let over = elapsed >= Duration::from_secs(u64::from(w.watch_secs));
         // Someone deployed or rolled back meanwhile: this version is not the one to judge.
         let app = match apps::get_app(&st.pool, app_id).await {
-            Ok(Some(a)) if a.pinned_digest == digest => a,
+            Ok(Some(a)) if still_current(&a, &container) => a,
             Ok(_) => return,
             Err(e) => {
                 tracing::error!("auto rollback watch of app {app_id}: app not read: {e}");
+                if over {
+                    return;
+                }
                 continue;
             }
         };
         match probes_since(&st, app_id, elapsed.as_secs()).await {
             Ok(probes) => {
                 if let Verdict::RollBack { failed, total } = autorollback::decide(&probes, &w) {
-                    roll_back(&st, app, dep, &digest, target, (failed, total), &w).await;
+                    roll_back(
+                        &st,
+                        app,
+                        dep,
+                        (&digest, &container),
+                        target,
+                        (failed, total),
+                        &w,
+                    )
+                    .await;
                     return;
                 }
             }
             Err(e) => tracing::error!("auto rollback watch of app {app_id}: probes not read: {e}"),
         }
-        if elapsed >= Duration::from_secs(u64::from(w.watch_secs)) {
+        if over {
             return;
         }
     }
@@ -209,7 +237,7 @@ async fn roll_back(
     st: &AppState,
     app: AppRecord,
     dep: Uuid,
-    bad_digest: &str,
+    (bad_digest, container): (&str, &str),
     target: DeploymentRow,
     (failed, total): (usize, usize),
     w: &Watch,
@@ -238,6 +266,13 @@ async fn roll_back(
             return;
         }
     };
+    // Read again right before the rollback is reserved: if the app moved on to another
+    // container meanwhile, this watch has nothing to undo. A deploy that is only starting
+    // is refused as busy by the reservation itself.
+    match apps::get_app(&st.pool, app.id).await {
+        Ok(Some(now)) if still_current(&now, container) => {}
+        _ => return,
+    }
     // The deploy id is the idempotency key: one version can cause one automatic rollback.
     let key = format!("auto-{dep}");
     match apps::begin_rollback(
@@ -263,22 +298,19 @@ async fn roll_back(
             )
             .await;
             let env = apps::open_env(&st.vault, app.id, &app.env_enc).unwrap_or_default();
-            alerts::spawn_failure(
-                st,
-                FailureAlert {
-                    kind: Kind::AutoRollback,
-                    app_id: app.id,
-                    app: app.name.clone(),
-                    server: server.name.clone(),
-                    digest: bad_digest.to_owned(),
-                    code: "health_failed".to_owned(),
-                    error: format!(
-                        "{failed} of {total} health probes failed; back to {}",
-                        target.digest
-                    ),
-                },
-                env,
-            );
+            let done = FailureAlert {
+                kind: Kind::AutoRollback,
+                app_id: app.id,
+                app: app.name.clone(),
+                server: server.name.clone(),
+                digest: bad_digest.to_owned(),
+                code: "health_failed".to_owned(),
+                error: format!(
+                    "{failed} of {total} health probes failed; back to {}",
+                    target.digest
+                ),
+            };
+            let app_id = app.id;
             let job = Job {
                 app,
                 server,
@@ -288,6 +320,17 @@ async fn roll_back(
                 rollback_of: Some(target.id),
             };
             run_job(st.clone(), job).await;
+            // The mail says the app is back only once it is: a rollback that failed has its
+            // own failure mail from un_job, which this one must not use up.
+            let back = apps::list_deployments(&st.pool, app_id, 5)
+                .await
+                .is_ok_and(|rows| {
+                    rows.iter()
+                        .any(|d| d.id == rb && d.status == apps::DeployStatus::Succeeded)
+                });
+            if back {
+                alerts::spawn_failure(st, done, env);
+            }
         }
         // Another deploy holds the app, or this one already rolled back: nothing to do.
         Ok(_) => {
@@ -326,6 +369,28 @@ mod tests {
             watch: watch.into(),
             percent: percent.into(),
         }
+    }
+
+    #[test]
+    fn a_watch_belongs_to_the_container_it_started_with() {
+        let mut app = AppRecord {
+            id: Uuid::nil(),
+            name: "web".into(),
+            server_id: Uuid::nil(),
+            server_name: String::new(),
+            image_repo: String::new(),
+            pinned_digest: String::new(),
+            internal_port: 80,
+            health_path: "/".into(),
+            env_enc: Vec::new(),
+            current_container: Some("qalaa-web-1".into()),
+        };
+        assert!(still_current(&app, "qalaa-web-1"));
+        // The same image deployed again runs in another container: the old watch stops.
+        app.current_container = Some("qalaa-web-2".into());
+        assert!(!still_current(&app, "qalaa-web-1"));
+        app.current_container = None;
+        assert!(!still_current(&app, "qalaa-web-1"));
     }
 
     #[test]

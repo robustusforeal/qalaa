@@ -8,7 +8,7 @@ previous good version again and sends an alert.
 
 App page, **Automatic rollback** (Owner and Administrator). It is off by default, per app.
 
-- **Watch time** after a successful deploy: 60 to 3600 seconds (default 300).
+- **Watch time** after a successful deploy: 120 to 3600 seconds (default 300; the monitor probes once a minute, so a shorter watch could not collect enough probes).
 - **Failed health probes** that trigger the rollback: 1 to 100 percent (default 50).
 
 ## What it does
@@ -23,8 +23,10 @@ App page, **Automatic rollback** (Owner and Administrator). It is off by default
    per-app exclusion, the same pull, health check, proxy switch and stop of the bad container.
    It is audited as `deploy.auto_rollback` with the reason (`health`), the counts and both
    digests, and an alert mail is sent. A rollback is never watched itself.
-4. The watch ends when the time is up, when the app no longer runs this version (someone
-   deployed or rolled back meanwhile), or after a rollback.
+4. The watch ends when the time is up (also if reads fail), when the app no longer runs the container
+   this deploy started (someone deployed or rolled back meanwhile, even the same image), or after a
+   rollback. The alert mail goes out once the rollback has succeeded; a failed rollback has its
+   own failure mail.
 
 ## Limits
 

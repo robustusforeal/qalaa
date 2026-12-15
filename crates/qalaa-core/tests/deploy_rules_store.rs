@@ -5,7 +5,8 @@
 
 mod common;
 
-use common::{DIGEST_A, new_app, pool};
+use common::{DIGEST_A, DIGEST_B, new_app, pool};
+use qalaa_core::apps;
 use qalaa_core::autorollback::Watch;
 use qalaa_core::autorollback_store as watch_store;
 use qalaa_core::deploy_gate::Policy;
@@ -55,14 +56,14 @@ async fn a_second_user_approves_once_and_the_requester_cannot() {
     let (app, _) = new_app(&pool, &[]).await;
     let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
 
-    let Requested::New(id) = gate::request(&pool, app, DIGEST_A, alice, 24, false)
+    let Requested::New(id) = gate::request(&pool, app, DIGEST_A, alice, 24, false, "key-0001")
         .await
         .unwrap()
     else {
         panic!("the first request is new");
     };
     assert_eq!(
-        gate::request(&pool, app, DIGEST_A, bob, 24, false)
+        gate::request(&pool, app, DIGEST_A, bob, 24, false, "key-0002")
             .await
             .unwrap(),
         Requested::Existing(id),
@@ -103,7 +104,7 @@ async fn the_requester_can_withdraw_and_a_late_approval_is_refused() {
     let (app, _) = new_app(&pool, &[]).await;
     let (alice, bob) = (Uuid::new_v4(), Uuid::new_v4());
 
-    let Requested::New(id) = gate::request(&pool, app, DIGEST_A, alice, 24, true)
+    let Requested::New(id) = gate::request(&pool, app, DIGEST_A, alice, 24, true, "key-0001")
         .await
         .unwrap()
     else {
@@ -115,7 +116,7 @@ async fn the_requester_can_withdraw_and_a_late_approval_is_refused() {
     assert!(done.override_freeze);
     assert_eq!(done.status, "refused");
 
-    let Requested::New(late) = gate::request(&pool, app, DIGEST_A, alice, 24, false)
+    let Requested::New(late) = gate::request(&pool, app, DIGEST_A, alice, 24, false, "key-0001")
         .await
         .unwrap()
     else {
@@ -138,9 +139,34 @@ async fn the_requester_can_withdraw_and_a_late_approval_is_refused() {
         "expired"
     );
     assert!(matches!(
-        gate::request(&pool, app, DIGEST_A, alice, 24, false)
+        gate::request(&pool, app, DIGEST_A, alice, 24, false, "key-0001")
             .await
             .unwrap(),
         Requested::New(_)
     ));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn another_digest_is_not_taken_for_the_waiting_request_and_its_key_is_kept() {
+    let pool = pool().await;
+    let (app, _) = new_app(&pool, &[]).await;
+    let alice = Uuid::new_v4();
+    let Requested::New(id) = gate::request(&pool, app, DIGEST_A, alice, 24, false, "key-keep-01")
+        .await
+        .unwrap()
+    else {
+        panic!("new");
+    };
+    assert_eq!(
+        gate::request(&pool, app, DIGEST_B, alice, 24, false, "key-keep-02")
+            .await
+            .unwrap(),
+        Requested::Different(id)
+    );
+    assert_eq!(
+        gate::get(&pool, id).await.unwrap().unwrap().idempotency_key,
+        "key-keep-01"
+    );
+    assert!(!apps::key_used(&pool, app, "key-keep-01").await.unwrap());
 }

@@ -376,20 +376,20 @@ async fn a_move_runs_on_the_same_checklist_and_flips_the_app_with_its_container(
 
     // The fresh backup is the first one that ended at or after the step began.
     assert!(
-        recovery_store::backup_outcome(&pool, target, 4_000)
+        recovery_store::backup_outcome(&pool, target, 4_000_000)
             .await
             .unwrap()
             .is_none()
     );
     backup_at(&pool, target, 4_500, true).await;
     assert_eq!(
-        recovery_store::backup_outcome(&pool, target, 4_000)
+        recovery_store::backup_outcome(&pool, target, 4_000_000)
             .await
             .unwrap(),
         Some(Ok(()))
     );
     assert!(
-        recovery_store::backup_outcome(&pool, target, 5_000)
+        recovery_store::backup_outcome(&pool, target, 5_000_000)
             .await
             .unwrap()
             .is_none(),
@@ -405,7 +405,7 @@ async fn a_move_runs_on_the_same_checklist_and_flips_the_app_with_its_container(
     .await
     .unwrap();
     assert_eq!(
-        recovery_store::backup_outcome(&pool, target, 5_000)
+        recovery_store::backup_outcome(&pool, target, 5_000_000)
             .await
             .unwrap(),
         Some(Err("upload_failed".to_owned()))

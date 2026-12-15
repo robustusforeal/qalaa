@@ -104,6 +104,11 @@ impl ApiError {
         "approval_required",
         "A second user must approve this deploy in the panel before it starts.",
     );
+    const OTHER_PENDING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "approval_pending",
+        "Another deploy of this app already waits for approval. Decide it first.",
+    );
     const KEY_REUSED: Self = Self::new(
         StatusCode::CONFLICT,
         "idempotency_key_reused",
@@ -522,8 +527,19 @@ async fn deploy_post(
     )?;
     let (app, server) = load_app(&st, id).await?;
     // The same rules as the deploy button. A token cannot override a freeze window.
-    match approvals::check(&st, id, &digest, p.user, Some((p.user, p.role)), false).await {
+    match approvals::check(
+        &st,
+        id,
+        &digest,
+        p.user,
+        Some((p.user, p.role)),
+        false,
+        &key,
+    )
+    .await
+    {
         Ok(Verdict::Go) => {}
+        Ok(Verdict::OtherPending) => return Err(ApiError::OTHER_PENDING),
         Ok(Verdict::Frozen) => return Err(ApiError::FROZEN),
         Ok(Verdict::Pending(_)) => return Err(ApiError::APPROVAL_REQUIRED),
         Err(e) => {

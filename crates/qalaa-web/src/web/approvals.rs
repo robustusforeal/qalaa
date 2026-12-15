@@ -40,10 +40,15 @@ pub(super) enum Verdict {
     Frozen,
     /// It waits for a second person; the id is the request.
     Pending(Uuid),
+    /// The app already has a request waiting for another digest. It is not replaced and this
+    /// one is not queued: decide the first, then ask again.
+    OtherPending,
 }
 
 /// The one gate every way of starting a deploy passes. It audits what it decides, except a
-/// plain `Go`, which the caller audits as the deploy start.
+/// plain `Go`, which the caller audits as the deploy start. `key` is the idempotency key the
+/// deploy will start under: a retry whose deploy already exists goes straight to the replay,
+/// and an approved request starts under the key of the request that asked.
 pub(super) async fn check(
     st: &AppState,
     app: Uuid,
@@ -51,7 +56,11 @@ pub(super) async fn check(
     user: Uuid,
     actor: Option<(Uuid, Role)>,
     override_asked: bool,
+    key: &str,
 ) -> Result<Verdict, sqlx::Error> {
+    if apps::key_used(&st.pool, app, key).await? {
+        return Ok(Verdict::Go);
+    }
     let policy = gate_store::get_policy(&st.pool, app).await?;
     let owner = actor.is_some_and(|(_, r)| r == Role::Owner);
     let resource = format!("app:{app}");
@@ -89,11 +98,13 @@ pub(super) async fn check(
                 user,
                 policy.approval_hours,
                 override_freeze,
+                key,
             )
             .await?;
             let (id, new) = match asked {
                 Requested::New(id) => (id, true),
                 Requested::Existing(id) => (id, false),
+                Requested::Different(_) => return Ok(Verdict::OtherPending),
             };
             if new {
                 audit(
@@ -217,15 +228,11 @@ fn policy_form(cx: &Ctx, app: &AppRecord, p: &Policy) -> String {
     form(&format!("/apps/{}/deploy-policy", app.id), &cx.csrf, &inner)
 }
 
-/// True when a freeze window applies right now.
-pub(super) async fn frozen_now(st: &AppState, app: Uuid) -> bool {
-    match gate_store::get_policy(&st.pool, app).await {
-        Ok(p) => deploy_gate::frozen(&p, now_secs()),
-        Err(e) => {
-            tracing::error!("deploy rules of app {app} unreadable: {e}");
-            false
-        }
-    }
+/// True when a freeze window applies right now. An unreadable rule is an error, never "no
+/// freeze": a handler that starts a deploy must refuse when it cannot tell.
+pub(super) async fn frozen_now(st: &AppState, app: Uuid) -> Result<bool, sqlx::Error> {
+    let p = gate_store::get_policy(&st.pool, app).await?;
+    Ok(deploy_gate::frozen(&p, now_secs()))
 }
 
 pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, me: &Authed) -> String {
@@ -365,7 +372,14 @@ pub async fn approve_post(
     };
     // A freeze that began while the request waited holds it back, unless an Owner asked for
     // the override when requesting.
-    if !request.override_freeze && frozen_now(&st, id).await {
+    let frozen = match frozen_now(&st, id).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::error!("deploy rules of app {id} unreadable: {e}");
+            return internal(l);
+        }
+    };
+    if !request.override_freeze && frozen {
         audit(
             &st,
             who(a),
@@ -418,7 +432,13 @@ pub async fn approve_post(
             return internal(l);
         }
     }
-    let key = format!("approval-{aid}");
+    // The deploy starts under the key of the request that asked, so a retry of that request
+    // finds it. A request that came with no key falls back to the approval's id.
+    let key = if request.idempotency_key.is_empty() {
+        format!("approval-{aid}")
+    } else {
+        request.idempotency_key.clone()
+    };
     match apps::begin_deployment(&st.pool, id, digest.as_str(), &key, request.requested_by).await {
         Ok(Begin::Started(dep)) => {
             audit(

@@ -23,7 +23,7 @@ use qalaa_core::{database_store, health_store};
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::{now_secs, prepare, server_of};
+use super::backup_worker::{prepare, server_of};
 use super::common::audit;
 use super::databases;
 use super::deploy::{self, Job};
@@ -550,13 +550,19 @@ async fn switch_domains(
     Ok(Done::Ok(None))
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
 /// A move, first step: a fresh backup of one target on the old server, so the copy is current.
 /// Waits for the backup worker, which runs it like any "back up now".
 async fn backup_first(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, Failed> {
     let target = s
         .target_id
         .ok_or_else(|| fail("internal", "the step has no target"))?;
-    let since = now_secs();
+    let since = now_ms();
     // False means a backup of this target is already waiting or running: that one counts.
     backups::enqueue_backup_now(&st.pool, target, rec.requested_by)
         .await
@@ -588,6 +594,9 @@ async fn switch_move(
     let (app, server) = on_new_server(st, rec, s.app_id).await?;
     let container = container.ok_or_else(|| fail("internal", "no container to route to"))?;
     let (from, to) = (rec.from_server_id, rec.to_server_id);
+    // No other change of the old server's routes may rebuild them from the record while the
+    // app is recorded on the new server, or a put-back would not bring its routes back.
+    let _old_routes = st.proxy_locks.lock(from).await;
     // Taken up again after the flip: the container now recorded is the new one.
     let old = (app.server_id == from)
         .then(|| app.current_container.clone())
@@ -614,10 +623,19 @@ async fn switch_move(
     )
     .await;
     if let Err((_, why)) = applied {
-        if let Err(e) =
-            recovery_store::switch_server(&st.pool, app.id, to, from, old.as_deref(), 0).await
-        {
-            tracing::error!("move {}: the app could not be put back: {e}", rec.id);
+        // Put back with retries: a record left on the new server would strand the app.
+        let back = retried(rec.id, "the app was not put back", || {
+            recovery_store::switch_server(&st.pool, app.id, to, from, old.as_deref(), 0)
+        })
+        .await;
+        if back != Some(Moved::Yes) {
+            tracing::error!("move {}: the app could not be put back: {back:?}", rec.id);
+            return Err(fail(
+                "internal",
+                format!(
+                    "{why}; the app is still recorded on the new server and must be moved back by hand"
+                ),
+            ));
         }
         return Err(fail("proxy_failed", why));
     }

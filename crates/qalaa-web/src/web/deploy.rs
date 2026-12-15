@@ -96,8 +96,11 @@ pub async fn deploy_post(
         }
     };
     let ask = !f.override_freeze.is_empty();
-    match approvals::check(&st, id, &digest, a.info.user_id, who(a), ask).await {
+    match approvals::check(&st, id, &digest, a.info.user_id, who(a), ask, key).await {
         Ok(Verdict::Go) => {}
+        Ok(Verdict::OtherPending) => {
+            return refused(&cx, StatusCode::CONFLICT, "gate.other_pending");
+        }
         Ok(Verdict::Frozen) => return refused(&cx, StatusCode::CONFLICT, "gate.frozen"),
         Ok(Verdict::Pending(_)) => return redirect(&format!("/apps/{id}")),
         Err(e) => {
@@ -227,7 +230,7 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) {
         alert_failure(&st, &job, &res, rollback);
     } else if landed && !hold && !rollback {
         // A rollback is never watched: two bad versions must not bounce each other.
-        autorollback::watch_after_deploy(&st, job.app.id, job.dep, &job.digest);
+        autorollback::watch_after_deploy(&st, job.app.id, job.dep, &job.digest, &container);
     }
 }
 

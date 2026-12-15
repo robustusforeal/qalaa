@@ -1223,12 +1223,14 @@
   "autorollback.title": "Automatic rollback",
   "autorollback.intro": "After a deploy the new version is watched. If too many of its health probes fail, the previous version is deployed again and an alert is sent. It is off by default.",
   "autorollback.enabled": "Roll back by itself when the new version fails",
-  "autorollback.watch": "Watch time after a deploy, in seconds (60 to 3600)",
+  "autorollback.watch": "Watch time after a deploy, in seconds (120 to 3600)",
   "autorollback.percent": "Failed health probes that trigger the rollback, in percent (1 to 100)",
   "autorollback.save": "Save the automatic rollback settings",
   "autorollback.state.on": "Automatic rollback is on.",
   "autorollback.state.off": "Automatic rollback is off.",
-  "autorollback.invalid.watch": "The watch time must be a whole number of seconds from 60 to 3600",
+  "autorollback.invalid.watch": "The watch time must be a whole number of seconds from 120 to 3600",
   "autorollback.invalid.percent": "The share of failed probes must be a whole number from 1 to 100",
-  "mail.subject.auto_rollback": "Automatic rollback done"
+  "mail.subject.auto_rollback": "Automatic rollback done",
+  "builds.deploy.waiting": "Waiting for approval",
+  "gate.other_pending": "Another deploy of this app already waits for approval. Approve or refuse it first, then ask again"
 }

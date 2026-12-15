@@ -19,12 +19,18 @@ required, and a pending request.
 - Another Owner or Administrator approves it: the deploy starts under the original request.
   **The person who started it cannot approve it.** Anyone with deploy rights, including the
   requester, may refuse it.
+- The request keeps the idempotency key it came with, and the approved deploy starts under it, so
+  retrying the same call neither asks again nor deploys twice. While a request waits for one
+  digest, a request for another digest is refused (`409 approval_pending`): decide the first one.
+  A build that is not queued by a person has no requester, so any approver may approve it; a
+  build queued by a person cannot be approved by that person.
 - A request that is not decided in time expires and can no longer be approved. A deploy that is
   approved while another deploy of the app runs is refused as busy; the request is then used
   up, so ask again.
 - The deploy button, the API and the automatic deploy after a build all go through the same
   rule. An API call answers `409 approval_required` and creates the request; a build is
-  finished and its deploy waits as a request.
+  finished and shows its deploy as waiting for approval. If the rules cannot be read, nothing
+  is approved or started.
 
 ## Freeze windows
 

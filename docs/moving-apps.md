@@ -55,5 +55,7 @@ Use two test servers and a throwaway app, never production.
    configured). Create the same container name on `new-test`.
 2. Move the app to `new-test`. Check that the checklist ends with every step done, the app
    answers from `new-test` once the domain points there, and the data is restored.
-3. Failure path: remove the container on `new-test` and move again. The restore must fail, the
-   app must still run on `old-test`, and its domain must still be served from there.
+3. Failure path: create a second throwaway app on `old-test` with its own PostgreSQL container
+   and backup target, but do not create that container on `new-test`. Move it to `new-test`.
+   The restore must fail, the app must still run on `old-test`, its record must still say
+   `old-test`, and its domain must still be served from there.
