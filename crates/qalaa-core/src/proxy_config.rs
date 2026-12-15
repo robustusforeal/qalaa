@@ -25,8 +25,12 @@ pub const ERROR_KEYS: &[&str] = &[
     "access.invalid.user",
     "access.invalid.password",
     "maintenance.invalid.message",
+    "ratelimit.invalid.rps",
+    "ratelimit.invalid.burst",
 ];
 
+pub const MAX_RATE_RPS: u32 = 10_000;
+pub const MAX_RATE_BURST: u32 = 100_000;
 pub const MAX_ALLOW_ENTRIES: usize = 100;
 pub const MAX_MESSAGE_CHARS: usize = 500;
 pub const MAX_USER_CHARS: usize = 64;
@@ -152,12 +156,51 @@ pub fn parse_maintenance_message(s: &str) -> Result<String, &'static str> {
     Ok(s.to_owned())
 }
 
-/// Who may reach a domain. The default (all empty) is the open behaviour of before.
+/// Requests per second one client address may make to a domain, as a token bucket:
+/// `rps` tokens are added per second up to `burst`, and each request takes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateLimit {
+    pub rps: u32,
+    pub burst: u32,
+}
+
+impl RateLimit {
+    pub fn is_valid(&self) -> bool {
+        (1..=MAX_RATE_RPS).contains(&self.rps) && (1..=MAX_RATE_BURST).contains(&self.burst)
+    }
+}
+
+/// From the two form fields. An empty rate means no limit (the burst is then ignored);
+/// an empty burst means "as many as one second of requests".
+pub fn parse_rate_limit(rps: &str, burst: &str) -> Result<Option<RateLimit>, &'static str> {
+    let (rps, burst) = (rps.trim(), burst.trim());
+    if rps.is_empty() {
+        return Ok(None);
+    }
+    let number = |s: &str, max: u32, key: &'static str| match s.parse::<u32>() {
+        Ok(n) if (1..=max).contains(&n) && s.bytes().all(|b| b.is_ascii_digit()) => Ok(n),
+        _ => Err(key),
+    };
+    let rps = number(rps, MAX_RATE_RPS, "ratelimit.invalid.rps")?;
+    let burst = if burst.is_empty() {
+        rps
+    } else {
+        number(burst, MAX_RATE_BURST, "ratelimit.invalid.burst")?
+    };
+    Ok(Some(RateLimit { rps, burst }))
+}
+
+/// Who may reach a domain, and how fast. The default (all empty) is the open behaviour
+/// of before.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Access {
     pub auth: Option<BasicAuth>,
     pub allow: Vec<Cidr>,
     pub maintenance: Option<Maintenance>,
+    pub rate: Option<RateLimit>,
+    /// Clients refused with 403 whatever else is configured.
+    pub block: Vec<Cidr>,
 }
 
 /// A DNS name the proxy may serve: lowercase, at least two labels, never an IP.
@@ -272,6 +315,10 @@ pub struct Route {
     pub allow: Vec<Cidr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<Maintenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<RateLimit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block: Vec<Cidr>,
 }
 
 mod host_serde {
@@ -361,7 +408,12 @@ impl RouteConfig {
                 .auth
                 .as_ref()
                 .is_none_or(|a| valid_auth_user(&a.user) && a.hash.starts_with("$argon2"));
-            if !auth_ok || r.allow.len() > MAX_ALLOW_ENTRIES {
+            let rate_ok = r.rate.is_none_or(|l| l.is_valid());
+            if !auth_ok
+                || !rate_ok
+                || r.allow.len() > MAX_ALLOW_ENTRIES
+                || r.block.len() > MAX_ALLOW_ENTRIES
+            {
                 return Err(ConfigError::Entry(r.host.as_str().to_owned()));
             }
         }
@@ -381,6 +433,8 @@ impl RouteConfig {
                 auth: e.access.auth.clone(),
                 allow: e.access.allow.clone(),
                 maintenance: e.access.maintenance.clone(),
+                rate: e.access.rate,
+                block: e.access.block.clone(),
             });
         }
         routes.sort_by(|a, b| a.host.cmp(&b.host));
@@ -728,6 +782,8 @@ mod tests {
                 message: "back soon".into(),
                 allow: parse_cidr_list("192.0.2.1").unwrap(),
             }),
+            rate: Some(RateLimit { rps: 5, burst: 20 }),
+            block: parse_cidr_list("198.51.100.0/24").unwrap(),
         };
         let c = RouteConfig::generate(2, &[e.clone()]).unwrap();
         let back = RouteConfig::parse(&c.render()).unwrap();
@@ -753,6 +809,53 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_rate_limit_form_is_parsed_strictly() {
+        assert_eq!(parse_rate_limit("", "50"), Ok(None));
+        assert_eq!(
+            parse_rate_limit(" 5 ", ""),
+            Ok(Some(RateLimit { rps: 5, burst: 5 }))
+        );
+        assert_eq!(
+            parse_rate_limit("5", "20"),
+            Ok(Some(RateLimit { rps: 5, burst: 20 }))
+        );
+        for bad in ["0", "-1", "+3", "1.5", "x", "10001"] {
+            assert_eq!(
+                parse_rate_limit(bad, ""),
+                Err("ratelimit.invalid.rps"),
+                "{bad}"
+            );
+        }
+        for bad in ["0", "100001", "y"] {
+            assert_eq!(
+                parse_rate_limit("5", bad),
+                Err("ratelimit.invalid.burst"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_rate_or_a_long_block_list_is_refused_in_the_file() {
+        let base = r#"{"version":1,"routes":[{"host":"a.example.com","upstream":"w:1","#;
+        for rate in [r#"{"rps":0,"burst":1}"#, r#"{"rps":1,"burst":0}"#] {
+            let text = format!(r#"{base}"rate":{rate}}}]}}"#);
+            assert!(RouteConfig::parse(&text).is_err(), "{rate}");
+        }
+        assert!(
+            RouteConfig::parse(&format!(
+                r#"{base}"rate":{{"rps":1,"burst":1}},"block":["1.2.3.4"]}}]}}"#
+            ))
+            .is_ok()
+        );
+        let many: Vec<String> = (0..=MAX_ALLOW_ENTRIES)
+            .map(|i| format!("\"10.0.{i}.0/24\""))
+            .collect();
+        let text = format!(r#"{base}"block":[{}]}}]}}"#, many.join(","));
+        assert!(RouteConfig::parse(&text).is_err());
     }
 
     #[test]

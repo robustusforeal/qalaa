@@ -204,6 +204,10 @@ pub fn routes() -> Router<AppState> {
             "/apps/{id}/domains/{did}/access",
             post(domains::access_post),
         )
+        .route(
+            "/apps/{id}/domains/{did}/limits",
+            post(domains::limits_post),
+        )
         .route("/apps/{id}/secrets", post(secrets::set_post))
         .route("/apps/{id}/secrets/delete", post(secrets::delete_post))
         .route("/alerts", get(alerts_page::get))

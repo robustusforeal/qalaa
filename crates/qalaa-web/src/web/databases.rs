@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use axum::Form;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
@@ -225,13 +225,29 @@ fn new_form(
     )
 }
 
-pub async fn new_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+#[derive(Deserialize)]
+pub struct NewQuery {
+    #[serde(default)]
+    engine: String,
+}
+
+pub async fn new_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<NewQuery>,
+) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ManageApps, "databases").await {
         return r;
     }
+    // From the template list: only a known engine pre-selects, anything else is ignored.
+    let prefill = Engine::parse(q.engine.trim()).ok().map(|e| NewForm {
+        name: String::new(),
+        engine: e.as_str().to_owned(),
+        server: String::new(),
+    });
     match store::list_server_records(&st.pool).await {
         Ok(s) if s.is_empty() => error_page(&cx, StatusCode::OK, "apps.no_servers"),
-        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, None),
+        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref()),
         Err(e) => {
             tracing::error!("list servers failed: {e}");
             internal(cx.locale)

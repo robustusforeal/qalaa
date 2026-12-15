@@ -17,8 +17,8 @@ use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply::{self, Applied};
 use qalaa_core::proxy_config::{
-    CONFIG_PATH, CertState, Drift, Hostname, MAX_USER_CHARS, ProxyStatus, STATUS_PATH,
-    cidr_list_text, drift, parse_cidr_list, valid_auth_user,
+    CONFIG_PATH, CertState, Drift, Hostname, MAX_USER_CHARS, ProxyStatus, RateLimit, STATUS_PATH,
+    cidr_list_text, drift, parse_cidr_list, parse_rate_limit, valid_auth_user,
 };
 use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow};
 use qalaa_core::runtime::{Runtime, RuntimeError};
@@ -195,6 +195,8 @@ pub async fn add_post(
         verified: false,
         basic_auth_user: None,
         ip_allow: String::new(),
+        rate: None,
+        ip_block: String::new(),
     };
     if verify(&st, id, &row, &server).await == Some(true) {
         audit(
@@ -428,6 +430,71 @@ pub async fn access_post(
     }
 }
 
+#[derive(Deserialize)]
+pub struct LimitsForm {
+    #[serde(default)]
+    rate_rps: String,
+    #[serde(default)]
+    rate_burst: String,
+    #[serde(default)]
+    ip_block: String,
+}
+
+/// What to store, from the form. Any bad field refuses the whole form, so a typo can
+/// never silently widen or narrow who is blocked. Errors are i18n keys.
+fn validate_limits(f: &LimitsForm) -> Result<(Option<RateLimit>, String), &'static str> {
+    let rate = parse_rate_limit(&f.rate_rps, &f.rate_burst)?;
+    let block = cidr_list_text(&parse_cidr_list(&f.ip_block)?);
+    Ok((rate, block))
+}
+
+pub async fn limits_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, did)): Path<(Uuid, Uuid)>,
+    Form(f): Form<LimitsForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let (rate, block) = match validate_limits(&f) {
+        Ok(v) => v,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match proxy_store::set_limits(&st.pool, id, did, rate, &block).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("saving limits failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::DOMAIN_LIMITS_SET,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({
+            "domain": did,
+            "rate_rps": rate.map(|r| r.rps),
+            "rate_burst": rate.map(|r| r.burst),
+            "ip_block": block,
+        }),
+    )
+    .await;
+    match reapply(&st, &cx, who(a), &resource, &server).await {
+        Ok(()) => redirect(&format!("/apps/{id}")),
+        Err(r) => r,
+    }
+}
+
 // ---- the section on the app page --------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,6 +588,12 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
     if !d.ip_allow.trim().is_empty() {
         parts.push(esc(&t(l, "access.allow.on")));
     }
+    if d.rate.is_some() {
+        parts.push(esc(&t(l, "limits.rate.on")));
+    }
+    if !d.ip_block.trim().is_empty() {
+        parts.push(esc(&t(l, "limits.block.on")));
+    }
     let summary = if parts.is_empty() {
         esc(&t(l, "access.open"))
     } else {
@@ -557,13 +630,50 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
         esc(&t(l, "access.remove_auth")),
         submit(l, "access.save"),
     );
+    let (rps, burst) = d
+        .rate
+        .map_or_else(Default::default, |(r, b)| (r.to_string(), b.to_string()));
+    let limits_inner = format!(
+        "{}{}{}{}",
+        field(
+            l,
+            "limits.rps",
+            "rate_rps",
+            "number",
+            &rps,
+            "min=\"1\" max=\"10000\""
+        ),
+        field(
+            l,
+            "limits.burst",
+            "rate_burst",
+            "number",
+            &burst,
+            "min=\"1\" max=\"100000\""
+        ),
+        textarea(
+            l,
+            "limits.block",
+            "ip_block",
+            &d.ip_block,
+            "dir=\"ltr\" spellcheck=\"false\""
+        ),
+        submit(l, "limits.save"),
+    );
     format!(
-        "{summary}<details><summary>{}</summary>{}</details>",
+        "{summary}<details><summary>{}</summary>{}</details>\
+         <details><summary>{}</summary>{}</details>",
         esc(&t(l, "access.title")),
         form(
             &format!("/apps/{app}/domains/{}/access", d.id),
             &cx.csrf,
             &inner
+        ),
+        esc(&t(l, "limits.title")),
+        form(
+            &format!("/apps/{app}/domains/{}/limits", d.id),
+            &cx.csrf,
+            &limits_inner
         ),
     )
 }
@@ -773,6 +883,37 @@ mod tests {
                 "{bad_user:?}"
             );
         }
+    }
+
+    fn limits(rps: &str, burst: &str, block: &str) -> LimitsForm {
+        LimitsForm {
+            rate_rps: rps.into(),
+            rate_burst: burst.into(),
+            ip_block: block.into(),
+        }
+    }
+
+    #[test]
+    fn limits_input_is_checked_before_anything_is_stored() {
+        let (rate, block) = validate_limits(&limits("5", "", "10.0.0.0/8\n1.2.3.4")).unwrap();
+        assert_eq!(rate, Some(RateLimit { rps: 5, burst: 5 }));
+        assert_eq!(block, "10.0.0.0/8\n1.2.3.4/32");
+        assert_eq!(
+            validate_limits(&limits("", "9", "")).unwrap(),
+            (None, String::new())
+        );
+        assert_eq!(
+            validate_limits(&limits("0", "", "")).err(),
+            Some("ratelimit.invalid.rps")
+        );
+        assert_eq!(
+            validate_limits(&limits("5", "x", "")).err(),
+            Some("ratelimit.invalid.burst")
+        );
+        assert_eq!(
+            validate_limits(&limits("5", "5", "10.0.0.0/33")).err(),
+            Some("access.invalid.cidr")
+        );
     }
 
     #[tokio::test]
