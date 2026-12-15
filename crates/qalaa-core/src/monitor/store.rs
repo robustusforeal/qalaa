@@ -149,13 +149,16 @@ pub async fn usage_series(
              UNION ALL
              SELECT extract(epoch FROM hour)::float8, avg_value, max_value, samples::float8
                FROM metrics_hourly
-              WHERE target = $1 AND metric = $2 AND hour >= to_timestamp($3::bigint::float8)
+              WHERE target = $1 AND metric = $2 AND hour >= to_timestamp($5::bigint::float8)
          ) s GROUP BY 1 ORDER BY 1",
     )
     .bind(target)
     .bind(metric)
     .bind(now - range.secs())
     .bind(bucket)
+    // An hourly row stands for its whole hour, so the one that holds the start of the window
+    // is kept (a window that starts at 12:30 needs the 12:00 row).
+    .bind(super::hour_start(now - range.secs()))
     .fetch_all(pool)
     .await?;
     rows.iter()

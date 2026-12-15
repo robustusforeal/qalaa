@@ -159,7 +159,26 @@ async fn run(st: AppState, mut hook: HookConfig, job: Job) {
                     Ok(Some(h)) => hook = h,
                     Ok(None) => return,
                     Err(e) => {
+                        // End the delivery as failed, so it never stays pending without a
+                        // worker. The old settings are not used.
                         tracing::error!("outgoing webhook not read before a retry: {e}");
+                        let reason = "settings not read";
+                        let end = outgoing::record_attempt(
+                            &st.pool, job.id, done, "failed", None, reason,
+                        )
+                        .await;
+                        if let Err(e) = end {
+                            tracing::error!("outgoing delivery result not recorded: {e}");
+                        }
+                        audit(
+                            &st,
+                            None,
+                            actions::WEBHOOK_OUT_FAILED,
+                            &format!("webhook:{}", job.webhook),
+                            Outcome::Failure,
+                            json!({ "delivery": job.id, "event": job.event, "status": null, "reason": reason }),
+                        )
+                        .await;
                         return;
                     }
                 }

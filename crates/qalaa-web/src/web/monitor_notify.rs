@@ -225,7 +225,12 @@ pub fn spawn_notify(st: &AppState, n: Notice) {
             st,
             event,
             n.target.clone(),
-            if n.firing { "failure" } else { "success" },
+            // The same decision as the event: down is a failure, up is a success.
+            if event == qalaa_core::outgoing::MONITOR_DOWN {
+                "failure"
+            } else {
+                "success"
+            },
             serde_json::json!({
                 "metric": n.metric,
                 "severity": n.severity,
