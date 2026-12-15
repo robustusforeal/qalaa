@@ -245,7 +245,8 @@ struct ProxySwitch<'a> {
 }
 
 /// Points the server's proxy at `container` for `app` and records it as the app's current
-/// container. The error is the audit label and the reason.
+/// container. The error is the audit label and the reason. A failed record is only logged:
+/// the routes are already live and the deploy carries on.
 pub(super) async fn apply_routes(
     st: &AppState,
     docker: &SshDocker,
@@ -253,6 +254,40 @@ pub(super) async fn apply_routes(
     server: Uuid,
     container: &str,
 ) -> Result<String, (&'static str, String)> {
+    let (applied, recorded) = apply_and_record(st, docker, app, server, container).await?;
+    if let Err(e) = recorded {
+        tracing::error!("current container of app {app} not recorded: {e}");
+    }
+    Ok(applied)
+}
+
+/// Like `apply_routes`, but a failed record is an error. The route and the record are
+/// written under the same per-server proxy lock, so no other change on the server can
+/// rebuild its routes from the old record in between.
+pub(super) async fn apply_routes_recorded(
+    st: &AppState,
+    docker: &SshDocker,
+    app: Uuid,
+    server: Uuid,
+    container: &str,
+) -> Result<String, (&'static str, String)> {
+    let (applied, recorded) = apply_and_record(st, docker, app, server, container).await?;
+    recorded.map_err(|e| {
+        (
+            "record_failed",
+            format!("the container could not be recorded: {e}"),
+        )
+    })?;
+    Ok(applied)
+}
+
+async fn apply_and_record(
+    st: &AppState,
+    docker: &SshDocker,
+    app: Uuid,
+    server: Uuid,
+    container: &str,
+) -> Result<(String, Result<(), sqlx::Error>), (&'static str, String)> {
     let _one_at_a_time = st.proxy_locks.lock(server).await;
     let overrides = HashMap::from([(app, container.to_owned())]);
     let done = tokio::time::timeout(
@@ -267,12 +302,9 @@ pub(super) async fn apply_routes(
     };
     // Recorded now, not only when the deploy finishes, so a proxy change made by
     // another app on this server a moment later already sees the new container.
-    if let Err(e) = proxy_store::set_current_container(&st.pool, app, container).await {
-        tracing::error!("current container of app {app} not recorded: {e}");
-    }
-    Ok(format!("{applied:?}"))
+    let recorded = proxy_store::set_current_container(&st.pool, app, container).await;
+    Ok((format!("{applied:?}"), recorded))
 }
-
 impl Switch for ProxySwitch<'_> {
     async fn switch_to(&self, container: &str) -> Result<(), String> {
         if self.hold {

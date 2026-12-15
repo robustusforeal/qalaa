@@ -33,6 +33,7 @@ use super::state::AppState;
 const HEALTH_POLL: Duration = Duration::from_secs(2);
 const DB_TRIES: u32 = 5;
 const DB_RETRY_WAIT: Duration = Duration::from_secs(3);
+const DB_RETRY_CAP: Duration = Duration::from_secs(60);
 /// A scheduled backup of a moved target waits this long, so none is taken of data that
 /// has not been restored yet (and its retention cannot prune the backup being restored).
 const BACKUP_HOLD_SECS: i64 = 6 * 3600;
@@ -74,23 +75,36 @@ pub fn spawn(st: AppState, id: Uuid) {
 
 /// Runs a database call again after a short wait when it fails: a blip must not leave a
 /// running recovery that nothing takes up again until the panel restarts.
-async fn retried<T, F, Fut>(id: Uuid, what: &str, mut call: F) -> Option<T>
+async fn retried<T, F, Fut>(id: Uuid, what: &str, call: F) -> Option<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, sqlx::Error>>,
 {
-    for n in 1..=DB_TRIES {
+    retry_n(id, what, DB_TRIES, DB_RETRY_WAIT, call).await
+}
+
+async fn retry_n<T, F, Fut>(
+    id: Uuid,
+    what: &str,
+    tries: u32,
+    wait: Duration,
+    mut call: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, sqlx::Error>>,
+{
+    for n in 1..=tries {
         match call().await {
             Ok(v) => return Some(v),
             Err(e) => {
-                tracing::error!("recovery {id}: {what} failed (try {n} of {DB_TRIES}): {e}");
-                tokio::time::sleep(DB_RETRY_WAIT * n).await;
+                tracing::error!("recovery {id}: {what} failed (try {n} of {tries}): {e}");
+                tokio::time::sleep(wait.saturating_mul(n).min(DB_RETRY_CAP)).await;
             }
         }
     }
     None
 }
-
 async fn run(st: AppState, id: Uuid) {
     let Some(found) = retried(id, "the recovery was not read", || {
         recovery_store::get(&st.pool, id)
@@ -194,11 +208,16 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
                 detail: &f.detail,
             },
         };
-        // The result is written again until it sticks, without running the step again. If it
-        // never does, the step stays running and the recovery stays open (see `close`).
-        let recorded = retried(rec.id, "the step result was not recorded", || {
-            recovery_store::end_step(&st.pool, s.id, &how)
-        })
+        // The step already ran, so its result is written again until it sticks (the wait
+        // is capped): a step left running would hold the recovery open and its apps
+        // reserved until the panel restarts.
+        let recorded = retry_n(
+            rec.id,
+            "the step result was not recorded",
+            u32::MAX,
+            DB_RETRY_WAIT,
+            || recovery_store::end_step(&st.pool, s.id, &how),
+        )
         .await;
         if recorded != Some(true) {
             tracing::error!("recovery {}: step {} could not be recorded", rec.id, s.id);
@@ -466,7 +485,8 @@ async fn switch_domains(
         return Ok(Done::Skipped("no_domains"));
     }
     let resource = format!("app:{}", app.id);
-    let applied = deploy::apply_routes(st, &docker_of(&server), app.id, server.id, container).await;
+    let applied =
+        deploy::apply_routes_recorded(st, &docker_of(&server), app.id, server.id, container).await;
     let (outcome, result) = match &applied {
         Ok(a) => (Outcome::Success, a.clone()),
         Err((label, _)) => (Outcome::Failure, (*label).to_owned()),
@@ -481,10 +501,32 @@ async fn switch_domains(
     )
     .await;
     applied.map_err(|(_, why)| fail("proxy_failed", why))?;
-    // The record is what keeps the route at the next proxy change on this server, so the
-    // step is not done until it is written (the write inside `apply_routes` only logs).
-    proxy_store::set_current_container(&st.pool, app.id, container)
-        .await
-        .map_err(|e| internal("the container could not be recorded", &e))?;
     Ok(Done::Ok(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn retry_n_keeps_going_until_the_write_lands() {
+        let calls = AtomicU32::new(0);
+        let out = retry_n(
+            Uuid::nil(),
+            "t",
+            u32::MAX,
+            Duration::from_millis(1),
+            || async {
+                if calls.fetch_add(1, Ordering::SeqCst) < 7 {
+                    Err(sqlx::Error::PoolTimedOut)
+                } else {
+                    Ok(true)
+                }
+            },
+        )
+        .await;
+        assert_eq!(out, Some(true));
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+    }
 }
