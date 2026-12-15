@@ -1,0 +1,37 @@
+# Automatic rollback after a deploy
+
+A bad release is often visible within minutes. With automatic rollback the panel watches the new
+version for a set time after a deploy, and if too many of its health probes fail it deploys the
+previous good version again and sends an alert.
+
+## Setting it up
+
+App page, **Automatic rollback** (Owner and Administrator). It is off by default, per app.
+
+- **Watch time** after a successful deploy: 60 to 3600 seconds (default 300).
+- **Failed health probes** that trigger the rollback: 1 to 100 percent (default 50).
+
+## What it does
+
+1. A deploy succeeds (the normal health check already passed) and the watch starts. The version
+   to go back to is fixed at that moment: the newest earlier digest that deployed successfully.
+   With none, there is nothing to roll back to and the watch ends.
+2. Every 15 seconds the panel reads the app's health probes since the deploy. The monitor takes
+   one a minute for every app with a running container. With at least two probes, if the
+   share of failed ones reaches the threshold, the rollback starts.
+3. The rollback is the normal rollback: a new deployment marked as a rollback, with the same
+   per-app exclusion, the same pull, health check, proxy switch and stop of the bad container.
+   It is audited as `deploy.auto_rollback` with the reason (`health`), the counts and both
+   digests, and an alert mail is sent. A rollback is never watched itself.
+4. The watch ends when the time is up, when the app no longer runs this version (someone
+   deployed or rolled back meanwhile), or after a rollback.
+
+## Limits
+
+- The signal is the monitor's health probe of the app, not the share of 5xx answers: the proxy
+  does not count answers per route yet.
+- Setting changes apply from the next deploy. The watch lives in memory: if the panel restarts
+  during the window the watch ends and the deploy stays as it is.
+- If another deploy holds the app when the rollback is due, the rollback is skipped and audited
+  as denied.
+- A rollback needs an earlier successful deployment and its image on the server.

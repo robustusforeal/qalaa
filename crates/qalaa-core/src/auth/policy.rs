@@ -34,6 +34,9 @@ pub enum Action {
     ManageAppearance,
     /// Create and revoke personal API tokens. Owner and Admin; an Admin only sees their own.
     ManageTokens,
+    /// Approval and freeze rules of an app's deploys. Owner only: an Admin who could switch
+    /// them off could approve their own deploys.
+    ManageDeployPolicy,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -58,6 +61,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewLogs => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAppearance => matches!(role, Role::Owner),
         Action::ManageTokens => matches!(role, Role::Owner | Role::Admin),
+        Action::ManageDeployPolicy => matches!(role, Role::Owner),
     }
 }
 
@@ -160,6 +164,19 @@ mod tests {
         assert!(require(Role::Owner, Action::ManageTokens).is_ok());
         assert!(require(Role::Admin, Action::ManageTokens).is_ok());
         assert_eq!(require(Role::Viewer, Action::ManageTokens), Err(Forbidden));
+    }
+
+    #[test]
+    fn only_owner_changes_the_deploy_rules() {
+        assert!(require(Role::Owner, Action::ManageDeployPolicy).is_ok());
+        assert_eq!(
+            require(Role::Admin, Action::ManageDeployPolicy),
+            Err(Forbidden)
+        );
+        assert_eq!(
+            require(Role::Viewer, Action::ManageDeployPolicy),
+            Err(Forbidden)
+        );
     }
 
     #[test]

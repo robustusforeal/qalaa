@@ -17,6 +17,7 @@ use qalaa_core::store::{self, ServerRecord};
 use uuid::Uuid;
 
 use super::actions;
+use super::approvals::{self, Verdict};
 use super::common::audit;
 use super::deploy::{Job, run_job};
 use super::servers::docker_of;
@@ -231,6 +232,15 @@ impl Deployer for AutoDeploy<'_> {
             .await
             .map_err(|e| format!("server not read: {e}"))?
             .ok_or("the app's server no longer exists")?;
+        // The deploy rules apply to a build's deploy too. A freeze refuses it (the image stays
+        // built and can be deployed by hand later); an approval rule queues it for a second
+        // user, and the build is done.
+        match approvals::check(st, app.id, digest, Uuid::nil(), None, false).await {
+            Ok(Verdict::Go) => {}
+            Ok(Verdict::Frozen) => return Err("deploys of this app are frozen right now".into()),
+            Ok(Verdict::Pending(_)) => return Ok(()),
+            Err(e) => return Err(format!("deploy rules not read: {e}")),
+        }
         // The build id is the idempotency key: this build can start one deploy, ever.
         let key = format!("build-{}", self.build);
         let begin =

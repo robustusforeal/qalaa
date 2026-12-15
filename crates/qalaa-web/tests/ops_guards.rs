@@ -78,6 +78,12 @@ fn writes(app: Uuid, job: Uuid, server: Uuid) -> Vec<(String, &'static str)> {
             "schedule=daily&hour=3",
         ),
         (format!("/servers/{server}/security/run"), ""),
+        (
+            format!("/apps/{app}/auto-rollback"),
+            "enabled=on&watch=300&percent=50",
+        ),
+        (format!("/apps/{app}/approvals/{job}/approve"), ""),
+        (format!("/apps/{app}/approvals/{job}/refuse"), ""),
     ]
 }
 
@@ -157,6 +163,46 @@ async fn only_the_owner_reaches_the_recovery_pages() {
     // Past the role gate the owner meets the missing database, not a refusal.
     let s = status(Role::Owner, get(format!("/servers/{server}/recover"))).await;
     assert_ne!(s, StatusCode::FORBIDDEN);
+}
+
+/// The deploy rules and moving an app are the owner's alone: an administrator or a viewer is
+/// refused before any query. Bad rules are refused before the database too.
+#[tokio::test]
+async fn only_the_owner_changes_deploy_rules_and_moves_apps() {
+    let app = Uuid::new_v4();
+    let rules = format!("/apps/{app}/deploy-policy");
+    let moves = format!("/apps/{app}/move");
+    let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
+    for role in [Role::Admin, Role::Viewer] {
+        for req in [
+            post(&rules, "hours=24"),
+            post(&moves, "to=x&confirm=x"),
+            get(moves.clone()),
+        ] {
+            assert_eq!(status(role, req).await, StatusCode::FORBIDDEN, "{role:?}");
+        }
+    }
+    for req in [post(&rules, "hours=24"), post(&moves, "to=x&confirm=x")] {
+        assert_ne!(status(Role::Owner, req).await, StatusCode::FORBIDDEN);
+    }
+    for body in ["hours=0", "hours=24&d4=on&start=18:00&end=17:00"] {
+        assert_eq!(
+            status(Role::Owner, post(&rules, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+    let bad = format!("/apps/{app}/auto-rollback");
+    for body in [
+        "enabled=on&watch=5&percent=50",
+        "enabled=on&watch=300&percent=0",
+    ] {
+        assert_eq!(
+            status(Role::Admin, post(&bad, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
 }
 
 /// The pages build some keys at run time (`security.fix.<check>`, `jobs.code.<code>`), which

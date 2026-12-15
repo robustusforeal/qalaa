@@ -6,9 +6,11 @@ mod alerts;
 mod alerts_page;
 mod api;
 mod appearance;
+mod approvals;
 mod apps;
 mod audit_export;
 mod auth;
+mod autorollback;
 mod backup_worker;
 mod backups;
 mod build_worker;
@@ -34,6 +36,7 @@ mod maintenance;
 mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
+mod move_app;
 mod ops_worker;
 mod recovery;
 mod recovery_worker;
@@ -158,9 +161,23 @@ pub fn routes() -> Router<AppState> {
         .route("/search.js", get(search::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
+        .route(
+            "/apps/{id}/move",
+            get(move_app::form_get).post(move_app::move_post),
+        )
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
+        .route("/apps/{id}/deploy-policy", post(approvals::policy_post))
+        .route(
+            "/apps/{id}/approvals/{aid}/approve",
+            post(approvals::approve_post),
+        )
+        .route(
+            "/apps/{id}/approvals/{aid}/refuse",
+            post(approvals::refuse_post),
+        )
         .route("/apps/{id}/rollback", post(rollback::rollback_post))
         .route("/apps/{id}/health", post(health::set_post))
+        .route("/apps/{id}/auto-rollback", post(autorollback::set_post))
         .route("/apps/{id}/limits", post(limits::set_post))
         .route("/apps/{id}/maintenance", post(maintenance::set_post))
         .route("/apps/{id}/jobs", post(jobs::add_post))

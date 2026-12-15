@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::actions;
+use super::approvals::{self, Verdict};
 use super::common::audit as audit_system;
 use super::ctx::pick_ip;
 use super::deploy::{Job, run_job};
@@ -92,6 +93,16 @@ impl ApiError {
         StatusCode::CONFLICT,
         "deploy_in_progress",
         "Another deployment of this app is pending or running.",
+    );
+    const FROZEN: Self = Self::new(
+        StatusCode::CONFLICT,
+        "deploys_frozen",
+        "Deploys of this app are frozen right now.",
+    );
+    const APPROVAL_REQUIRED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "approval_required",
+        "A second user must approve this deploy in the panel before it starts.",
     );
     const KEY_REUSED: Self = Self::new(
         StatusCode::CONFLICT,
@@ -510,6 +521,16 @@ async fn deploy_post(
         str_field(&req, "idempotency_key")?,
     )?;
     let (app, server) = load_app(&st, id).await?;
+    // The same rules as the deploy button. A token cannot override a freeze window.
+    match approvals::check(&st, id, &digest, p.user, Some((p.user, p.role)), false).await {
+        Ok(Verdict::Go) => {}
+        Ok(Verdict::Frozen) => return Err(ApiError::FROZEN),
+        Ok(Verdict::Pending(_)) => return Err(ApiError::APPROVAL_REQUIRED),
+        Err(e) => {
+            tracing::error!("api: deploy rules check failed: {e}");
+            return Err(ApiError::INTERNAL);
+        }
+    }
     match apps::begin_deployment(&st.pool, id, digest.as_str(), &key, p.user).await {
         Ok(Begin::Started(dep)) => {
             audit_token(

@@ -202,13 +202,8 @@ pub async fn logs_get(
 
 // ---- live follow -----------------------------------------------------------
 
-#[derive(Deserialize, Default)]
-pub struct WsQuery {
-    #[serde(default)]
-    csrf: String,
-}
-
 struct Follow {
+    csrf: String,
     app: AppRecord,
     container: String,
     server: ServerRecord,
@@ -227,7 +222,6 @@ pub async fn ws_get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
     Path(id): Path<Uuid>,
-    Query(q): Query<WsQuery>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
@@ -237,15 +231,17 @@ pub async fn ws_get(
         Ok(a) => a,
         Err(r) => return r,
     };
-    // A WebSocket handshake is a GET, so the form middleware did not check it.
-    if !super::terminal::ws_origin_ok(&headers) || q.csrf.is_empty() || !ct_eq(&q.csrf, &cx.csrf) {
+    // A WebSocket handshake is a GET, so the form middleware did not check it. The origin is
+    // checked here; the token must be the first message (see `first_message_ok`), never
+    // part of the URL, where proxy access logs would keep it.
+    if !super::terminal::ws_origin_ok(&headers) {
         audit(
             &st,
             who(a),
             actions::AUTHZ_DENIED,
             &resource,
             Outcome::Denied,
-            serde_json::json!({ "needed": "origin_and_token" }),
+            serde_json::json!({ "needed": "origin" }),
         )
         .await;
         return plain(StatusCode::FORBIDDEN, "forbidden");
@@ -276,6 +272,7 @@ pub async fn ws_get(
         return plain(StatusCode::BAD_REQUEST, "not a WebSocket request");
     };
     let follow = Follow {
+        csrf: cx.csrf.clone(),
         app,
         container,
         server,
@@ -311,8 +308,33 @@ fn close_frame(code: u16, reason: &str) -> Message {
     }))
 }
 
+/// How long a new socket has to send its token.
+pub(super) const FIRST_MESSAGE_WAIT: Duration = Duration::from_secs(5);
+
+/// The first message must be a text message equal to the session token.
+pub(super) fn first_message_ok(msg: Option<&Message>, csrf: &str) -> bool {
+    matches!(msg, Some(Message::Text(t)) if !csrf.is_empty() && ct_eq(t.as_str(), csrf))
+}
+
 async fn run_follow(st: AppState, mut socket: WebSocket, f: Follow) {
     let _slot = f.permit;
+    let first = match tokio::time::timeout(FIRST_MESSAGE_WAIT, socket.recv()).await {
+        Ok(Some(Ok(m))) => Some(m),
+        _ => None,
+    };
+    if !first_message_ok(first.as_ref(), &f.csrf) {
+        audit(
+            &st,
+            Some((f.user, f.role)),
+            actions::AUTHZ_DENIED,
+            &format!("app:{}", f.app.id),
+            Outcome::Denied,
+            serde_json::json!({ "needed": "token" }),
+        )
+        .await;
+        let _ = socket.send(close_frame(1008, "forbidden")).await;
+        return;
+    }
     audit(
         &st,
         Some((f.user, f.role)),
@@ -397,6 +419,19 @@ mod tests {
         assert!(link(Locale::En, id, Role::Owner).contains("/logs"));
         assert!(link(Locale::En, id, Role::Admin).contains("/logs"));
         assert!(link(Locale::En, id, Role::Viewer).is_empty());
+    }
+
+    #[test]
+    fn the_first_message_must_be_the_exact_text_token() {
+        let text = |s: &str| Message::Text(s.to_owned().into());
+        assert!(first_message_ok(Some(&text("tok")), "tok"));
+        assert!(!first_message_ok(Some(&text("nope")), "tok"));
+        assert!(!first_message_ok(Some(&text("")), ""));
+        assert!(!first_message_ok(
+            Some(&Message::Binary(b"tok".to_vec().into())),
+            "tok"
+        ));
+        assert!(!first_message_ok(None, "tok"));
     }
 
     #[test]

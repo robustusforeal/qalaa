@@ -93,13 +93,15 @@ pub struct Recovery {
     pub to_server_name: String,
     pub point: i64,
     pub status: String,
+    /// `"recovery"` or `"move"`.
+    pub kind: String,
     pub requested_by: Uuid,
     pub created_at: i64,
     pub finished_at: Option<i64>,
 }
 
 const RECOVERY_COLS: &str = "id, from_server_id, from_server_name, to_server_id, to_server_name, \
-     extract(epoch from point)::bigint AS point, status, requested_by, \
+     extract(epoch from point)::bigint AS point, status, kind, requested_by, \
      extract(epoch from created_at)::bigint AS created, \
      extract(epoch from finished_at)::bigint AS finished";
 
@@ -112,6 +114,7 @@ fn recovery_of(r: &sqlx::postgres::PgRow) -> Result<Recovery, sqlx::Error> {
         to_server_name: r.try_get("to_server_name")?,
         point: r.try_get("point")?,
         status: r.try_get("status")?,
+        kind: r.try_get("kind")?,
         requested_by: r.try_get("requested_by")?,
         created_at: r.try_get("created")?,
         finished_at: r.try_get("finished")?,
@@ -134,12 +137,25 @@ pub async fn start(
     by: Uuid,
     seeds: &[Seed],
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    start_kind(pool, from, to, point, by, seeds, "recovery").await
+}
+
+/// Same as `start`, for a run of the given kind (`"recovery"` or `"move"`).
+pub async fn start_kind(
+    pool: &PgPool,
+    from: &ServerRef<'_>,
+    to: &ServerRef<'_>,
+    point: i64,
+    by: Uuid,
+    seeds: &[Seed],
+    kind: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
     let id = Uuid::new_v4();
     let mut tx = pool.begin().await?;
     let made = sqlx::query(
         "INSERT INTO recoveries (id, from_server_id, from_server_name, to_server_id,
-                                 to_server_name, point, status, requested_by)
-         VALUES ($1, $2, $3, $4, $5, to_timestamp($6::double precision), 'running', $7)
+                                 to_server_name, point, status, requested_by, kind)
+         VALUES ($1, $2, $3, $4, $5, to_timestamp($6::double precision), 'running', $7, $8)
          ON CONFLICT DO NOTHING",
     )
     .bind(id)
@@ -149,6 +165,7 @@ pub async fn start(
     .bind(to.name)
     .bind(point as f64)
     .bind(by)
+    .bind(kind)
     .execute(&mut *tx)
     .await?;
     if made.rows_affected() != 1 {
@@ -378,6 +395,20 @@ pub async fn move_app(
     to: Uuid,
     backup_hold_secs: i64,
 ) -> Result<Moved, sqlx::Error> {
+    switch_server(pool, app, from, to, None, backup_hold_secs).await
+}
+
+/// The same move, for an app that already runs `container` on the new server (a live move):
+/// the record and the container name change together. A failed route switch calls it again
+/// the other way round, with the old server and the old container, to put the app back.
+pub async fn switch_server(
+    pool: &PgPool,
+    app: Uuid,
+    from: Uuid,
+    to: Uuid,
+    container: Option<&str>,
+    backup_hold_secs: i64,
+) -> Result<Moved, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // The row lock makes a deployment that starts now wait for this transaction (its insert
     // takes a share lock on the app), and one that started before is seen below.
@@ -397,12 +428,13 @@ pub async fn move_app(
         return Ok(Moved::Busy);
     }
     let moved = sqlx::query(
-        "UPDATE apps SET server_id = $3, current_container = NULL
+        "UPDATE apps SET server_id = $3, current_container = $4
           WHERE id = $1 AND server_id = $2",
     )
     .bind(app)
     .bind(from)
     .bind(to)
+    .bind(container)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -432,6 +464,35 @@ pub async fn move_app(
     .await?;
     tx.commit().await?;
     Ok(Moved::Yes)
+}
+
+/// How the newest backup of `target` that ended at or after `since` (unix seconds) ended:
+/// `Some(Ok(()))` succeeded, `Some(Err(code))` failed, `None` nothing has ended yet.
+pub async fn backup_outcome(
+    pool: &PgPool,
+    target: Uuid,
+    since: i64,
+) -> Result<Option<Result<(), String>>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT status, error_code FROM backups
+          WHERE target_id = $1 AND status IN ('succeeded', 'failed')
+            AND finished_at >= to_timestamp($2::double precision)
+          ORDER BY finished_at DESC LIMIT 1",
+    )
+    .bind(target)
+    .bind(since as f64)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|r| {
+        let status: String = r.try_get("status")?;
+        let code: Option<String> = r.try_get("error_code")?;
+        Ok(if status == "succeeded" {
+            Ok(())
+        } else {
+            Err(code.unwrap_or_else(|| "backup_failed".to_owned()))
+        })
+    })
+    .transpose()
 }
 
 /// True while a running recovery still has steps to run for the app. A deploy or rollback

@@ -301,3 +301,113 @@ async fn a_recovery_is_one_at_a_time_and_its_steps_are_recorded() {
             .is_some()
     );
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_move_runs_on_the_same_checklist_and_flips_the_app_with_its_container() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let (app, old) = new_app(&pool, &[]).await;
+    let new = other_server(&pool).await;
+    let target = new_target(&pool, app, old, "postgres").await;
+
+    let inputs = recovery_store::plan_inputs(&pool, old).await.unwrap();
+    let mine: Vec<_> = inputs.into_iter().filter(|a| a.app == app).collect();
+    let plan = recovery::build_plan(mine, 5_000);
+    let seeds = recovery::move_seeds(&plan[0]);
+    let run = recovery_store::start_kind(
+        &pool,
+        &ServerRef {
+            id: old,
+            name: "old",
+        },
+        &ServerRef {
+            id: new,
+            name: "new",
+        },
+        5_000,
+        Uuid::new_v4(),
+        &seeds,
+        "move",
+    )
+    .await
+    .unwrap()
+    .expect("started");
+    let rec = recovery_store::get(&pool, run).await.unwrap().unwrap();
+    assert_eq!(rec.kind, "move");
+    let kinds: Vec<StepKind> = recovery_store::steps(&pool, run)
+        .await
+        .unwrap()
+        .iter()
+        .map(|s| s.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            StepKind::Backup,
+            StepKind::Deploy,
+            StepKind::Restore,
+            StepKind::Health,
+            StepKind::Domains,
+            StepKind::Stop
+        ]
+    );
+    assert!(recovery_store::app_reserved(&pool, app).await.unwrap());
+
+    // The record and the container change together, and a failed switch puts them back.
+    assert_eq!(
+        recovery_store::switch_server(&pool, app, old, new, Some("qalaa-web-2"), 0)
+            .await
+            .unwrap(),
+        Moved::Yes
+    );
+    let moved = apps::get_app(&pool, app).await.unwrap().unwrap();
+    assert_eq!(moved.server_id, new);
+    assert_eq!(moved.current_container.as_deref(), Some("qalaa-web-2"));
+    assert_eq!(
+        recovery_store::switch_server(&pool, app, new, old, Some("qalaa-web-1"), 0)
+            .await
+            .unwrap(),
+        Moved::Yes
+    );
+    let back = apps::get_app(&pool, app).await.unwrap().unwrap();
+    assert_eq!(back.server_id, old);
+    assert_eq!(back.current_container.as_deref(), Some("qalaa-web-1"));
+
+    // The fresh backup is the first one that ended at or after the step began.
+    assert!(
+        recovery_store::backup_outcome(&pool, target, 4_000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    backup_at(&pool, target, 4_500, true).await;
+    assert_eq!(
+        recovery_store::backup_outcome(&pool, target, 4_000)
+            .await
+            .unwrap(),
+        Some(Ok(()))
+    );
+    assert!(
+        recovery_store::backup_outcome(&pool, target, 5_000)
+            .await
+            .unwrap()
+            .is_none(),
+        "an older backup does not count"
+    );
+    sqlx::query(
+        "INSERT INTO backups (id, target_id, status, trigger, error_code, finished_at)
+         VALUES ($1, $2, 'failed', 'manual', 'upload_failed', to_timestamp(6000))",
+    )
+    .bind(Uuid::new_v4())
+    .bind(target)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        recovery_store::backup_outcome(&pool, target, 5_000)
+            .await
+            .unwrap(),
+        Some(Err("upload_failed".to_owned()))
+    );
+}

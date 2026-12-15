@@ -43,7 +43,7 @@ Every error has the same shape. `code` is stable, `message` is fixed text and ne
 | 403 | `forbidden` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `deploy_in_progress`, `idempotency_key_reused`, `invalid_rollback_target` |
+| 409 | `deploy_in_progress`, `idempotency_key_reused`, `invalid_rollback_target`, `deploys_frozen`, `approval_required` (see [deploy-rules.md](deploy-rules.md)) |
 | 413 | `payload_too_large` |
 | 422 | `invalid_digest`, `invalid_idempotency_key` |
 | 429 | `rate_limited` |

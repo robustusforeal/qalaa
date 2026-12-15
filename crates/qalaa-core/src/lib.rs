@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod appearance;
+pub mod autorollback;
 pub mod backup;
 pub mod build;
 pub mod build_flow;
@@ -12,6 +13,7 @@ pub mod database;
 #[cfg(feature = "db")]
 pub mod demo;
 pub mod deploy;
+pub mod deploy_gate;
 pub mod egress;
 pub mod home;
 pub mod home_cards;
@@ -47,6 +49,8 @@ pub mod audit;
 #[cfg(feature = "db")]
 pub mod auth;
 #[cfg(feature = "db")]
+pub mod autorollback_store;
+#[cfg(feature = "db")]
 pub mod backups;
 #[cfg(feature = "db")]
 pub mod builds;
@@ -58,6 +62,8 @@ pub mod database_store;
 pub mod db;
 #[cfg(feature = "db")]
 pub mod deploy_flow;
+#[cfg(feature = "db")]
+pub mod deploy_gate_store;
 #[cfg(feature = "db")]
 pub mod health_store;
 #[cfg(feature = "db")]
