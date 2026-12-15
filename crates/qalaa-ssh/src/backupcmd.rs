@@ -62,20 +62,60 @@ pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
                 db_name(&spec.db_name, "database name")?,
             ))
         }
-        Kind::Volume => Ok(format!(
-            "docker run --rm --network none -v {}:/data:ro {VOLUME_IMAGE} tar -C /data -czf - .",
-            docker_name(&spec.volume, "volume name")?,
-        )),
+        Kind::Volume => {
+            let tar = format!(
+                "docker run --rm --network none -v {}:/data:ro {VOLUME_IMAGE} tar -C /data -czf - .",
+                docker_name(&spec.volume, "volume name")?,
+            );
+            match &spec.pause_container {
+                None => Ok(tar),
+                // The trap runs on the server, so the app is resumed on every way out,
+                // including a dropped connection. Its exit status is the tar's.
+                Some(c) => {
+                    let c = docker_name(c, "container name")?;
+                    Ok(format!(
+                        "docker pause {c} >/dev/null || exit 1; \
+                         trap 'docker unpause {c} >/dev/null 2>&1' EXIT HUP INT TERM; {tar}"
+                    ))
+                }
+            }
+        }
     }
 }
 
-/// Reads the dump from stdin into the live database. `--single-transaction` makes it all
-/// or nothing and `--exit-on-error` makes the first problem the exit status. `--clean
-/// --if-exists` replaces what is there.
+/// Reads the backup from stdin into the live database or volume. Postgres:
+/// `--single-transaction` makes it all or nothing and `--exit-on-error` makes the first
+/// problem the exit status. `--clean --if-exists` replaces what is there. Volume: the app
+/// is stopped, the contents are replaced, and the app is started again only if that
+/// worked; on a failure it stays stopped, because the volume may be half written.
 pub fn restore(spec: &RestoreSpec) -> Result<String, RuntimeError> {
-    if spec.kind != Kind::Postgres {
-        return Err(bad("restore target"));
+    match spec.kind {
+        Kind::Postgres => restore_postgres(spec),
+        Kind::Volume => restore_volume(spec),
+        Kind::Mysql => Err(bad("restore target")),
     }
+}
+
+fn restore_volume(spec: &RestoreSpec) -> Result<String, RuntimeError> {
+    let volume = docker_name(&spec.volume, "volume name")?;
+    let app = spec
+        .app_container
+        .as_deref()
+        .map(|c| docker_name(c, "container name"))
+        .transpose()?;
+    let stop = app.as_ref().map_or(String::new(), |c| {
+        format!("docker stop {c} >/dev/null || exit 1; ")
+    });
+    let start = app
+        .as_ref()
+        .map_or(String::new(), |c| format!("; docker start {c} >/dev/null"));
+    Ok(format!(
+        "{stop}docker run --rm -i --network none -v {volume}:/data {VOLUME_IMAGE} sh -c \
+         'find /data -mindepth 1 -delete && tar -xzf - -C /data' || exit 1{start}"
+    ))
+}
+
+fn restore_postgres(spec: &RestoreSpec) -> Result<String, RuntimeError> {
     Ok(format!(
         "docker exec -i {} pg_restore -w -U {} -d {} --clean --if-exists --no-owner \
          --no-privileges --single-transaction --exit-on-error",
@@ -178,6 +218,7 @@ mod tests {
             db_user: "postgres".into(),
             password_env: "MYSQL_ROOT_PASSWORD".into(),
             volume: "app_data".into(),
+            pause_container: None,
         }
     }
 
@@ -301,6 +342,8 @@ mod tests {
             container: "app-db".into(),
             db_name: "app".into(),
             db_user: "postgres".into(),
+            volume: String::new(),
+            app_container: None,
         };
         let c = restore(&r).unwrap();
         assert!(c.starts_with("docker exec -i 'app-db' pg_restore -w -U 'postgres' -d 'app'"));
@@ -316,8 +359,49 @@ mod tests {
             x.db_user = (*h).into();
             assert!(restore(&x).is_err(), "{h:?}");
         }
-        r.kind = Kind::Volume;
+        r.kind = Kind::Mysql;
         assert!(restore(&r).is_err());
+    }
+
+    #[test]
+    fn a_paused_volume_dump_resumes_the_app_on_every_way_out() {
+        let mut s = spec(Kind::Volume);
+        s.pause_container = Some("shop-1".into());
+        let c = dump(&s).unwrap();
+        assert!(c.starts_with("docker pause 'shop-1' >/dev/null || exit 1; trap "));
+        assert!(c.contains("docker unpause 'shop-1'") && c.contains("EXIT HUP INT TERM"));
+        assert!(c.ends_with("tar -C /data -czf - ."));
+        for h in HOSTILE {
+            s.pause_container = Some((*h).into());
+            assert!(dump(&s).is_err(), "{h:?}");
+        }
+    }
+
+    #[test]
+    fn a_volume_restore_stops_replaces_and_starts_the_app() {
+        let mut r = RestoreSpec {
+            kind: Kind::Volume,
+            container: String::new(),
+            db_name: String::new(),
+            db_user: String::new(),
+            volume: "app_data".into(),
+            app_container: Some("shop-1".into()),
+        };
+        let c = restore(&r).unwrap();
+        assert!(c.starts_with("docker stop 'shop-1' >/dev/null || exit 1; docker run --rm -i"));
+        assert!(c.contains("--network none -v 'app_data':/data alpine:3 sh -c"));
+        assert!(c.ends_with("|| exit 1; docker start 'shop-1' >/dev/null"));
+        r.app_container = None;
+        let c = restore(&r).unwrap();
+        assert!(c.starts_with("docker run") && !c.contains("docker stop"));
+        for h in HOSTILE {
+            let mut x = r.clone();
+            x.volume = (*h).into();
+            assert!(restore(&x).is_err(), "{h:?} volume");
+            let mut x = r.clone();
+            x.app_container = Some((*h).into());
+            assert!(restore(&x).is_err(), "{h:?} container");
+        }
     }
 
     #[test]

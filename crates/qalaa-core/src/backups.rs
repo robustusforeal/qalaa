@@ -165,6 +165,10 @@ pub struct Target {
     pub db_user: String,
     pub password_env: String,
     pub volume: String,
+    /// Volume: freeze the app while the volume is copied.
+    pub pause_app: bool,
+    /// The app's current container, read with the target.
+    pub app_container: Option<String>,
     pub schedule: Schedule,
     pub retention: u32,
     pub enabled: bool,
@@ -180,7 +184,8 @@ pub struct Target {
 const TARGET_COLS: &str = "t.id, t.app_id, a.name AS app_name, t.server_id, t.name, t.kind, \
      COALESCE(t.container, '') AS container, COALESCE(t.db_name, '') AS db_name, \
      COALESCE(t.db_user, '') AS db_user, COALESCE(t.password_env, '') AS password_env, \
-     COALESCE(t.volume, '') AS volume, t.frequency, t.at_hour, t.at_minute, t.retention, \
+     COALESCE(t.volume, '') AS volume, t.pause_app, a.current_container AS app_container, \
+     t.frequency, t.at_hour, t.at_minute, t.retention, \
      t.enabled, extract(epoch from t.next_run_at)::bigint AS next_run, t.drill_enabled, \
      t.drill_every_days, t.drill_server_id, t.drill_image, t.drill_table, \
      extract(epoch from t.next_drill_at)::bigint AS next_drill";
@@ -205,6 +210,8 @@ fn target_of(r: &PgRow) -> Result<Target, sqlx::Error> {
         db_user: r.try_get("db_user")?,
         password_env: r.try_get("password_env")?,
         volume: r.try_get("volume")?,
+        pause_app: r.try_get("pause_app")?,
+        app_container: r.try_get("app_container")?,
         schedule: Schedule::new(
             Frequency::parse(&freq).ok_or_else(|| bad("frequency"))?,
             u8::try_from(hour).map_err(|_| bad("hour"))?,
@@ -235,6 +242,7 @@ pub struct TargetInput {
     pub db_user: String,
     pub password_env: String,
     pub volume: String,
+    pub pause_app: bool,
     pub frequency: String,
     pub hour: String,
     pub minute: String,
@@ -336,9 +344,9 @@ pub async fn create_target(pool: &PgPool, t: &NewTarget, now: i64) -> Result<boo
         "INSERT INTO backup_targets
              (id, app_id, server_id, name, kind, container, db_name, db_user, password_env, volume,
               frequency, at_hour, at_minute, retention, next_run_at, drill_enabled, drill_every_days,
-              drill_server_id, drill_image, drill_table, next_drill_at)
+              drill_server_id, drill_image, drill_table, next_drill_at, pause_app)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, to_timestamp($15::double precision),
-                 $16, $17, $18, $19, $20, to_timestamp($21::double precision))
+                 $16, $17, $18, $19, $20, to_timestamp($21::double precision), $22)
          ON CONFLICT (app_id, name) DO NOTHING",
     )
     .bind(t.id)
@@ -362,6 +370,7 @@ pub async fn create_target(pool: &PgPool, t: &NewTarget, now: i64) -> Result<boo
     .bind(&i.drill_image)
     .bind(empty_none(&i.drill_table))
     .bind(next_drill_after(now, t.drill_every_days) as f64)
+    .bind(i.pause_app && t.kind == Kind::Volume)
     .execute(pool)
     .await?;
     Ok(r.rows_affected() == 1)

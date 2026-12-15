@@ -37,7 +37,7 @@ audit export (daily)
      is sent; the shell inside the container reads the value. No password is in any
      command line. Restore drills are not available for MySQL yet.
    * Docker volume: the volume name. Archived read-only with `tar` in a helper container
-     (`alpine:3`, which is pulled the first time).
+     (`alpine:3`, which is pulled the first time). See *Volumes* below.
 
    Each target has a schedule (daily at an hour and minute, or hourly at a minute, all UTC)
    and a retention count (1 to 365). A new target first runs at its next slot.
@@ -73,8 +73,8 @@ and Admin can change settings and start jobs; Viewer can read.
 ## Restore into the live database
 
 On the backups page the Owner can restore a succeeded **PostgreSQL** backup into the live
-database it was taken from (the Restore link on the backup's row). MySQL and volume backups
-have no restore; download them and restore by hand.
+database it was taken from (the Restore link on the backup's row). MySQL backups have no
+restore; download them and restore by hand. Volume backups restore too, see *Volumes*.
 
 1. **Confirmation page**: names the app, database, backup time and size. The Owner must
    type the app name exactly. The page needs the CSRF token and a re-authentication in the
@@ -101,6 +101,32 @@ before the restore). Limits: the app is not stopped, so writes that arrive durin
 are lost or may fail; stop the app first if that matters. Data written after the backup is
 lost. If the panel stops mid-restore, the job is marked `interrupted`; the database is
 either untouched or fully restored, never half.
+
+## Volumes
+
+A volume target archives one named Docker volume of an app (uploaded files and other data
+outside the database). Each volume has its own schedule, retention count and drill, and is
+encrypted, uploaded, audited and alerted on like a database backup. The archive is made on
+the server by a throwaway container (no network) that mounts the volume read-only, so no
+plaintext touches the panel's disk.
+
+* **Consistency.** Per target, *Pause the app while a volume is copied* runs `docker pause`
+  on the app's current container (read when the job runs, so it follows deploys) and
+  `docker unpause` on every way out. The resume is a shell `trap` on the server, so it also
+  runs if the SSH connection drops. If the app has no container, or is already paused, the
+  backup fails instead of silently copying a live volume. Without the setting the copy is
+  taken from a running app and **may be inconsistent**; the targets table and the form say so.
+  Pausing freezes the app for the whole copy, so use it for volumes that are small enough.
+* **Restore** (Owner only, same confirmation, re-authentication and safety backup as a
+  database restore): the app container is stopped, the volume contents are deleted, the
+  archive is extracted into the volume, and the app is started again **only if that worked**.
+  If the restore fails the app stays stopped, because the volume may be half written; restore
+  the safety backup (the newest manual backup of the target) to go back. Unlike the database
+  restore it is not all or nothing, and ownership and permissions are kept but extended
+  attributes and ACLs are not. The app is down for the length of the restore.
+* **Drill.** The archive is downloaded, checked against its SHA-256, decrypted and read
+  through `tar -tz` in a throwaway container; it passes when the archive lists at least one
+  entry. It does not extract into a scratch volume.
 
 ## Audit export and retention
 
@@ -132,6 +158,8 @@ uploads, because an upload cut off by a crash leaves its parts behind.
   the export and then pruned. The audit writes are single statements, so this should not happen.
 * Dumps are streamed, not resumable: an interrupted dump starts again from the beginning.
 * The MySQL dump is not compressed. MySQL has no restore drill.
+* A paused app is frozen, not quiesced: files held open with unflushed buffers inside the app
+  are copied as the kernel sees them. Stop the app first if that matters.
 * `pg_dump` and `pg_restore` versions must be compatible: use a drill image of the same
   major version as the database.
 * The restore drill proves the dump restores and has rows. It does not prove the data is

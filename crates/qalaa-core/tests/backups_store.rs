@@ -592,3 +592,59 @@ async fn the_daily_audit_export_is_claimed_once() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_volume_target_keeps_its_pause_setting_and_reads_the_apps_container() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let (app, server) = new_app(&pool, &[]).await;
+    sqlx::query("UPDATE apps SET current_container = 'shop-1' WHERE id = $1")
+        .bind(app)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let volume = |name: &str, pause: bool| {
+        let mut i = input(app, server, name);
+        i.kind = "volume".into();
+        i.volume = "shop_uploads".into();
+        i.pause_app = pause;
+        i.retention = "5".into();
+        validate_target(&i).unwrap()
+    };
+    let paused = volume("uploads", true);
+    let live = volume("uploads-live", false);
+    for t in [&paused, &live] {
+        assert!(
+            backups::create_target(&pool, t, 1_800_000_000)
+                .await
+                .unwrap()
+        );
+    }
+    let p = backups::get_target(&pool, paused.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(p.pause_app);
+    assert_eq!(p.app_container.as_deref(), Some("shop-1"));
+    assert_eq!((p.retention, p.volume.as_str()), (5, "shop_uploads"));
+    let l = backups::get_target(&pool, live.id).await.unwrap().unwrap();
+    assert!(!l.pause_app);
+
+    // The setting only means something for a volume.
+    let mut db = input(app, server, "db");
+    db.pause_app = true;
+    let db = validate_target(&db).unwrap();
+    assert!(
+        backups::create_target(&pool, &db, 1_800_000_000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backups::get_target(&pool, db.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pause_app
+    );
+}
