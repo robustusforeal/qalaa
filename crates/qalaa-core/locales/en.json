@@ -1099,5 +1099,6 @@
   "cleanup.code.inventory_incomplete": "The server's Docker listing was incomplete, so nothing was removed",
   "cleanup.code.docker_failed": "Docker refused part of the cleanup. See the numbers for what was done",
   "cleanup.code.db_failed": "The panel database could not be read, so nothing was removed",
-  "jobs.code.timed_out": "The command ran past one hour and may still be running. The job was switched off, so it will not start a second copy. Check the app, then enable the job again"
+  "jobs.code.timed_out": "The command ran past one hour and may still be running. The job was switched off, so it will not start a second copy. Check the app, then enable the job again",
+  "jobs.code.cancelled": "Cancelled because the job was switched off before this run started"
 }

@@ -160,6 +160,7 @@ fn every_key_built_at_run_time_is_translated() {
         "no_exit_status",
         "interrupted",
         "timed_out",
+        "cancelled",
     ] {
         keys.push(format!("jobs.code.{c}"));
     }
