@@ -1340,7 +1340,7 @@
   "oidc.err.issuer": "The issuer must be a public https address without a query or fragment.",
   "oidc.err.client": "The client ID is required and must not contain spaces.",
   "oidc.err.secret": "The client secret is required, or it contains characters that are not allowed.",
-  "oidc.err.scopes": "The scopes must include openid and be at most 200 characters long.",
+  "oidc.err.scopes": "The scopes must include openid, number at most 20, and be at most 200 characters long.",
   "oidc.err.claim": "The groups claim name is not valid.",
   "oidc.err.domains": "The domain list is not valid. Use one domain per line, optionally followed by :on or :off.",
   "oidc.err.groups": "The group mapping is not valid. Use one group=role per line.",

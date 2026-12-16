@@ -7,8 +7,8 @@ Staff can sign in with their company account from any OpenID Connect provider, f
 1. At the provider, create a web application (client) and register this redirect address, which the settings page also shows: `https://<panel>/login/oidc/callback`.
 2. Open **Company sign-in** in the sidebar and fill in:
    - **Issuer address.** Must be `https`, a public address, and must equal the `issuer` in the provider's `/.well-known/openid-configuration`. It is matched exactly as entered, including any trailing slash, against both that document and the token's `iss`.
-   - **Client ID** and **Client secret.** The secret is sealed with the panel key (AES-256-GCM) and is never shown again. Leave the field empty on a later save to keep it. At the token endpoint the client authenticates with HTTP Basic, unless the provider's discovery lists only `client_secret_post`.
-   - **Scopes.** Default `openid email profile`; `openid` is required; at most 200 characters. Add the scope your provider needs to release groups, if you map groups.
+   - **Client ID** and **Client secret.** The secret is sealed with the panel key (AES-256-GCM) and is never shown again. Leave the field empty on a later save to keep it. At the token endpoint the client authenticates with HTTP Basic, unless the provider's discovery lists `client_secret_post` and does not list `client_secret_basic` (other methods are ignored).
+   - **Scopes.** Default `openid email profile`; `openid` is required; at most 20 scopes and at most 200 characters in total. Add the scope your provider needs to release groups, if you map groups.
    - **Groups claim.** Name of the claim that lists the user's groups (default `groups`).
    - **Allowed email domains.** One per line, `corp.example:on` or `corp.example:off` (off when omitted). A domain that is not listed cannot sign in at all. `on` is auto-join: an unknown user of that domain is created at the first sign-in.
    - **Default role** for created users (`admin` or `viewer`) and an optional **group to role** list, one `group=role` per line. The best role among the user's groups wins (admin over viewer); no match gives the default.
