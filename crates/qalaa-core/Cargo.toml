@@ -15,7 +15,7 @@ runtime = ["dep:tokio"]
 password = ["dep:argon2", "dep:base64", "dep:subtle"]
 db = [
   "password", "runtime", "dep:sqlx", "dep:hmac", "dep:flate2", "dep:tracing", "dep:argon2", "dep:aes-gcm", "dep:base64",
-  "dep:getrandom", "dep:subtle", "dep:totp-rs",
+  "dep:getrandom", "dep:subtle", "dep:totp-rs", "dep:ring",
 ]
 
 [dependencies]
@@ -35,6 +35,9 @@ base64 = { version = "0.23.1", optional = true }
 getrandom = { version = "0.4.4", optional = true }
 subtle = { version = "2.6.1", optional = true }
 totp-rs = { version = "6.0.0", features = ["otpauth"], optional = true }
+# Signature checks of the provider's ID token (RS256 and ES256 only). Already in the tree
+# through rustls and sqlx; no hand-written cryptography.
+ring = { version = "0.17.14", optional = true }
 
 [lints]
 workspace = true

@@ -86,7 +86,12 @@ fn digest_label(normalized: &str) -> String {
     format!("unknown:{:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3])
 }
 
-fn login_page(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
+pub(super) async fn login_page(
+    st: &AppState,
+    cx: &Ctx,
+    status: StatusCode,
+    error_key: Option<&str>,
+) -> Response {
     let l = cx.locale;
     let inner = format!(
         "{}{}{}{}",
@@ -114,8 +119,29 @@ fn login_page(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&st
         status,
         "login.title",
         &nav(cx),
-        &format!("{}{}", form("/login", &cx.csrf, &inner), demo_entry(st, cx)),
+        &format!(
+            "{}{}{}",
+            form("/login", &cx.csrf, &inner),
+            oidc_entry(st, cx).await,
+            demo_entry(st, cx)
+        ),
     )
+}
+
+/// The company-account link, only while OIDC sign-in is switched on. A plain link: the
+/// page policy allows form posts to this origin only, and the provider is another one.
+async fn oidc_entry(st: &AppState, cx: &Ctx) -> String {
+    match qalaa_core::oidc::store::is_enabled(&st.pool).await {
+        Ok(true) => format!(
+            "<p><a href=\"/login/oidc\">{}</a></p>",
+            esc(&t(cx.locale, "login.oidc"))
+        ),
+        Ok(false) => String::new(),
+        Err(e) => {
+            tracing::error!("oidc switch not read: {e}");
+            String::new()
+        }
+    }
 }
 
 /// The sign-in button of the public demo. Empty outside demo mode.
@@ -320,7 +346,7 @@ pub async fn login_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     if matches!(store::user_count(&st.pool).await, Ok(0)) {
         return redirect("/setup");
     }
-    login_page(&st, &cx, StatusCode::OK, None)
+    login_page(&st, &cx, StatusCode::OK, None).await
 }
 
 pub async fn login_post(
@@ -337,7 +363,8 @@ pub async fn login_post(
             &cx,
             StatusCode::TOO_MANY_REQUESTS,
             Some("login.too_many"),
-        );
+        )
+        .await;
     }
     let user = match store::find_user_by_name(&st.pool, &uk["user:".len()..]).await {
         Ok(u) => u,
@@ -365,7 +392,7 @@ pub async fn login_post(
             serde_json::json!({ "account": account, "stage": "password" }),
         )
         .await;
-        return login_page(&st, &cx, StatusCode::UNAUTHORIZED, Some("login.error"));
+        return login_page(&st, &cx, StatusCode::UNAUTHORIZED, Some("login.error")).await;
     };
     // A never-enrolled account can only enrol in the session born from its setup token or
     // invite. Knowing the password alone must not let anyone choose its second factor.
@@ -385,7 +412,8 @@ pub async fn login_post(
             &cx,
             StatusCode::UNAUTHORIZED,
             Some("login.not_enrolled"),
-        );
+        )
+        .await;
     }
     refund(&st, &ik, &uk);
     match start_session(&st, u.id, Stage::PasswordOk, cx.session.as_ref()).await {

@@ -186,6 +186,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/settings/oidc",
+                key: "nav.oidc",
+                icon: "M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6zM9 12l2 2 4-4",
+                needs: Some(Action::ManageOidc),
+                also: &[],
+            },
+            Link {
                 href: "/settings/tokens",
                 key: "nav.tokens",
                 icon: "M15 7a4 4 0 1 1-3 6.6L4 21v-3h3v-3h3l1.4-1.4A4 4 0 0 1 15 7z",

@@ -38,6 +38,9 @@ mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
 mod move_app;
+mod oidc_http;
+mod oidc_login;
+mod oidc_settings;
 mod ops_worker;
 mod outgoing;
 mod recovery;
@@ -99,6 +102,12 @@ pub fn routes() -> Router<AppState> {
         .route("/home/dismiss", post(home::dismiss_post))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/login", get(auth::login_get).post(auth::login_post))
+        .route("/login/oidc", get(oidc_login::start_get))
+        .route("/login/oidc/callback", get(oidc_login::callback_get))
+        .route(
+            "/settings/oidc",
+            get(oidc_settings::get).post(oidc_settings::post),
+        )
         .route("/logout", post(auth::logout_post))
         .route("/demo/enter", post(auth::demo_enter_post))
         .route("/2fa/verify", get(auth::verify_get).post(auth::verify_post))
@@ -293,6 +302,7 @@ pub fn routes() -> Router<AppState> {
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))
+        .route("/users/{id}/email", post(users::email_post))
         .route(
             "/users/{id}/apps",
             get(users::apps_get).post(users::apps_post),

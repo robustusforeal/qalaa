@@ -81,11 +81,13 @@ pub struct UserListItem {
     pub role: Role,
     pub totp_enrolled: bool,
     pub scope: AppScope,
+    /// Links the account to a company sign-in. Optional.
+    pub email: Option<String>,
 }
 
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, username, role, app_limit, totp_enrolled_at IS NOT NULL AS enrolled \
+        "SELECT id, username, role, app_limit, email, totp_enrolled_at IS NOT NULL AS enrolled \
          FROM users ORDER BY username",
     )
     .fetch_all(pool)
@@ -98,6 +100,7 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error>
             role: role_of(r, "role")?,
             totp_enrolled: r.try_get("enrolled")?,
             scope: AppScope::from_column(r.try_get("app_limit")?),
+            email: r.try_get("email")?,
         })
     })
     .collect()
