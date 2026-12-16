@@ -96,10 +96,12 @@ printf '%s' 'postgres://qalaa:PASSWORD@DB_HOST:5432/qalaa' | sudo tee /etc/qalaa
 head -c 32 /dev/urandom | base64 | sudo tee /etc/qalaa/secrets/secret_key >/dev/null
 sudo chown 65532 /etc/qalaa/secrets/*
 sudo chmod 400 /etc/qalaa/secrets/*
+sudo install -d -o 65532 -m 700 /var/lib/qalaa/ssh
 
 docker run -d --name qalaa --restart unless-stopped \
   -p 127.0.0.1:3000:3000 \
   -v /etc/qalaa/secrets:/run/secrets:ro \
+  -v /var/lib/qalaa/ssh:/var/lib/qalaa/ssh \
   -e QALAA_DATABASE_URL_FILE=/run/secrets/database_url \
   -e QALAA_SECRET_KEY_FILE=/run/secrets/secret_key \
   ghcr.io/robustusforeal/qalaa:0.1.0
@@ -140,7 +142,7 @@ QALAA_TRUST_PROXY=true
 QALAA_PUBLIC_URL=https://your.domain
 ```
 
-That file is for script installs. With Docker, pass both as `-e` flags to `docker run` (for example `-e QALAA_TRUST_PROXY=true -e QALAA_PUBLIC_URL=https://your.domain`), then remove and recreate the container. A plain restart keeps the old environment.
+That file is for script installs. With Docker, pass both as `-e` flags to `docker run` (for example `-e QALAA_TRUST_PROXY=true -e QALAA_PUBLIC_URL=https://your.domain`), then remove and recreate the container. A plain restart keeps the old environment. The panel SSH key lives in the `/var/lib/qalaa/ssh` mount from the `docker run` above. A container that was started without that mount keeps the key inside itself, and removing it deletes the key. Before you remove such a container, copy the key out: `sudo install -d -o 65532 -m 700 /var/lib/qalaa/ssh`, then `sudo docker cp qalaa:/var/lib/qalaa/ssh/. /var/lib/qalaa/ssh/` and `sudo chown -R 65532 /var/lib/qalaa/ssh`.
 
 ### nginx
 
@@ -173,7 +175,7 @@ server {
 
 The `map` block goes in the `http` context (for example in a file under `/etc/nginx/conf.d/`), outside `server`. The terminal closes after 15 minutes without input, so `proxy_read_timeout` must be larger than that, or nginx closes an idle terminal first. The 3600s above leaves plenty of room.
 
-Set `QALAA_TRUST_PROXY=true` only because this block sets `X-Forwarded-For`. With a proxy that does not set it, leave it off. Set `QALAA_PUBLIC_URL` to the same address your users open, in the env file or as a `-e` flag as described above.
+Set `QALAA_TRUST_PROXY=true` only because this block sets `X-Forwarded-For`, and only when nginx is the single reverse proxy in front of the panel, with no CDN or load balancer before it (see `docs/configuration.md`). With a proxy that does not set the header, or with more than one proxy in front, leave it off. Set `QALAA_PUBLIC_URL` to the same address your users open, in the env file or as a `-e` flag as described above.
 
 To check the setup, open a log page and press **Follow**, then make the app write a log line (for example, load one of its pages). The new line should appear. Follow only shows lines written after you press it, so a quiet app shows nothing.
 
