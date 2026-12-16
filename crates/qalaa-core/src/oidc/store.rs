@@ -67,6 +67,11 @@ pub async fn load(pool: &PgPool) -> Result<Option<Stored>, sqlx::Error> {
     else {
         return Ok(None);
     };
+    Ok(Some(stored_from(pool, &r).await?))
+}
+
+/// The settings row plus the domain and group rules around it.
+async fn stored_from(pool: &PgPool, r: &sqlx::postgres::PgRow) -> Result<Stored, sqlx::Error> {
     let domains = sqlx::query("SELECT domain, auto_join FROM oidc_domains ORDER BY domain")
         .fetch_all(pool)
         .await?
@@ -89,16 +94,16 @@ pub async fn load(pool: &PgPool) -> Result<Option<Stored>, sqlx::Error> {
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    Ok(Some(Stored {
+    Ok(Stored {
         enabled: r.try_get("enabled")?,
         issuer: r.try_get("issuer")?,
         client_id: r.try_get("client_id")?,
         scopes: r.try_get("scopes")?,
         groups_claim: r.try_get("groups_claim")?,
-        default_role: role_col(&r, "default_role")?,
+        default_role: role_col(r, "default_role")?,
         domains,
         groups,
-    }))
+    })
 }
 
 /// True when the login button should show: settings exist and are switched on.
@@ -113,13 +118,19 @@ pub async fn is_enabled(pool: &PgPool) -> Result<bool, sqlx::Error> {
 /// The settings with the client secret opened, only when sign-in is switched on. A secret
 /// that cannot be opened counts as "not configured".
 pub async fn load_login(pool: &PgPool, vault: &SecretBox) -> Result<Option<Login>, sqlx::Error> {
-    let Some(stored) = load(pool).await?.filter(|s| s.enabled) else {
+    // One row holds issuer, client id and sealed secret, so a settings change in between
+    // cannot pair a new secret with the old issuer.
+    let Some(r) = sqlx::query(
+        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role, client_secret_enc
+           FROM oidc_settings WHERE singleton AND enabled",
+    )
+    .fetch_optional(pool)
+    .await?
+    else {
         return Ok(None);
     };
-    let sealed: Vec<u8> =
-        sqlx::query_scalar("SELECT client_secret_enc FROM oidc_settings WHERE singleton")
-            .fetch_one(pool)
-            .await?;
+    let sealed: Vec<u8> = r.try_get("client_secret_enc")?;
+    let stored = stored_from(pool, &r).await?;
     let Ok(raw) = vault.open(&sealed, SECRET_AAD) else {
         tracing::error!("the OIDC client secret could not be decrypted");
         return Ok(None);

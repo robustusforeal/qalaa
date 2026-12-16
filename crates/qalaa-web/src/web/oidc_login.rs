@@ -15,7 +15,7 @@ use qalaa_core::oidc::flow::{FLOW_TTL_SECS, Flow};
 use qalaa_core::oidc::rules::{Decision, Existing, decide};
 use qalaa_core::oidc::store::{self, Login};
 use qalaa_core::oidc::token::{Expect, Identity, parse_jwks, verify_id_token};
-use qalaa_core::oidc::{Endpoints, discovery_url, parse_discovery};
+use qalaa_core::oidc::{Endpoints, TokenAuth, discovery_url, parse_discovery};
 use qalaa_core::role::Role;
 use qalaa_core::store::Stage;
 
@@ -109,7 +109,18 @@ pub async fn start_get(
     };
     // Each start costs a request to the provider, so starts are counted and never refunded.
     let key = format!("oidc-start:{}", cx.ip);
-    if st.ip_limiter.try_acquire(&key, Instant::now()) != Acquire::Allowed {
+    if let Acquire::Blocked { first } = st.ip_limiter.try_acquire(&key, Instant::now()) {
+        if first {
+            audit(
+                &st,
+                None,
+                actions::LOGIN_RATE_LIMITED,
+                "login",
+                Outcome::Denied,
+                serde_json::json!({ "method": "oidc", "account": "oidc" }),
+            )
+            .await;
+        }
         return login_page(
             &st,
             &cx,
@@ -169,20 +180,24 @@ async fn identity_of(
     code: &str,
 ) -> Result<Identity, &'static str> {
     let secret = login.client_secret.expose();
-    let answer = oidc_http::post_form(
-        &ep.token,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", flow.redirect_uri.as_str()),
-            ("client_id", login.stored.client_id.as_str()),
-            ("client_secret", secret),
-            ("code_verifier", flow.verifier.as_str()),
-        ],
-        MAX_TOKEN_RESPONSE,
-    )
-    .await
-    .map_err(|e| e.code())?;
+    let client_id = login.stored.client_id.as_str();
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", flow.redirect_uri.as_str()),
+        ("code_verifier", flow.verifier.as_str()),
+    ];
+    let basic = match ep.token_auth {
+        TokenAuth::Basic => Some((client_id, secret)),
+        TokenAuth::Post => {
+            form.push(("client_id", client_id));
+            form.push(("client_secret", secret));
+            None
+        }
+    };
+    let answer = oidc_http::post_form(&ep.token, &form, basic, MAX_TOKEN_RESPONSE)
+        .await
+        .map_err(|e| e.code())?;
     let token = id_token_of(&answer).ok_or("token_response_invalid")?;
     let keys = oidc_http::get(&ep.jwks, MAX_DOCUMENT)
         .await

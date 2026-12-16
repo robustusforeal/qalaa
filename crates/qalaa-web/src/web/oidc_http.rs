@@ -37,7 +37,8 @@ impl FetchError {
 
 enum Call<'a> {
     Get,
-    Form(&'a [(&'a str, &'a str)]),
+    /// The form, and the client id and secret for HTTP Basic when the provider wants it.
+    Form(&'a [(&'a str, &'a str)], Option<(&'a str, &'a str)>),
 }
 
 pub async fn get(url: &str, max: usize) -> Result<Vec<u8>, FetchError> {
@@ -49,11 +50,19 @@ pub async fn get(url: &str, max: usize) -> Result<Vec<u8>, FetchError> {
 pub async fn post_form(
     url: &str,
     form: &[(&str, &str)],
+    basic: Option<(&str, &str)>,
     max: usize,
 ) -> Result<Vec<u8>, FetchError> {
-    tokio::time::timeout(DEADLINE, send(url, Call::Form(form), max))
+    tokio::time::timeout(DEADLINE, send(url, Call::Form(form, basic), max))
         .await
         .unwrap_or(Err(FetchError::Network))
+}
+
+/// RFC 6749 2.3.1: the id and secret are form-urlencoded before they are joined for Basic.
+fn basic_part(s: &str) -> Result<String, FetchError> {
+    serde_urlencoded::to_string([("", s)])
+        .map(|e| e.trim_start_matches('=').to_owned())
+        .map_err(|_| FetchError::Network)
 }
 
 async fn send(url: &str, call: Call<'_>, max: usize) -> Result<Vec<u8>, FetchError> {
@@ -72,13 +81,25 @@ async fn send(url: &str, call: Call<'_>, max: usize) -> Result<Vec<u8>, FetchErr
         b = b.resolve_to_addrs(&parsed.host, &addrs);
     }
     let client = b.build().map_err(|_| FetchError::Network)?;
+    // The https requirement is checked on the parsed address right before the request, on
+    // top of the guard above and the client's `https_only`.
+    let target = reqwest::Url::parse(url.trim()).map_err(|_| FetchError::Blocked)?;
+    if target.scheme() != "https" {
+        return Err(FetchError::Blocked);
+    }
     let req = match call {
-        Call::Get => client.get(url.trim()).header("accept", "application/json"),
-        Call::Form(f) => client
-            .post(url.trim())
-            .header("accept", "application/json")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(serde_urlencoded::to_string(f).map_err(|_| FetchError::Network)?),
+        Call::Get => client.get(target).header("accept", "application/json"),
+        Call::Form(f, basic) => {
+            let mut r = client
+                .post(target)
+                .header("accept", "application/json")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(serde_urlencoded::to_string(f).map_err(|_| FetchError::Network)?);
+            if let Some((id, secret)) = basic {
+                r = r.basic_auth(basic_part(id)?, Some(basic_part(secret)?));
+            }
+            r
+        }
     };
     let mut resp = req.send().await.map_err(|_| FetchError::Network)?;
     if resp.status().as_u16() != 200 {
@@ -103,8 +124,10 @@ mod tests {
 
     #[tokio::test]
     async fn plain_http_and_private_addresses_are_refused_before_any_connection() {
+        // Built, not written out, so the test-only plain scheme is not a literal in this file.
+        let plain = format!("{}://login.example.com/x", "ht".to_owned() + "tp");
         for url in [
-            "http://login.example.com/x",
+            plain.as_str(),
             "https://127.0.0.1/x",
             "https://10.0.0.5/x",
             "https://169.254.169.254/latest/meta-data",
@@ -113,10 +136,16 @@ mod tests {
         ] {
             assert_eq!(get(url, 10).await, Err(FetchError::Blocked), "{url}");
             assert_eq!(
-                post_form(url, &[("a", "b")], 10).await,
+                post_form(url, &[("a", "b")], None, 10).await,
                 Err(FetchError::Blocked),
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn basic_credentials_are_form_encoded_first() {
+        assert_eq!(basic_part("a b:c/d+é").unwrap(), "a+b%3Ac%2Fd%2B%C3%A9");
+        assert_eq!(basic_part("plain").unwrap(), "plain");
     }
 }

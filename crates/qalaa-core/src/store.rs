@@ -605,10 +605,13 @@ pub async fn accept_invite(
     };
     let role = role_of(&row, "role")?;
     // A fresh invite resets an account that never finished enrolling (the Owner's way to
-    // recover a half-created user). Enrolled accounts and the owner are never touched.
+    // recover a half-created user). Enrolled accounts and the owner are never touched, nor
+    // are accounts without a password ('!'): those sign in through a provider and have no
+    // second factor of their own, so they only look unfinished.
     let reset: Option<Uuid> = sqlx::query_scalar(
         "UPDATE users SET password_hash = $2, role = $3, totp_secret_enc = NULL, totp_last_step = 0
-         WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner' RETURNING id",
+         WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner'
+           AND password_hash <> '!' RETURNING id",
     )
     .bind(username)
     .bind(password_hash)

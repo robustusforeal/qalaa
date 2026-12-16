@@ -11,6 +11,7 @@ use qalaa_core::oidc::store::{
 };
 use qalaa_core::oidc::{SettingsInput, rules::Existing};
 use qalaa_core::role::Role;
+use qalaa_core::store::{InviteOutcome, accept_invite};
 use uuid::Uuid;
 
 fn input(secret: &str) -> SettingsInput {
@@ -62,6 +63,43 @@ async fn settings_round_trip_and_the_secret_is_sealed_and_kept() {
         .await
         .unwrap();
     assert!(load_login(&pool, &vault).await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_invite_cannot_reset_or_take_over_a_provider_user() {
+    let pool = pool().await;
+    let email = format!("t{}@corp.example", Uuid::new_v4().simple());
+    let id = create_user(&pool, &email, Role::Admin)
+        .await
+        .unwrap()
+        .unwrap();
+    let name: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let token = Uuid::new_v4();
+    let hash: Vec<u8> = [token.as_bytes().as_slice(), token.as_bytes().as_slice()].concat();
+    sqlx::query(
+        "INSERT INTO invites (token_hash, role, created_by, expires_at)
+         VALUES ($1, 'admin', $2, now() + interval '1 day')",
+    )
+    .bind(&hash)
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let out = accept_invite(&pool, &hash, &name, "new-password-hash")
+        .await
+        .unwrap();
+    assert_eq!(out, InviteOutcome::UsernameTaken);
+    let after: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, "!", "the provider user keeps having no password");
 }
 
 #[tokio::test]

@@ -78,7 +78,9 @@ fn single_line(s: &str, max: usize) -> bool {
 impl SettingsInput {
     /// `has_secret` is true when a client secret is already stored.
     pub fn validate(&self, has_secret: bool) -> Result<Settings, SettingsError> {
-        let issuer = self.issuer.trim().trim_end_matches('/').to_owned();
+        // Kept exactly as typed: the provider's `iss` claim and discovery `issuer` are compared
+        // to it byte for byte, so a trailing slash is part of the identity (RFC 8414).
+        let issuer = self.issuer.trim().to_owned();
         if !valid_issuer(&issuer) {
             return Err(SettingsError::Issuer);
         }
@@ -128,6 +130,24 @@ pub struct Endpoints {
     pub authorization: String,
     pub token: String,
     pub jwks: String,
+    /// How to present the client secret at the token endpoint.
+    pub token_auth: TokenAuth,
+}
+
+/// RFC 6749 2.3.1: HTTP Basic is the default; the body form only when the provider lists it
+/// and does not list Basic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenAuth {
+    Basic,
+    Post,
+}
+
+fn choose_token_auth(supported: Option<&[String]>) -> TokenAuth {
+    let has = |m: &str| supported.is_some_and(|l| l.iter().any(|x| x == m));
+    match supported {
+        Some(_) if has("client_secret_post") && !has("client_secret_basic") => TokenAuth::Post,
+        _ => TokenAuth::Basic,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -146,12 +166,14 @@ struct RawDiscovery {
     authorization_endpoint: String,
     token_endpoint: String,
     jwks_uri: String,
+    #[serde(default)]
+    token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
 
 /// The issuer must match exactly (RFC 8414 section 3.3) and every endpoint must be https.
 pub fn parse_discovery(bytes: &[u8], issuer: &str) -> Result<Endpoints, DiscoveryError> {
     let raw: RawDiscovery = serde_json::from_slice(bytes).map_err(|_| DiscoveryError::Malformed)?;
-    if raw.issuer.trim_end_matches('/') != issuer.trim_end_matches('/') {
+    if raw.issuer != issuer {
         return Err(DiscoveryError::Issuer);
     }
     let https = |u: &str| parse_url(u).is_ok();
@@ -159,6 +181,7 @@ pub fn parse_discovery(bytes: &[u8], issuer: &str) -> Result<Endpoints, Discover
         return Err(DiscoveryError::Endpoint);
     }
     Ok(Endpoints {
+        token_auth: choose_token_auth(raw.token_endpoint_auth_methods_supported.as_deref()),
         authorization: raw.authorization_endpoint,
         token: raw.token_endpoint,
         jwks: raw.jwks_uri,
@@ -194,7 +217,7 @@ mod tests {
     #[test]
     fn a_good_form_is_accepted_and_normalised() {
         let s = input().validate(false).unwrap();
-        assert_eq!(s.issuer, "https://login.example.com");
+        assert_eq!(s.issuer, "https://login.example.com/");
         assert_eq!(s.scopes, "openid email profile");
         assert_eq!(s.client_secret.as_deref(), Some("s3cret"));
     }
@@ -276,6 +299,49 @@ mod tests {
             Err(DiscoveryError::Endpoint)
         );
         assert_eq!(parse_discovery(b"{}", iss), Err(DiscoveryError::Malformed));
+    }
+
+    #[test]
+    fn the_issuer_keeps_its_trailing_slash_and_discovery_must_match_it_exactly() {
+        let slash = "https://login.example.com/";
+        let s = SettingsInput {
+            issuer: slash.into(),
+            ..input()
+        }
+        .validate(true)
+        .unwrap();
+        assert_eq!(s.issuer, slash);
+        assert!(parse_discovery(&doc(slash, "https://login.example.com/t"), &s.issuer).is_ok());
+        assert_eq!(
+            parse_discovery(
+                &doc("https://login.example.com", "https://login.example.com/t"),
+                &s.issuer
+            ),
+            Err(DiscoveryError::Issuer)
+        );
+    }
+
+    #[test]
+    fn the_token_auth_method_follows_the_provider_and_defaults_to_basic() {
+        let m = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(choose_token_auth(None), TokenAuth::Basic);
+        assert_eq!(choose_token_auth(Some(&[])), TokenAuth::Basic);
+        assert_eq!(
+            choose_token_auth(Some(&m(&["client_secret_post"]))),
+            TokenAuth::Post
+        );
+        assert_eq!(
+            choose_token_auth(Some(&m(&["client_secret_basic"]))),
+            TokenAuth::Basic
+        );
+        assert_eq!(
+            choose_token_auth(Some(&m(&["client_secret_post", "client_secret_basic"]))),
+            TokenAuth::Basic
+        );
+        assert_eq!(
+            choose_token_auth(Some(&m(&["private_key_jwt"]))),
+            TokenAuth::Basic
+        );
     }
 
     #[test]

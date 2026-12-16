@@ -436,6 +436,22 @@ mod tests {
     }
 
     #[test]
+    fn an_issuer_with_a_trailing_slash_matches_only_itself() {
+        let rs = Rs::new();
+        let slash = "https://login.example.com/";
+        let t = rs.token(&rs_header(), &with(good_claims(), "iss", json!(slash)));
+        let with_slash = Expect {
+            issuer: slash,
+            ..expect()
+        };
+        assert!(verify_id_token(&t, &rs.jwks(), &with_slash).is_ok());
+        assert_eq!(
+            verify_id_token(&t, &rs.jwks(), &expect()),
+            Err(IdError::Issuer)
+        );
+    }
+
+    #[test]
     fn wrong_issuer_audience_or_nonce_is_refused() {
         let rs = Rs::new();
         let check = |claims: Value| {
