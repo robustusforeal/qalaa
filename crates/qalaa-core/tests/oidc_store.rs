@@ -104,6 +104,57 @@ async fn an_invite_cannot_reset_or_take_over_a_provider_user() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_invite_cannot_reset_a_local_account_that_has_a_linked_email() {
+    let pool = pool().await;
+    let email = format!("l{}@corp.example", Uuid::new_v4().simple());
+    let id = create_user(&pool, &email, Role::Admin)
+        .await
+        .unwrap()
+        .unwrap();
+    // A local account with a real password, a linked email and no enrolled second factor.
+    sqlx::query("UPDATE users SET password_hash = 'real-hash' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let name: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let token = Uuid::new_v4();
+    let hash: Vec<u8> = [token.as_bytes().as_slice(), token.as_bytes().as_slice()].concat();
+    sqlx::query(
+        "INSERT INTO invites (token_hash, role, created_by, expires_at)
+         VALUES ($1, 'viewer', $2, now() + interval '1 day')",
+    )
+    .bind(&hash)
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let out = accept_invite(&pool, &hash, &name, "attacker-hash")
+        .await
+        .unwrap();
+    assert_eq!(out, InviteOutcome::UsernameTaken);
+    let (after, role): (String, String) =
+        sqlx::query_as("SELECT password_hash, role FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((after.as_str(), role.as_str()), ("real-hash", "admin"));
+    let used: bool =
+        sqlx::query_scalar("SELECT used_at IS NOT NULL FROM invites WHERE token_hash = $1")
+            .bind(&hash)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!used, "the invite is not consumed");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn users_are_found_by_email_and_an_owner_is_never_created() {
     let pool = pool().await;
     let email = format!("u{}@corp.example", Uuid::new_v4().simple());

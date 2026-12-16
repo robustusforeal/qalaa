@@ -102,7 +102,8 @@ impl SettingsInput {
                 s.bytes()
                     .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
             });
-        if !scope_ok {
+        // The column allows 200 characters (migration 0035); a longer value would be a 500.
+        if !scope_ok || scopes.join(" ").chars().count() > 200 {
             return Err(SettingsError::Scopes);
         }
         let groups_claim = self.groups_claim.trim().to_owned();
@@ -299,6 +300,16 @@ mod tests {
             Err(DiscoveryError::Endpoint)
         );
         assert_eq!(parse_discovery(b"{}", iss), Err(DiscoveryError::Malformed));
+    }
+
+    #[test]
+    fn scopes_longer_than_the_column_are_a_field_error() {
+        let long = |n: usize| SettingsInput {
+            scopes: format!("openid {}", "a".repeat(n)),
+            ..input()
+        };
+        assert!(long(193).validate(true).is_ok()); // 200 characters joined
+        assert_eq!(long(194).validate(true).unwrap_err(), SettingsError::Scopes);
     }
 
     #[test]
