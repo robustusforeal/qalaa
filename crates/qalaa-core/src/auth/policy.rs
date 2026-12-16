@@ -37,6 +37,8 @@ pub enum Action {
     /// Approval and freeze rules of an app's deploys. Owner only: an Admin who could switch
     /// them off could approve their own deploys.
     ManageDeployPolicy,
+    /// Sign-in with an OpenID Connect provider: provider, secret, domains, roles. Owner only.
+    ManageOidc,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -61,7 +63,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewLogs => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAppearance => matches!(role, Role::Owner),
         Action::ManageTokens => matches!(role, Role::Owner | Role::Admin),
-        Action::ManageDeployPolicy => matches!(role, Role::Owner),
+        Action::ManageDeployPolicy | Action::ManageOidc => matches!(role, Role::Owner),
     }
 }
 

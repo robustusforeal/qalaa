@@ -70,8 +70,9 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                 )
             };
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&u.username),
+                email_cell(&cx, u),
                 esc(&t(l, &format!("role.{}", u.role.as_str()))),
                 esc(&t(
                     l,
@@ -96,9 +97,10 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         ),
     );
     let body = format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
+        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
          <h3>{}</h3><p>{}</p>{invite}",
         esc(&t(l, "login.username")),
+        esc(&t(l, "users.col.email")),
         esc(&t(l, "users.col.role")),
         esc(&t(l, "users.col.factor")),
         esc(&t(l, "users.col.apps")),
@@ -106,6 +108,90 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         esc(&t(l, "users.invite_help")),
     );
     page(l, StatusCode::OK, "users.title", &nav(&cx), &body)
+}
+
+/// The address that links the account to the company sign-in, with a form to change it.
+/// The Owner stays a local account, so it has none.
+fn email_cell(cx: &Ctx, u: &store::UserListItem) -> String {
+    if u.role == Role::Owner {
+        return "-".to_owned();
+    }
+    let l = cx.locale;
+    form(
+        &format!("/users/{}/email", u.id),
+        &cx.csrf,
+        &format!(
+            "<input type=\"email\" name=\"email\" value=\"{}\" maxlength=\"254\" dir=\"ltr\" \
+             aria-label=\"{}\" autocomplete=\"off\"><button type=\"submit\">{}</button>",
+            esc(u.email.as_deref().unwrap_or("")),
+            esc(&t(l, "users.col.email")),
+            esc(&t(l, "users.email_save"))
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct EmailForm {
+    #[serde(default)]
+    email: String,
+}
+
+/// Sets or clears the address of a non-owner user. Empty clears it. Owner only.
+pub async fn email_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<EmailForm>,
+) -> Response {
+    let resource = format!("user:{id}");
+    let a = match authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    let raw = f.email.trim();
+    let email = if raw.is_empty() {
+        None
+    } else {
+        match qalaa_core::oidc::rules::normalize_email(raw) {
+            Some(e) => Some(e),
+            None => {
+                return page(
+                    l,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "users.title",
+                    &nav(&cx),
+                    &alert(l, "users.email_err"),
+                );
+            }
+        }
+    };
+    match qalaa_core::oidc::store::set_user_email(&st.pool, id, email.as_deref()).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::USER_EMAIL_SET,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "set": email.is_some() }),
+            )
+            .await;
+            redirect("/users")
+        }
+        // No such user, the Owner, or an address another user already has.
+        Ok(false) => page(
+            l,
+            StatusCode::CONFLICT,
+            "users.title",
+            &nav(&cx),
+            &alert(l, "users.email_err"),
+        ),
+        Err(e) => {
+            tracing::error!("set email failed: {e}");
+            internal(l)
+        }
+    }
 }
 
 /// "All apps", or "Limited (n)" with a link to the page that changes it. The Owner has no

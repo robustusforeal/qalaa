@@ -81,11 +81,13 @@ pub struct UserListItem {
     pub role: Role,
     pub totp_enrolled: bool,
     pub scope: AppScope,
+    /// Links the account to a company sign-in. Optional.
+    pub email: Option<String>,
 }
 
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, username, role, app_limit, totp_enrolled_at IS NOT NULL AS enrolled \
+        "SELECT id, username, role, app_limit, email, totp_enrolled_at IS NOT NULL AS enrolled \
          FROM users ORDER BY username",
     )
     .fetch_all(pool)
@@ -98,6 +100,7 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error>
             role: role_of(r, "role")?,
             totp_enrolled: r.try_get("enrolled")?,
             scope: AppScope::from_column(r.try_get("app_limit")?),
+            email: r.try_get("email")?,
         })
     })
     .collect()
@@ -602,10 +605,13 @@ pub async fn accept_invite(
     };
     let role = role_of(&row, "role")?;
     // A fresh invite resets an account that never finished enrolling (the Owner's way to
-    // recover a half-created user). Enrolled accounts and the owner are never touched.
+    // recover a half-created user). Enrolled accounts and the owner are never touched, nor
+    // are accounts without a password ('!') or with a linked email: those can sign in
+    // through a provider and have no second factor of their own, so they only look unfinished.
     let reset: Option<Uuid> = sqlx::query_scalar(
         "UPDATE users SET password_hash = $2, role = $3, totp_secret_enc = NULL, totp_last_step = 0
-         WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner' RETURNING id",
+         WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner'
+           AND password_hash <> '!' AND email IS NULL RETURNING id",
     )
     .bind(username)
     .bind(password_hash)

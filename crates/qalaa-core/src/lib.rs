@@ -76,6 +76,8 @@ pub mod import;
 #[cfg(feature = "db")]
 pub mod jobs_store;
 #[cfg(feature = "db")]
+pub mod oidc;
+#[cfg(feature = "db")]
 pub mod outgoing;
 #[cfg(feature = "password")]
 pub mod passhash;
