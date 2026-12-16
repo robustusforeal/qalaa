@@ -230,6 +230,7 @@ mod tests {
                     stage: Stage::Full,
                     csrf_token: "t".into(),
                     totp_enrolled: true,
+                    scope: Default::default(),
                 },
             }),
         }

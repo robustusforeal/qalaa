@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use axum::Form;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
@@ -225,13 +225,29 @@ fn new_form(
     )
 }
 
-pub async fn new_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+#[derive(Deserialize)]
+pub struct NewQuery {
+    #[serde(default)]
+    engine: String,
+}
+
+pub async fn new_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<NewQuery>,
+) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ManageApps, "databases").await {
         return r;
     }
+    // From the template list: only a known engine pre-selects, anything else is ignored.
+    let prefill = Engine::parse(q.engine.trim()).ok().map(|e| NewForm {
+        name: String::new(),
+        engine: e.as_str().to_owned(),
+        server: String::new(),
+    });
     match store::list_server_records(&st.pool).await {
         Ok(s) if s.is_empty() => error_page(&cx, StatusCode::OK, "apps.no_servers"),
-        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, None),
+        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref()),
         Err(e) => {
             tracing::error!("list servers failed: {e}");
             internal(cx.locale)
@@ -326,7 +342,11 @@ pub async fn new_post(
         env,
         actor: who(a),
     };
-    tokio::spawn(run_create(st.clone(), job));
+    let st = st.clone();
+    tokio::spawn(async move {
+        // Logged and audited inside; nobody waits for the result here.
+        let _ = run_create(st, job).await;
+    });
     created_page(&cx, engine, name.as_str(), &password)
 }
 
@@ -362,7 +382,8 @@ struct Failed {
     detail: String,
 }
 
-async fn run_create(st: AppState, job: CreateJob) {
+/// The result is the creation's own, whether or not its status could be stored.
+async fn run_create(st: AppState, job: CreateJob) -> Result<(), Failed> {
     let docker = docker_of(&job.server);
     let res = create_flow(&docker, &job).await;
     let (status, code, detail) = match &res {
@@ -391,6 +412,44 @@ async fn run_create(st: AppState, job: CreateJob) {
         serde_json::json!({ "code": code }),
     )
     .await;
+    res
+}
+
+/// Creates a database container again on `server` (a recovery): the same engine, name and
+/// sealed password as before, through the same flow as a new database. Returns the
+/// container name once the engine accepts connections.
+pub(super) async fn recreate(
+    st: &AppState,
+    id: Uuid,
+    server: ServerRecord,
+) -> Result<String, (&'static str, String)> {
+    let unreadable = |what: &str, e: &dyn std::fmt::Display| {
+        tracing::error!("recreate database {id}: {what}: {e}");
+        ("internal", what.to_owned())
+    };
+    let row = store_db::get(&st.pool, id)
+        .await
+        .map_err(|e| unreadable("the database record could not be read", &e))?
+        .ok_or(("no_app", "the database no longer exists".to_owned()))?;
+    let app = apps::get_app(&st.pool, id)
+        .await
+        .map_err(|e| unreadable("the app record could not be read", &e))?
+        .ok_or(("no_app", "the app no longer exists".to_owned()))?;
+    let env = apps::open_env(&st.vault, id, &app.env_enc)
+        .map_err(|e| unreadable("the stored environment cannot be decrypted", &e))?;
+    let container = database::container_name(&row.name);
+    let job = CreateJob {
+        id,
+        name: row.name,
+        engine: row.engine,
+        server,
+        env,
+        actor: None,
+    };
+    run_create(st.clone(), job)
+        .await
+        .map_err(|f| ("deploy_failed", format!("{}: {}", f.code, f.detail)))?;
+    Ok(container)
 }
 
 async fn create_flow(docker: &SshDocker, job: &CreateJob) -> Result<(), Failed> {

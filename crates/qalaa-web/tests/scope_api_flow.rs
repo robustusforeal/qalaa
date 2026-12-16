@@ -1,0 +1,183 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! `/api/v1` with a token of a user limited to one app, against a real Postgres: the list
+//! shows that app only, and reading, deploying and rolling back the other app is a 404.
+//! Set QALAA_TEST_DATABASE_URL and run `cargo test -p qalaa-web -- --ignored`.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use qalaa_core::api_token;
+use qalaa_core::apps::{self, CreateOutcome, NewApp};
+use qalaa_core::auth::crypto::SecretBox;
+use qalaa_core::auth::scope::AppScope;
+use qalaa_core::role::Role;
+use qalaa_core::store::{self, ServerRecord};
+use qalaa_core::{db, secret::Secret};
+use qalaa_web::web::{AppState, Config, app};
+use serde_json::Value;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+async fn new_app(st: &AppState, server: Uuid, tag: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    let sealed = apps::seal_env(&st.vault, id, &[]).unwrap();
+    let out = apps::create_app(
+        &st.pool,
+        &NewApp {
+            id,
+            name: &format!("app-{tag}"),
+            server_id: server,
+            image_repo: "ghcr.io/acme/web",
+            digest: DIGEST,
+            port: 8080,
+            health_path: "/",
+            env_enc: &sealed,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, CreateOutcome::Created);
+    id
+}
+
+async fn call(st: &AppState, token: &str, req: Request<Body>) -> (StatusCode, Value) {
+    let (mut parts, body) = req.into_parts();
+    parts.headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    let resp = app(st.clone())
+        .oneshot(Request::from_parts(parts, body))
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_limited_token_sees_and_acts_on_its_app_only() {
+    let url =
+        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
+    let pool = db::connect(&Secret::new(url)).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let key: Vec<u8> = [Uuid::new_v4(), Uuid::new_v4()]
+        .iter()
+        .flat_map(|u| u.as_bytes().to_vec())
+        .collect();
+    let st = AppState::new(
+        pool.clone(),
+        SecretBox::from_key_bytes(&key).unwrap(),
+        Config::default(),
+    );
+    let tag = Uuid::new_v4().simple().to_string();
+    let server = ServerRecord {
+        id: Uuid::nil(),
+        name: format!("srv-{tag}"),
+        host: "203.0.113.7".into(),
+        port: 22,
+        ssh_user: "deploy".into(),
+        ssh_key_path: "/k".into(),
+        host_key_fingerprint: "SHA256:test".into(),
+    };
+    assert!(store::add_server(&pool, &server).await.unwrap());
+    let server_id = store::list_server_records(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == server.name)
+        .unwrap()
+        .id;
+    let mine = new_app(&st, server_id, &format!("{}a", &tag[..10])).await;
+    let other = new_app(&st, server_id, &format!("{}b", &tag[..10])).await;
+
+    let user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role) VALUES ($1, '!', 'admin') RETURNING id",
+    )
+    .bind(format!("u-{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let g = api_token::generate().unwrap();
+    api_token::create(&pool, user, "ci", Role::Admin, &g, None)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // No limit yet: both apps are there.
+    let (s, j) = call(
+        &st,
+        &g.secret,
+        Request::get("/api/v1/apps").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let ids = |j: &Value| -> Vec<String> {
+        j["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(ids(&j).contains(&other.to_string()));
+
+    assert!(
+        store::set_app_scope(&pool, user, &AppScope::Only(vec![mine]))
+            .await
+            .unwrap()
+    );
+
+    let (s, j) = call(
+        &st,
+        &g.secret,
+        Request::get("/api/v1/apps").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ids(&j), vec![mine.to_string()]);
+
+    let json_post = |path: String, body: &str| {
+        Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let dep = Uuid::new_v4();
+    for req in [
+        Request::get(format!("/api/v1/apps/{other}"))
+            .body(Body::empty())
+            .unwrap(),
+        Request::get(format!("/api/v1/apps/{other}/deployments/{dep}"))
+            .body(Body::empty())
+            .unwrap(),
+        json_post(
+            format!("/api/v1/apps/{other}/deploy"),
+            &format!(r#"{{"digest":"{DIGEST}"}}"#),
+        ),
+        json_post(
+            format!("/api/v1/apps/{other}/rollback"),
+            &format!(r#"{{"deployment":"{dep}"}}"#),
+        ),
+    ] {
+        let path = req.uri().path().to_owned();
+        let (s, j) = call(&st, &g.secret, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(j["error"]["code"], "not_found", "{path}");
+    }
+    let (s, _) = call(
+        &st,
+        &g.secret,
+        Request::get(format!("/api/v1/apps/{mine}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+}

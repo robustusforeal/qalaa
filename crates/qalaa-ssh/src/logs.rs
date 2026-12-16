@@ -33,6 +33,19 @@ impl SshDocker {
             .map_err(|_| RuntimeError::Command("timed out".into()))?
     }
 
+    /// The newest `tail_lines` lines of the last `since_secs` seconds of a container.
+    pub async fn container_logs_since(
+        &self,
+        container: &str,
+        since_secs: u32,
+        tail_lines: u32,
+    ) -> Result<LogText, RuntimeError> {
+        let script = cmd::logs_since(container, since_secs, tail_lines)?;
+        tokio::time::timeout(VIEW_LIMIT, self.view_inner(&script))
+            .await
+            .map_err(|_| RuntimeError::Command("timed out".into()))?
+    }
+
     async fn view_inner(&self, script: &str) -> Result<LogText, RuntimeError> {
         let (session, mut channel) = self.open(script, VIEW_LIMIT).await?;
         let mut buf: Vec<u8> = Vec::new();

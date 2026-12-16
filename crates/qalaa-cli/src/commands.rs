@@ -271,3 +271,118 @@ fn app_status(v: &Value) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(r: &[&[&str]]) -> Vec<Vec<String>> {
+        r.iter().map(|x| row(x)).collect()
+    }
+
+    #[test]
+    fn table_of_nothing_is_empty() {
+        assert_eq!(table(&[]), "");
+    }
+
+    #[test]
+    fn table_with_one_row_has_no_trailing_spaces() {
+        assert_eq!(table(&rows(&[&["ID", "NAME"]])), "ID  NAME\n");
+        assert_eq!(
+            table(&rows(&[&["ID", ""]])),
+            "ID\n",
+            "an empty last cell is trimmed"
+        );
+    }
+
+    #[test]
+    fn table_pads_every_column_to_its_widest_cell() {
+        let t = table(&rows(&[
+            &["ID", "NAME", "STATUS"],
+            &["1", "alpha", "ok"],
+            &["22", "b", "failed"],
+        ]));
+        assert_eq!(t, "ID  NAME   STATUS\n1   alpha  ok\n22  b      failed\n");
+    }
+
+    #[test]
+    fn table_counts_characters_not_bytes() {
+        // "café" is 5 bytes and 4 characters; the Arabic word is 2 characters.
+        let t = table(&rows(&[
+            &["NAME", "ST"],
+            &["café", "ok"],
+            &["ab", "x"],
+            &["من", "y"],
+        ]));
+        assert_eq!(t, "NAME  ST\ncafé  ok\nab    x\nمن    y\n");
+    }
+
+    #[test]
+    fn field_follows_a_path_and_falls_back_to_a_dash() {
+        let v = json!({"name": "web", "server": {"name": "alpha"}, "n": 3, "none": null});
+        assert_eq!(field(&v, &["name"]), "web");
+        assert_eq!(field(&v, &["server", "name"]), "alpha");
+        assert_eq!(field(&v, &["missing"]), "-", "missing key");
+        assert_eq!(field(&v, &["server", "missing"]), "-", "missing nested key");
+        assert_eq!(field(&v, &["missing", "deeper"]), "-", "missing parent");
+        assert_eq!(field(&v, &["n"]), "-", "a number is not text");
+        assert_eq!(field(&v, &["none"]), "-", "null");
+        assert_eq!(field(&v, &["name", "x"]), "-", "a path through a string");
+    }
+
+    #[test]
+    fn one_deployment_prints_the_error_code_only_when_there_is_one() {
+        let ok = json!({"id": "d1", "status": "succeeded", "digest": "sha256:aa", "created_at": "2026-01-02T03:04:05Z"});
+        assert_eq!(
+            one_deployment(&ok),
+            "d1  succeeded  sha256:aa  2026-01-02T03:04:05Z\n"
+        );
+        let failed = json!({"id": "d2", "status": "failed", "digest": "sha256:bb", "created_at": "t", "error_code": "health_check"});
+        assert_eq!(
+            one_deployment(&failed),
+            "d2  failed  sha256:bb  t\nerror: health_check\n"
+        );
+        let null_code = json!({"id": "d3", "status": "running", "error_code": null});
+        assert_eq!(
+            one_deployment(&null_code),
+            "d3  running  -  -\n",
+            "null is no code"
+        );
+    }
+
+    #[test]
+    fn app_status_lists_deployments_only_when_the_array_is_there() {
+        let head = json!({
+            "id": "a1", "name": "web", "status": "running", "image": "reg/web", "digest": "sha256:cc",
+            "server": {"name": "alpha"}
+        });
+        let want_head = "web (a1)  server alpha  running\n  image reg/web\n  digest sha256:cc\n";
+        assert_eq!(app_status(&head), want_head);
+
+        let mut with = head.clone();
+        with["deployments"] = json!([
+            {"id": "d1", "status": "succeeded", "digest": "sha256:cc", "created_at": "t1"},
+            {"id": "d22", "status": "failed", "created_at": "t2"}
+        ]);
+        assert_eq!(
+            app_status(&with),
+            format!(
+                "{want_head}DEPLOYMENT  STATUS     DIGEST     CREATED\n\
+                 d1          succeeded  sha256:cc  t1\n\
+                 d22         failed     -          t2\n"
+            )
+        );
+
+        let mut empty = head;
+        empty["deployments"] = json!([]);
+        assert_eq!(
+            app_status(&empty),
+            format!("{want_head}DEPLOYMENT  STATUS  DIGEST  CREATED\n"),
+            "an empty list still prints its header"
+        );
+        assert_eq!(
+            app_status(&json!({})),
+            "- (-)  server -  -\n  image -\n  digest -\n"
+        );
+    }
+}

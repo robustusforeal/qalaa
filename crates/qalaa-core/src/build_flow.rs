@@ -139,9 +139,17 @@ pub trait BuildHost: Send + Sync {
     fn cleanup(&self, plan: &BuildPlan) -> impl Future<Output = ()> + Send;
 }
 
+/// What became of the deploy a build asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    Started,
+    /// A deploy rule holds it for a second user's approval: nothing is running yet.
+    Waiting,
+}
+
 /// Starts the deploy flow for a digest that passed everything.
 pub trait Deployer: Send + Sync {
-    fn deploy(&self, digest: &Digest) -> impl Future<Output = Result<(), String>> + Send;
+    fn deploy(&self, digest: &Digest) -> impl Future<Output = Result<Launch, String>> + Send;
 }
 
 /// Why a build failed. The code is stable and stored with the build.
@@ -201,6 +209,8 @@ impl MigrationState {
 pub enum DeployState {
     NotRequested,
     Started,
+    /// The deploy waits for approval. The build itself succeeded and promoted.
+    Waiting,
     /// The deploy could not be started. The build itself still succeeded and promoted.
     Failed(String),
 }
@@ -210,6 +220,7 @@ impl DeployState {
         match self {
             DeployState::NotRequested => "not_requested",
             DeployState::Started => "started",
+            DeployState::Waiting => "waiting",
             DeployState::Failed(_) => "failed",
         }
     }
@@ -250,7 +261,8 @@ pub async fn run<H: BuildHost, D: Deployer>(
     let mut deploy = DeployState::NotRequested;
     if let (Ok(digest), true) = (&result, plan.auto_deploy) {
         deploy = match deployer.deploy(digest).await {
-            Ok(()) => DeployState::Started,
+            Ok(Launch::Started) => DeployState::Started,
+            Ok(Launch::Waiting) => DeployState::Waiting,
             Err(why) => {
                 log.section("auto-deploy", &why);
                 DeployState::Failed(why)
@@ -452,12 +464,12 @@ mod tests {
     }
 
     impl Deployer for Dep {
-        async fn deploy(&self, digest: &Digest) -> Result<(), String> {
+        async fn deploy(&self, digest: &Digest) -> Result<Launch, String> {
             self.calls.lock().unwrap().push(digest.as_str().to_owned());
             if self.fail {
                 Err("busy".into())
             } else {
-                Ok(())
+                Ok(Launch::Started)
             }
         }
     }
@@ -660,7 +672,10 @@ mod tests {
                 ]
                 .map(|m| format!("builds.migration.{}", m.as_str())),
             )
-            .chain(["not_requested", "started", "failed"].map(|s| format!("builds.deploy.{s}")));
+            .chain(
+                ["not_requested", "started", "waiting", "failed"]
+                    .map(|s| format!("builds.deploy.{s}")),
+            );
         let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
         for k in keys {
             assert!(ar.contains_key(&k) && en.contains_key(&k), "{k}");

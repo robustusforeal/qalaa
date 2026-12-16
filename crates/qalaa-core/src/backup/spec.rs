@@ -89,6 +89,9 @@ pub struct DumpSpec {
     pub password_env: String,
     /// Volume: the named docker volume.
     pub volume: String,
+    /// Volume: the app container to freeze (`docker pause`) while the volume is copied.
+    /// None copies a live volume, which may be inconsistent.
+    pub pause_container: Option<String>,
 }
 
 /// What a restore drill runs.
@@ -102,13 +105,18 @@ pub struct DrillSpec {
     pub table: Option<String>,
 }
 
-/// Where a restore writes: the live database the target was dumped from. Postgres only.
+/// Where a restore writes: the live database or volume the target was dumped from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreSpec {
     pub kind: Kind,
     pub container: String,
     pub db_name: String,
     pub db_user: String,
+    /// Volume: the named docker volume whose contents are replaced.
+    pub volume: String,
+    /// Volume: the app container stopped during the replacement and started again after
+    /// it. None when the app has no container.
+    pub app_container: Option<String>,
 }
 
 #[cfg(test)]

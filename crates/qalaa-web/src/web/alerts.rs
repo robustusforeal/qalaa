@@ -32,6 +32,8 @@ pub enum Kind {
     BackupFailed,
     DrillFailed,
     AuditExportFailed,
+    /// A new version was rolled back by itself because its health probes failed.
+    AutoRollback,
 }
 
 impl Kind {
@@ -43,6 +45,7 @@ impl Kind {
             Kind::BackupFailed => "mail.subject.backup_failed",
             Kind::DrillFailed => "mail.subject.drill_failed",
             Kind::AuditExportFailed => "mail.subject.audit_export_failed",
+            Kind::AutoRollback => "mail.subject.auto_rollback",
         }
     }
 }
@@ -126,7 +129,9 @@ pub fn compose(a: &FailureAlert, public_url: Option<&str>, env: &[(String, Strin
     let link = match a.kind {
         Kind::BackupFailed | Kind::DrillFailed => format!("{base}/backups"),
         Kind::AuditExportFailed => format!("{base}/backups/audit"),
-        Kind::Deploy | Kind::Rollback | Kind::Test => format!("{base}/apps/{}", a.app_id),
+        Kind::Deploy | Kind::Rollback | Kind::AutoRollback | Kind::Test => {
+            format!("{base}/apps/{}", a.app_id)
+        }
     };
     let safe_error = one_line(&redact(&a.error, env), MAX_ERROR_CHARS);
     let key = a.kind.subject_key();
@@ -361,7 +366,9 @@ pub fn spawn_send(st: &AppState, alert: FailureAlert, mail: Mail) {
             Kind::Test => "alerts".to_owned(),
             Kind::BackupFailed | Kind::DrillFailed => format!("backup-target:{}", alert.app_id),
             Kind::AuditExportFailed => "audit-export".to_owned(),
-            Kind::Deploy | Kind::Rollback => format!("app:{}", alert.app_id),
+            Kind::Deploy | Kind::Rollback | Kind::AutoRollback => {
+                format!("app:{}", alert.app_id)
+            }
         };
         let (action, outcome, detail) = match st.alerts.send(&mail).await {
             Ok(()) => (
@@ -580,6 +587,7 @@ mod tests {
         for k in [
             "mail.subject.deploy_failed",
             "mail.subject.rollback_failed",
+            "mail.subject.auto_rollback",
             "mail.subject.test",
             "mail.test_body",
             "mail.field.app",

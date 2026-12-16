@@ -6,6 +6,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::auth::AuthError;
+use crate::auth::scope::AppScope;
 use crate::auth::token::{hash_token, new_token};
 use crate::role::Role;
 
@@ -80,6 +81,8 @@ pub struct AuthToken {
     pub role: Role,
     pub hash: Vec<u8>,
     pub usable: bool,
+    /// The apps of the token's user, read on every call so a new limit applies at once.
+    pub scope: AppScope,
 }
 
 /// Looks a token up by its hash. `usable` is false for a revoked or expired token.
@@ -88,7 +91,7 @@ pub async fn find_for_auth(
     hash: &[u8; 32],
 ) -> Result<Option<AuthToken>, sqlx::Error> {
     let Some(r) = sqlx::query(
-        "SELECT t.id, t.user_id, t.role, u.role AS user_role, t.token_hash,
+        "SELECT t.id, t.user_id, t.role, u.role AS user_role, u.app_limit, t.token_hash,
                 (t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())) AS usable
          FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = $1",
     )
@@ -108,6 +111,7 @@ pub async fn find_for_auth(
         role: effective_role(role("role")?, role("user_role")?),
         hash: r.try_get("token_hash")?,
         usable: r.try_get("usable")?,
+        scope: AppScope::from_column(r.try_get("app_limit")?),
     }))
 }
 

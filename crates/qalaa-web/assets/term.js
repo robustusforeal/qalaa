@@ -220,8 +220,8 @@
 
   function live(path, csrf) {
     var scheme = window.location.protocol === "https:" ? "wss://" : "ws://";
-    var url =
-      scheme + window.location.host + path + "?csrf=" + encodeURIComponent(csrf) + "&cols=100&rows=30";
+    // The token goes in the first message, not the URL, so proxy access logs never keep it.
+    var url = scheme + window.location.host + path + "?cols=100&rows=30";
     var ws = new window.WebSocket(url);
     ws.binaryType = "arraybuffer";
     var decoder = new window.TextDecoder("utf-8");
@@ -235,6 +235,7 @@
     }
 
     ws.onopen = function () {
+      ws.send(csrf);
       open = true;
       pre.focus();
     };

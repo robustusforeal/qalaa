@@ -76,6 +76,32 @@ fn https_only(url: &str) -> Result<&str, String> {
 /// One JSON POST to a public address: the address is checked now and the connection goes
 /// to the addresses that check approved. No redirects, no proxy, short timeouts.
 async fn post_json(url: &str, headers: &[(&str, String)], body: String) -> Result<(), String> {
+    let status = post_json_status(url, headers, body).await?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(format!("the receiver answered {status}"))
+    }
+}
+
+/// The same request, but any answer is returned as its HTTP status, so a caller can tell a
+/// receiver that refused the payload from one that may recover.
+pub(super) async fn post_json_status(
+    url: &str,
+    headers: &[(&str, String)],
+    body: String,
+) -> Result<u16, String> {
+    // One deadline for the whole attempt, the address lookup included.
+    tokio::time::timeout(HOOK_TIMEOUT, post_json_attempt(url, headers, body))
+        .await
+        .unwrap_or_else(|_| Err("timed out".to_owned()))
+}
+
+async fn post_json_attempt(
+    url: &str,
+    headers: &[(&str, String)],
+    body: String,
+) -> Result<u16, String> {
     qalaa_core::egress::check().map_err(str::to_owned)?;
     let (parsed, addrs) = webhook::check(url, &SystemResolver)
         .await
@@ -105,11 +131,7 @@ async fn post_json(url: &str, headers: &[(&str, String)], body: String) -> Resul
         .send()
         .await
         .map_err(|e| describe(&e.without_url()))?;
-    if resp.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("the receiver answered {}", resp.status().as_u16()))
-    }
+    Ok(resp.status().as_u16())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -198,6 +220,26 @@ pub struct Notice {
 }
 
 pub fn spawn_notify(st: &AppState, n: Notice) {
+    if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
+        super::outgoing::emit(
+            st,
+            event,
+            n.target.clone(),
+            // The same decision as the event: down is a failure, up is a success.
+            if event == qalaa_core::outgoing::MONITOR_DOWN {
+                "failure"
+            } else {
+                "success"
+            },
+            serde_json::json!({
+                "metric": n.metric,
+                "severity": n.severity,
+                "label": one_line(&n.label, 200),
+                "value": n.value,
+                "threshold": n.threshold,
+            }),
+        );
+    }
     let st = st.clone();
     tokio::spawn(async move {
         let mut parts: Vec<&str> = Vec::new();
@@ -286,7 +328,7 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
         Kind::BackupFailed => "backup_failed",
         Kind::DrillFailed => "drill_failed",
         Kind::AuditExportFailed => "audit_export_failed",
-        Kind::Deploy | Kind::Rollback | Kind::Test => return,
+        Kind::Deploy | Kind::Rollback | Kind::AutoRollback | Kind::Test => return,
     };
     let st = st.clone();
     let (target, label, code) = (

@@ -171,10 +171,10 @@ impl BackupHost for SshDocker {
         match out.code {
             Some(0) => Ok(()),
             Some(c) => Err(HostError::failed(format!(
-                "pg_restore exit {c}: {}",
+                "restore exit {c}: {}",
                 tail(&out.stderr, 300)
             ))),
-            None => Err(HostError::failed("pg_restore gave no exit status")),
+            None => Err(HostError::failed("the restore gave no exit status")),
         }
     }
 }

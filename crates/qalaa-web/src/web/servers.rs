@@ -133,8 +133,17 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         } else {
             String::new()
         };
+        let recover = if policy::allowed(a.info.role, Action::RestoreBackups) {
+            format!(
+                " <a href=\"/servers/{}/recover\">{}</a>",
+                rec.id,
+                esc(&t(l, "recover.open"))
+            )
+        } else {
+            String::new()
+        };
         rows.push_str(&format!(
-            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a> {remove}</td></tr>",
+            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover} {remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,

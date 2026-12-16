@@ -5,6 +5,7 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::database::Engine;
 use qalaa_core::i18n::t;
 use qalaa_core::templates::TEMPLATES;
 
@@ -13,6 +14,14 @@ use super::common::{authorize, nav};
 use super::ctx::Ctx;
 use super::html::{esc, page};
 use super::state::AppState;
+
+fn db_desc_key(e: Engine) -> &'static str {
+    match e {
+        Engine::Postgres => "templates.db.postgres",
+        Engine::Mysql => "templates.db.mysql",
+        Engine::Redis => "templates.db.redis",
+    }
+}
 
 pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ManageApps, "apps").await {
@@ -34,12 +43,34 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             )
         })
         .collect();
-    let body = format!(
-        "<p>{}</p><table><thead><tr><th>{}</th><th></th><th>{}</th><th></th></tr></thead>\
-         <tbody>{rows}</tbody></table>",
-        esc(&t(l, "templates.intro")),
+    // The databases are created by the managed database path, which gives each a
+    // persistent volume and a generated password; the form there is pre-selected.
+    let db_rows: String = Engine::ALL
+        .iter()
+        .map(|e| {
+            format!(
+                "<tr><td>{name}</td><td>{desc}</td><td class=\"mono\" dir=\"ltr\">{repo}:{tag}</td>\
+                 <td><a href=\"/databases/new?engine={id}\">{use_}</a></td></tr>",
+                name = esc(&t(l, &format!("databases.engine.{}", e.as_str()))),
+                desc = esc(&t(l, db_desc_key(*e))),
+                repo = esc(e.repo()),
+                tag = esc(e.tag()),
+                id = e.as_str(),
+                use_ = esc(&t(l, "templates.use")),
+            )
+        })
+        .collect();
+    let head = format!(
+        "<tr><th>{}</th><th></th><th>{}</th><th></th></tr>",
         esc(&t(l, "apps.col.name")),
         esc(&t(l, "templates.image")),
+    );
+    let body = format!(
+        "<p>{}</p><table><thead>{head}</thead><tbody>{rows}</tbody></table>\
+         <h3>{}</h3><p>{}</p><table><thead>{head}</thead><tbody>{db_rows}</tbody></table>",
+        esc(&t(l, "templates.intro")),
+        esc(&t(l, "templates.databases")),
+        esc(&t(l, "templates.databases_note")),
     );
     page(l, StatusCode::OK, "templates.title", &nav(&cx), &body)
 }

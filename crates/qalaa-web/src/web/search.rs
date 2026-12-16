@@ -8,6 +8,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::auth::scope::{PathVerdict, check_path};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
 use qalaa_core::search::{self, Hits};
@@ -125,14 +126,19 @@ async fn run(st: &AppState, cx: &Ctx, raw: Option<&str>) -> Result<(String, Vec<
         tracing::error!("search failed: {e}");
         Fail::Db
     };
-    if policy::allowed(role, Action::ViewServers) {
+    // A limited user gets no server rows (their pages are closed to him) and only chosen apps,
+    // filtered in SQL so the limit on rows does not hide an allowed app behind others.
+    let only = a.info.scope.ids();
+    if policy::allowed(role, Action::ViewServers) && only.is_none() {
         hits.servers = search::servers(&st.pool, &q).await.map_err(db)?;
     }
     if policy::allowed(role, Action::ViewApps) {
-        hits.apps = search::apps(&st.pool, &q).await.map_err(db)?;
-        hits.domains = search::domains(&st.pool, &q).await.map_err(db)?;
+        hits.apps = search::apps(&st.pool, &q, only).await.map_err(db)?;
+        hits.domains = search::domains(&st.pool, &q, only).await.map_err(db)?;
     }
-    let items = build(cx.locale, role, &q, &hits);
+    let mut items = build(cx.locale, role, &q, &hits);
+    // The same gate as the router: a link a limited user could not open is not offered.
+    items.retain(|i| check_path(&a.info.scope, &i.href) == PathVerdict::Allow);
     Ok((q, items))
 }
 
@@ -280,7 +286,7 @@ mod tests {
 
     #[test]
     fn an_owner_sees_every_group_in_order() {
-        let items = build(Locale::En, Role::Owner, "web", &hits());
+        let items = build(Locale::En, Role::Owner, "zzweb", &hits());
         assert_eq!(
             groups(&items),
             [
@@ -300,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_viewer_gets_no_deploy_or_log_actions() {
-        let items = build(Locale::En, Role::Viewer, "web", &hits());
+        let items = build(Locale::En, Role::Viewer, "zzweb", &hits());
         assert!(items.iter().all(|i| i.group != "search.group.actions"));
         assert!(items.iter().any(|i| i.group == "search.group.apps"));
     }

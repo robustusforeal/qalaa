@@ -11,6 +11,7 @@ use qalaa_core::proxy_config::{BasicAuth, Route, Upstream, sha256_hex};
 use qalaa_core::ratelimit::{Acquire, FailureLimiter};
 
 use crate::acme::Challenges;
+use crate::ratelimit::{RateLimiter, Verdict};
 use crate::routes::Active;
 
 pub const HEALTH_PATH: &str = "/healthz";
@@ -124,8 +125,12 @@ pub enum Decision {
     /// 301 to this absolute URL.
     Redirect(String),
     Forward(Upstream),
-    /// 403: the client address is not in the domain's allowlist.
+    /// 403: the client address is blocked, or is not in the domain's allowlist.
     Forbidden,
+    /// 429 with `Retry-After`: this client is over the domain's request rate.
+    RateLimited {
+        retry_after_secs: u64,
+    },
     /// 401 with a `WWW-Authenticate: Basic` challenge.
     Unauthorized,
     /// 429: too many wrong passwords from this address.
@@ -189,7 +194,7 @@ fn gate(route: &Route, client: &Client<'_>) -> Decision {
             .ip
             .is_some_and(|ip| list.iter().any(|c| c.contains(ip)))
     };
-    if !route.allow.is_empty() && !in_list(&route.allow) {
+    if in_list(&route.block) || (!route.allow.is_empty() && !in_list(&route.allow)) {
         return Decision::Forbidden;
     }
     if let Some(m) = &route.maintenance
@@ -206,6 +211,29 @@ fn gate(route: &Route, client: &Client<'_>) -> Decision {
             header: h.to_owned(),
             ip: client.ip,
         },
+    }
+}
+
+/// Charges a request that is about to be served (forwarded, or waiting for its password
+/// check) to the domain's rate limit. Refused, blocked and maintenance answers cost no
+/// token, and a route without a limit or a client without an address is never limited.
+pub fn throttle(
+    d: Decision,
+    active: &Active,
+    host: &str,
+    client: &Client<'_>,
+    limiter: &RateLimiter,
+    now: Instant,
+) -> Decision {
+    if !matches!(d, Decision::Forward(_) | Decision::Authenticate { .. }) {
+        return d;
+    }
+    let (Some(rate), Some(ip)) = (active.route(host).and_then(|r| r.rate), client.ip) else {
+        return d;
+    };
+    match limiter.check(host, ip, &rate, now) {
+        Verdict::Allowed => d,
+        Verdict::Limited { retry_after_secs } => Decision::RateLimited { retry_after_secs },
     }
 }
 
@@ -496,6 +524,91 @@ mod tests {
             &client(ip("11.0.0.1"), None),
         );
         assert!(matches!(d, Decision::Redirect(_)));
+    }
+
+    #[test]
+    fn a_blocked_client_gets_403_even_when_the_allowlist_would_let_it_in() {
+        let a = active_with(Access {
+            allow: cidrs("10.0.0.0/8"),
+            block: cidrs("10.1.0.0/16 2001:db8::/32"),
+            ..Access::default()
+        });
+        assert!(matches!(
+            https(&a, &client(ip("10.2.0.1"), None)),
+            Decision::Forward(_)
+        ));
+        for bad in ["10.1.2.3", "::ffff:10.1.2.3", "11.0.0.1"] {
+            assert_eq!(
+                https(&a, &client(ip(bad), None)),
+                Decision::Forbidden,
+                "{bad}"
+            );
+        }
+        let open = active_with(Access {
+            block: cidrs("2001:db8::/32 203.0.113.9"),
+            ..Access::default()
+        });
+        for bad in ["2001:db8::5", "203.0.113.9"] {
+            assert_eq!(https(&open, &client(ip(bad), None)), Decision::Forbidden);
+        }
+        assert!(matches!(
+            https(&open, &client(ip("203.0.113.10"), None)),
+            Decision::Forward(_)
+        ));
+        // Without a peer address nothing can match the block list.
+        assert!(matches!(
+            https(&open, &client(None, None)),
+            Decision::Forward(_)
+        ));
+    }
+
+    #[test]
+    fn the_rate_limit_answers_429_per_client_and_costs_nothing_when_unset() {
+        use qalaa_core::proxy_config::RateLimit;
+        let a = active_with(Access {
+            rate: Some(RateLimit { rps: 1, burst: 2 }),
+            ..Access::default()
+        });
+        let l = RateLimiter::default();
+        let t = Instant::now();
+        let go = |addr: &str| {
+            let c = client(ip(addr), None);
+            throttle(https(&a, &c), &a, "a.example.com", &c, &l, t)
+        };
+        assert!(matches!(go("203.0.113.1"), Decision::Forward(_)));
+        assert!(matches!(go("203.0.113.1"), Decision::Forward(_)));
+        assert_eq!(
+            go("203.0.113.1"),
+            Decision::RateLimited {
+                retry_after_secs: 1
+            }
+        );
+        assert!(matches!(go("203.0.113.2"), Decision::Forward(_)));
+
+        // Refused answers are passed on untouched and take no token.
+        let blocked = active_with(Access {
+            block: cidrs("203.0.113.1"),
+            rate: Some(RateLimit { rps: 1, burst: 1 }),
+            ..Access::default()
+        });
+        let c = client(ip("203.0.113.1"), None);
+        for _ in 0..3 {
+            let d = throttle(https(&blocked, &c), &blocked, "a.example.com", &c, &l, t);
+            assert_eq!(d, Decision::Forbidden);
+        }
+
+        let plain = active_with(Access::default());
+        let c = client(ip("203.0.113.1"), None);
+        for _ in 0..50 {
+            let d = throttle(https(&plain, &c), &plain, "a.example.com", &c, &l, t);
+            assert!(matches!(d, Decision::Forward(_)));
+        }
+        // No peer address, no limit: nothing to key a bucket on.
+        let none = client(None, None);
+        for _ in 0..5 {
+            let d = throttle(https(&a, &none), &a, "a.example.com", &none, &l, t);
+            assert!(matches!(d, Decision::Forward(_)));
+        }
     }
 
     #[test]

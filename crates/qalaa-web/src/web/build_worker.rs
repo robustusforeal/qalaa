@@ -9,7 +9,7 @@ use std::time::Duration;
 use qalaa_core::apps::{self, AppRecord, Begin};
 use qalaa_core::audit::Outcome;
 use qalaa_core::build::{Branch, CommitSha, RepoUrl, registry_host_of};
-use qalaa_core::build_flow::{self, BuildPlan, Deployer, MigrationPlan, RegistryLogin};
+use qalaa_core::build_flow::{self, BuildPlan, Deployer, Launch, MigrationPlan, RegistryLogin};
 use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow};
 use qalaa_core::deploy::{AppName, Digest, ImageRepo};
 use qalaa_core::secret::Secret;
@@ -17,6 +17,7 @@ use qalaa_core::store::{self, ServerRecord};
 use uuid::Uuid;
 
 use super::actions;
+use super::approvals::{self, Verdict};
 use super::common::audit;
 use super::deploy::{Job, run_job};
 use super::servers::docker_of;
@@ -80,6 +81,7 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow) {
                 st,
                 app_id: app.id,
                 build: row.id,
+                requested_by: row.requested_by,
             };
             let out = build_flow::run(&docker, &deployer, &plan).await;
             (None, Ok(out))
@@ -218,10 +220,12 @@ struct AutoDeploy<'a> {
     st: &'a AppState,
     app_id: Uuid,
     build: Uuid,
+    /// Who queued the build, when a person did. They cannot approve its deploy.
+    requested_by: Option<Uuid>,
 }
 
 impl Deployer for AutoDeploy<'_> {
-    async fn deploy(&self, digest: &Digest) -> Result<(), String> {
+    async fn deploy(&self, digest: &Digest) -> Result<Launch, String> {
         let st = self.st;
         let app = apps::get_app(&st.pool, self.app_id)
             .await
@@ -233,8 +237,20 @@ impl Deployer for AutoDeploy<'_> {
             .ok_or("the app's server no longer exists")?;
         // The build id is the idempotency key: this build can start one deploy, ever.
         let key = format!("build-{}", self.build);
-        let begin =
-            apps::begin_deployment(&st.pool, app.id, digest.as_str(), &key, Uuid::nil()).await;
+        let user = self.requested_by.unwrap_or_else(Uuid::nil);
+        // The deploy rules apply to a build's deploy too. A freeze refuses it (the image stays
+        // built and can be deployed by hand later); an approval rule queues it for a second
+        // user, who is never the person who queued the build.
+        match approvals::check(st, app.id, digest, user, None, false, &key).await {
+            Ok(Verdict::Go) => {}
+            Ok(Verdict::Frozen) => return Err("deploys of this app are frozen right now".into()),
+            Ok(Verdict::Pending(_)) => return Ok(Launch::Waiting),
+            Ok(Verdict::OtherPending) => {
+                return Err("another deploy of this app already waits for approval".into());
+            }
+            Err(e) => return Err(format!("deploy rules not read: {e}")),
+        }
+        let begin = apps::begin_deployment(&st.pool, app.id, digest.as_str(), &key, user).await;
         match begin {
             Ok(Begin::Started(dep)) => {
                 audit(
@@ -257,9 +273,9 @@ impl Deployer for AutoDeploy<'_> {
                     rollback_of: None,
                 };
                 tokio::spawn(run_job(st.clone(), job));
-                Ok(())
+                Ok(Launch::Started)
             }
-            Ok(Begin::Replay(_)) => Ok(()),
+            Ok(Begin::Replay(_)) => Ok(Launch::Started),
             Ok(Begin::KeyReuse) => Err("the deploy key was used for another digest".into()),
             Ok(Begin::Busy) => Err("another deploy of this app is running".into()),
             Err(e) => Err(format!("deploy not started: {e}")),

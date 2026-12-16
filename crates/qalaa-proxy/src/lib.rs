@@ -9,6 +9,7 @@
 pub mod acme;
 pub mod certs;
 pub mod files;
+pub mod ratelimit;
 pub mod router;
 pub mod routes;
 

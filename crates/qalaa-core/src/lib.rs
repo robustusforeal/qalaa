@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod appearance;
+pub mod autorollback;
 pub mod backup;
 pub mod build;
 pub mod build_flow;
@@ -12,6 +13,7 @@ pub mod database;
 #[cfg(feature = "db")]
 pub mod demo;
 pub mod deploy;
+pub mod deploy_gate;
 pub mod egress;
 pub mod home;
 pub mod home_cards;
@@ -19,9 +21,11 @@ pub mod home_servers;
 pub mod i18n;
 pub mod jobs;
 pub mod limits;
+pub mod logsearch;
 pub mod monitor;
 pub mod proxy_config;
 pub mod ratelimit;
+pub mod recovery;
 pub mod role;
 pub mod runtime;
 pub mod search;
@@ -46,6 +50,8 @@ pub mod audit;
 #[cfg(feature = "db")]
 pub mod auth;
 #[cfg(feature = "db")]
+pub mod autorollback_store;
+#[cfg(feature = "db")]
 pub mod backups;
 #[cfg(feature = "db")]
 pub mod builds;
@@ -58,6 +64,8 @@ pub mod db;
 #[cfg(feature = "db")]
 pub mod deploy_flow;
 #[cfg(feature = "db")]
+pub mod deploy_gate_store;
+#[cfg(feature = "db")]
 pub mod health_store;
 #[cfg(feature = "db")]
 pub mod home_store;
@@ -67,6 +75,8 @@ pub mod hook;
 pub mod import;
 #[cfg(feature = "db")]
 pub mod jobs_store;
+#[cfg(feature = "db")]
+pub mod outgoing;
 #[cfg(feature = "password")]
 pub mod passhash;
 #[cfg(feature = "password")]
@@ -75,6 +85,8 @@ pub mod proxy_access;
 pub mod proxy_apply;
 #[cfg(feature = "db")]
 pub mod proxy_store;
+#[cfg(feature = "db")]
+pub mod recovery_store;
 #[cfg(feature = "db")]
 pub mod security_store;
 #[cfg(feature = "db")]

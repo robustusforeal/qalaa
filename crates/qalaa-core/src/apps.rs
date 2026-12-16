@@ -205,7 +205,18 @@ pub async fn begin_deployment(
     key: &str,
     requested_by: Uuid,
 ) -> Result<Begin, sqlx::Error> {
-    begin(pool, app, digest, key, requested_by, None).await
+    begin(pool, app, digest, key, requested_by, None, false).await
+}
+
+/// A deploy the recovery of this app runs itself: it is not held back by its own reservation.
+pub async fn begin_recovery_deployment(
+    pool: &PgPool,
+    app: Uuid,
+    digest: &str,
+    key: &str,
+    requested_by: Uuid,
+) -> Result<Begin, sqlx::Error> {
+    begin(pool, app, digest, key, requested_by, None, true).await
 }
 
 /// Same row, same per-app exclusion and same idempotency key as a deploy, marked as a
@@ -219,7 +230,7 @@ pub async fn begin_rollback(
     requested_by: Uuid,
     target: Uuid,
 ) -> Result<Begin, sqlx::Error> {
-    begin(pool, app, digest, key, requested_by, Some(target)).await
+    begin(pool, app, digest, key, requested_by, Some(target), false).await
 }
 
 async fn begin(
@@ -229,7 +240,11 @@ async fn begin(
     key: &str,
     requested_by: Uuid,
     rollback_of: Option<Uuid>,
+    for_recovery: bool,
 ) -> Result<Begin, sqlx::Error> {
+    if !for_recovery && crate::recovery_store::app_reserved(pool, app).await? {
+        return Ok(Begin::Busy);
+    }
     let id = Uuid::new_v4();
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO deployments (id, app_id, digest, status, idempotency_key, requested_by, rollback_of)
@@ -270,6 +285,19 @@ async fn begin(
     }
 }
 
+/// Whether a deployment of the app already exists under this idempotency key. A retry of a
+/// request that started a deploy must reach `begin_*`, which replays it, and not any rule
+/// that would ask again.
+pub async fn key_used(pool: &PgPool, app: Uuid, key: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments WHERE app_id = $1 AND idempotency_key = $2)",
+    )
+    .bind(app)
+    .bind(key)
+    .fetch_one(pool)
+    .await
+}
+
 /// `pending` to `running`. False if the row was not pending.
 pub async fn mark_running(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query(
@@ -300,6 +328,25 @@ pub async fn finish_deployment(
     f: &Finish<'_>,
     succeeded: bool,
 ) -> Result<bool, sqlx::Error> {
+    finish(pool, f, succeeded, true).await
+}
+
+/// Same as `finish_deployment`, but the app's current container stays unset: a recovery
+/// publishes the container itself, after the data is back.
+pub async fn finish_deployment_held(
+    pool: &PgPool,
+    f: &Finish<'_>,
+    succeeded: bool,
+) -> Result<bool, sqlx::Error> {
+    finish(pool, f, succeeded, false).await
+}
+
+async fn finish(
+    pool: &PgPool,
+    f: &Finish<'_>,
+    succeeded: bool,
+    publish: bool,
+) -> Result<bool, sqlx::Error> {
     let status = if succeeded { "succeeded" } else { "failed" };
     let mut tx = pool.begin().await?;
     let n = sqlx::query(
@@ -320,12 +367,17 @@ pub async fn finish_deployment(
         return Ok(false);
     }
     if succeeded {
-        sqlx::query("UPDATE apps SET pinned_digest = $2, current_container = $3 WHERE id = $1")
-            .bind(f.app)
-            .bind(f.digest)
-            .bind(f.container)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE apps SET pinned_digest = $2,
+                    current_container = CASE WHEN $4 THEN $3 ELSE current_container END
+              WHERE id = $1",
+        )
+        .bind(f.app)
+        .bind(f.digest)
+        .bind(f.container)
+        .bind(publish)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(true)

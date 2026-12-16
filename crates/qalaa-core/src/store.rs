@@ -4,6 +4,7 @@
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
 
+use crate::auth::scope::AppScope;
 use crate::role::Role;
 
 fn role_of(r: &PgRow, col: &str) -> Result<Role, sqlx::Error> {
@@ -79,22 +80,48 @@ pub struct UserListItem {
     pub username: String,
     pub role: Role,
     pub totp_enrolled: bool,
+    pub scope: AppScope,
 }
 
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error> {
-    sqlx::query("SELECT id, username, role, totp_enrolled_at IS NOT NULL AS enrolled FROM users ORDER BY username")
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|r| {
-            Ok(UserListItem {
-                id: r.try_get("id")?,
-                username: r.try_get("username")?,
-                role: role_of(r, "role")?,
-                totp_enrolled: r.try_get("enrolled")?,
-            })
+    sqlx::query(
+        "SELECT id, username, role, app_limit, totp_enrolled_at IS NOT NULL AS enrolled \
+         FROM users ORDER BY username",
+    )
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(UserListItem {
+            id: r.try_get("id")?,
+            username: r.try_get("username")?,
+            role: role_of(r, "role")?,
+            totp_enrolled: r.try_get("enrolled")?,
+            scope: AppScope::from_column(r.try_get("app_limit")?),
         })
-        .collect()
+    })
+    .collect()
+}
+
+/// Limits a non-owner user to `scope`, or lifts the limit, and ends that user's sessions so
+/// no page opened under the old limit lives on. The owner row is never touched. Returns
+/// false if no such non-owner user exists.
+pub async fn set_app_scope(pool: &PgPool, id: Uuid, scope: &AppScope) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let n = sqlx::query("UPDATE users SET app_limit = $2 WHERE id = $1 AND role <> 'owner'")
+        .bind(id)
+        .bind(scope.ids())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if n == 1 {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(n == 1)
 }
 
 /// Changes a role between admin and viewer and ends that user's sessions.
@@ -227,6 +254,8 @@ pub struct SessionInfo {
     pub stage: Stage,
     pub csrf_token: String,
     pub totp_enrolled: bool,
+    /// The apps this user is limited to; read fresh on every request.
+    pub scope: AppScope,
 }
 
 pub async fn create_session(
@@ -264,7 +293,7 @@ pub async fn touch_session(
          WHERE s.user_id = u.id AND s.id_hash = $1
            AND s.last_seen_at > now() - make_interval(secs => $2)
            AND s.created_at   > now() - make_interval(secs => $3)
-         RETURNING s.user_id, u.username, u.role, s.stage, s.csrf_token,
+         RETURNING s.user_id, u.username, u.role, s.stage, s.csrf_token, u.app_limit,
                    u.totp_enrolled_at IS NOT NULL AS enrolled",
     )
     .bind(id_hash)
@@ -299,6 +328,7 @@ pub async fn touch_session(
         },
         csrf_token: r.try_get("csrf_token")?,
         totp_enrolled: enrolled,
+        scope: AppScope::from_column(r.try_get("app_limit")?),
     }))
 }
 

@@ -30,7 +30,7 @@ fn flag(l: Locale, key: &str) -> String {
 }
 
 /// The address without its path: the path of a webhook address is often a token.
-fn shown_address(url: &str) -> String {
+pub(super) fn shown_address(url: &str) -> String {
     parse_url(url).map_or_else(
         |_| "-".to_owned(),
         |u| format!("https://{}:{}/...", u.host, u.port),

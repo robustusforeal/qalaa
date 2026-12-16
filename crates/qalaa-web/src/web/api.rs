@@ -20,6 +20,7 @@ use qalaa_core::apps::{self, AppRecord, Begin, DeployStatus, DeploymentRow};
 use qalaa_core::audit::{self, AuditEvent, Outcome};
 use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::auth::scope::AppScope;
 use qalaa_core::auth::token::{hash_token, new_token};
 use qalaa_core::deploy::Digest;
 use qalaa_core::role::Role;
@@ -28,6 +29,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::actions;
+use super::approvals::{self, Verdict};
 use super::common::audit as audit_system;
 use super::ctx::pick_ip;
 use super::deploy::{Job, run_job};
@@ -92,6 +94,21 @@ impl ApiError {
         StatusCode::CONFLICT,
         "deploy_in_progress",
         "Another deployment of this app is pending or running.",
+    );
+    const FROZEN: Self = Self::new(
+        StatusCode::CONFLICT,
+        "deploys_frozen",
+        "Deploys of this app are frozen right now.",
+    );
+    const APPROVAL_REQUIRED: Self = Self::new(
+        StatusCode::CONFLICT,
+        "approval_required",
+        "A second user must approve this deploy in the panel before it starts.",
+    );
+    const OTHER_PENDING: Self = Self::new(
+        StatusCode::CONFLICT,
+        "approval_pending",
+        "Another deploy of this app already waits for approval. Decide it first.",
     );
     const KEY_REUSED: Self = Self::new(
         StatusCode::CONFLICT,
@@ -185,6 +202,8 @@ struct Principal {
     token: Uuid,
     user: Uuid,
     role: Role,
+    /// The apps the token's user is limited to; every app lookup goes through it.
+    scope: AppScope,
 }
 
 async fn audit_token(
@@ -195,6 +214,8 @@ async fn audit_token(
     outcome: Outcome,
     mut detail: Value,
 ) {
+    // Webhook receivers get the facts of the action, not the token holder.
+    let event_data = detail.clone();
     detail["user"] = json!(p.user.to_string());
     detail["via"] = json!("api");
     let ev = AuditEvent {
@@ -209,6 +230,7 @@ async fn audit_token(
     if let Err(e) = audit::append(&st.pool, &ev).await {
         tracing::error!("audit write failed for {action}: {e}");
     }
+    super::outgoing::emit_for_audit(st, action, resource, outcome, event_data);
 }
 
 async fn authenticate(
@@ -286,6 +308,7 @@ async fn authenticate(
         token: t.id,
         user: t.user_id,
         role: t.role,
+        scope: t.scope,
     })
 }
 
@@ -398,7 +421,16 @@ fn accepted(dep: Uuid, replayed: bool) -> Response {
         .into_response()
 }
 
-async fn load_app(st: &AppState, id: Uuid) -> Result<(AppRecord, ServerRecord), ApiError> {
+/// The app and its server, or "not found" when the token's user may not reach that app. It
+/// takes the principal so no handler can load an app without the limit being applied.
+async fn load_app(
+    st: &AppState,
+    p: &Principal,
+    id: Uuid,
+) -> Result<(AppRecord, ServerRecord), ApiError> {
+    if !p.scope.allows(id) {
+        return Err(ApiError::NOT_FOUND);
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(a)) => a,
         Ok(None) => return Err(ApiError::NOT_FOUND),
@@ -435,7 +467,7 @@ async fn list_get(
         ApiError::INTERNAL
     })?;
     let mut out = Vec::with_capacity(list.len());
-    for a in &list {
+    for a in list.iter().filter(|a| p.scope.allows(a.id)) {
         let latest = apps::list_deployments(&st.pool, a.id, 1)
             .await
             .map_err(|e| {
@@ -456,7 +488,7 @@ async fn app_get(
     let p = authenticate(&st, &headers, peer).await?;
     let id = parse_id(&id)?;
     allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
-    let (app, _) = load_app(&st, id).await?;
+    let (app, _) = load_app(&st, &p, id).await?;
     let deps = apps::list_deployments(&st.pool, id, DEPLOYMENTS_SHOWN)
         .await
         .map_err(|e| {
@@ -477,7 +509,7 @@ async fn deployment_get(
     let p = authenticate(&st, &headers, peer).await?;
     let (id, dep) = (parse_id(&id)?, parse_id(&dep)?);
     allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
-    load_app(&st, id).await?;
+    load_app(&st, &p, id).await?;
     // shortcut: only the latest DEPLOYMENT_LOOKUP deployments of an app can be looked up.
     let deps = apps::list_deployments(&st.pool, id, DEPLOYMENT_LOOKUP)
         .await
@@ -509,7 +541,28 @@ async fn deploy_post(
         idempotency_header(&headers),
         str_field(&req, "idempotency_key")?,
     )?;
-    let (app, server) = load_app(&st, id).await?;
+    let (app, server) = load_app(&st, &p, id).await?;
+    // The same rules as the deploy button. A token cannot override a freeze window.
+    match approvals::check(
+        &st,
+        id,
+        &digest,
+        p.user,
+        Some((p.user, p.role)),
+        false,
+        &key,
+    )
+    .await
+    {
+        Ok(Verdict::Go) => {}
+        Ok(Verdict::OtherPending) => return Err(ApiError::OTHER_PENDING),
+        Ok(Verdict::Frozen) => return Err(ApiError::FROZEN),
+        Ok(Verdict::Pending(_)) => return Err(ApiError::APPROVAL_REQUIRED),
+        Err(e) => {
+            tracing::error!("api: deploy rules check failed: {e}");
+            return Err(ApiError::INTERNAL);
+        }
+    }
     match apps::begin_deployment(&st.pool, id, digest.as_str(), &key, p.user).await {
         Ok(Begin::Started(dep)) => {
             audit_token(
@@ -560,7 +613,7 @@ async fn rollback_post(
         idempotency_header(&headers),
         str_field(&req, "idempotency_key")?,
     )?;
-    let (app, server) = load_app(&st, id).await?;
+    let (app, server) = load_app(&st, &p, id).await?;
     let targets = apps::list_rollback_targets(&st.pool, id, 50)
         .await
         .map_err(|e| {

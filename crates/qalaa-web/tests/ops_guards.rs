@@ -45,6 +45,7 @@ fn as_role(role: Role) -> axum::Router {
                 stage: Stage::Full,
                 csrf_token: "t".into(),
                 totp_enrolled: true,
+                scope: Default::default(),
             },
         }),
     };
@@ -78,6 +79,16 @@ fn writes(app: Uuid, job: Uuid, server: Uuid) -> Vec<(String, &'static str)> {
             "schedule=daily&hour=3",
         ),
         (format!("/servers/{server}/security/run"), ""),
+        (
+            format!("/apps/{app}/auto-rollback"),
+            "enabled=on&watch=300&percent=50",
+        ),
+        (
+            format!("/apps/{app}/domains/{job}/limits"),
+            "rate_rps=5&rate_burst=10&ip_block=203.0.113.0%2F24",
+        ),
+        (format!("/apps/{app}/approvals/{job}/approve"), ""),
+        (format!("/apps/{app}/approvals/{job}/refuse"), ""),
     ]
 }
 
@@ -124,6 +135,23 @@ async fn bad_job_input_is_refused_before_the_database() {
 }
 
 #[tokio::test]
+async fn bad_rate_limits_and_block_lists_are_refused_before_the_database() {
+    let path = format!("/apps/{}/domains/{}/limits", Uuid::new_v4(), Uuid::new_v4());
+    for body in [
+        "rate_rps=0&rate_burst=&ip_block=",
+        "rate_rps=5&rate_burst=0&ip_block=",
+        "rate_rps=99999&rate_burst=&ip_block=",
+        "rate_rps=5&rate_burst=5&ip_block=10.0.0.0%2F33",
+    ] {
+        assert_eq!(
+            status(Role::Admin, post(&path, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_bad_cleanup_schedule_is_refused_before_the_database() {
     let path = format!("/servers/{}/cleanup/schedule", Uuid::new_v4());
     for body in [
@@ -136,6 +164,129 @@ async fn a_bad_cleanup_schedule_is_refused_before_the_database() {
             StatusCode::UNPROCESSABLE_ENTITY,
             "{body}"
         );
+    }
+}
+
+/// Recovering a server is the owner's alone: an administrator or a viewer is refused on
+/// every one of its pages before any query.
+#[tokio::test]
+async fn only_the_owner_reaches_the_recovery_pages() {
+    let server = Uuid::new_v4();
+    let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
+    for role in [Role::Admin, Role::Viewer] {
+        for req in [
+            get(format!("/servers/{server}/recover")),
+            post(&format!("/servers/{server}/recover/plan"), "to=x&point="),
+            post(&format!("/servers/{server}/recover"), "to=x&confirm=x"),
+        ] {
+            assert_eq!(status(role, req).await, StatusCode::FORBIDDEN, "{role:?}");
+        }
+    }
+    // Past the role gate the owner meets the missing database, not a refusal.
+    let s = status(Role::Owner, get(format!("/servers/{server}/recover"))).await;
+    assert_ne!(s, StatusCode::FORBIDDEN);
+}
+
+/// The deploy rules and moving an app are the owner's alone: an administrator or a viewer is
+/// refused before any query. Bad rules are refused before the database too.
+#[tokio::test]
+async fn only_the_owner_changes_deploy_rules_and_moves_apps() {
+    let app = Uuid::new_v4();
+    let rules = format!("/apps/{app}/deploy-policy");
+    let moves = format!("/apps/{app}/move");
+    let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
+    for role in [Role::Admin, Role::Viewer] {
+        for req in [
+            post(&rules, "hours=24"),
+            post(&moves, "to=x&confirm=x"),
+            get(moves.clone()),
+        ] {
+            assert_eq!(status(role, req).await, StatusCode::FORBIDDEN, "{role:?}");
+        }
+    }
+    for req in [post(&rules, "hours=24"), post(&moves, "to=x&confirm=x")] {
+        assert_ne!(status(Role::Owner, req).await, StatusCode::FORBIDDEN);
+    }
+    for body in ["hours=0", "hours=24&d4=on&start=18:00&end=17:00"] {
+        assert_eq!(
+            status(Role::Owner, post(&rules, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+    let bad = format!("/apps/{app}/auto-rollback");
+    for body in [
+        "enabled=on&watch=5&percent=50",
+        "enabled=on&watch=300&percent=0",
+    ] {
+        assert_eq!(
+            status(Role::Admin, post(&bad, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+}
+
+/// Outgoing webhooks are the owner's alone, on every route that reads or changes them. An
+/// administrator or a viewer is refused before any query.
+#[tokio::test]
+async fn only_the_owner_reaches_the_outgoing_webhooks() {
+    let (hook, delivery) = (Uuid::new_v4(), Uuid::new_v4());
+    let get = |path: &str| Request::get(path).body(Body::empty()).unwrap();
+    let writes = || {
+        vec![
+            post(
+                "/integrations/webhooks",
+                "url=https%3A%2F%2Fhooks.example.com%2Fx&events=deploy.failed",
+            ),
+            post(&format!("/integrations/webhooks/{hook}/delete"), ""),
+            post(
+                &format!("/integrations/webhooks/deliveries/{delivery}/resend"),
+                "",
+            ),
+        ]
+    };
+    for role in [Role::Admin, Role::Viewer] {
+        assert_eq!(
+            status(role, get("/integrations/webhooks")).await,
+            StatusCode::FORBIDDEN,
+            "{role:?} page"
+        );
+        for req in writes() {
+            let uri = req.uri().to_string();
+            assert_eq!(
+                status(role, req).await,
+                StatusCode::FORBIDDEN,
+                "{role:?} {uri}"
+            );
+        }
+    }
+    for req in writes() {
+        let uri = req.uri().to_string();
+        assert_ne!(
+            status(Role::Owner, req).await,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+    }
+}
+
+/// Everyone signed in reads the resource use pages; an unknown range falls back to a day.
+#[tokio::test]
+async fn a_viewer_reads_resource_use() {
+    let app = Uuid::new_v4();
+    for path in [
+        "/monitoring/usage".to_owned(),
+        format!("/apps/{app}/usage"),
+        format!("/apps/{app}/usage?range=year"),
+    ] {
+        let s = status(
+            Role::Viewer,
+            Request::get(&path).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_ne!(s, StatusCode::FORBIDDEN, "{path}");
+        assert_ne!(s, StatusCode::NOT_FOUND, "{path} is a registered route");
     }
 }
 
@@ -190,8 +341,43 @@ fn every_key_built_at_run_time_is_translated() {
     ] {
         keys.push(k.to_owned());
     }
+    for k in qalaa_core::proxy_config::ERROR_KEYS {
+        keys.push((*k).to_owned());
+    }
+    for e in qalaa_core::database::Engine::ALL {
+        keys.push(format!("databases.engine.{}", e.as_str()));
+        keys.push(format!("templates.db.{}", e.as_str()));
+    }
+    for w in qalaa_core::logsearch::Window::ALL {
+        keys.push(format!("logsearch.range.{}", w.as_str()));
+    }
+    for c in qalaa_core::recovery::CODES {
+        keys.push(format!("recover.code.{c}"));
+    }
+    for c in qalaa_core::backup::job::CODES {
+        keys.push(format!("backups.code.{c}"));
+    }
+    for k in qalaa_core::recovery::StepKind::ALL {
+        keys.push(format!("recover.step.{}", k.as_str()));
+    }
+    for s in ["pending", "running", "ok", "failed", "skipped"] {
+        keys.push(format!("recover.step_status.{s}"));
+    }
+    for s in ["running", "finished"] {
+        keys.push(format!("recover.state.{s}"));
+    }
+    keys.push("recover.invalid.same_server".to_owned());
     for m in qalaa_core::monitor::RULE_METRICS {
         keys.push(format!("metric.{m}"));
+    }
+    for e in qalaa_core::outgoing::EVENTS {
+        keys.push(format!("hooks.event.{e}"));
+    }
+    for s in ["pending", "ok", "failed"] {
+        keys.push(format!("hooks.status.{s}"));
+    }
+    for r in qalaa_core::monitor::usage::Range::ALL {
+        keys.push(format!("usage.range.{}", r.as_str()));
     }
     let (ar, en) = (parse(AR_JSON).unwrap(), parse(EN_JSON).unwrap());
     for k in keys {

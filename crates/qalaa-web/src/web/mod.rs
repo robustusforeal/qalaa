@@ -6,9 +6,11 @@ mod alerts;
 mod alerts_page;
 mod api;
 mod appearance;
+mod approvals;
 mod apps;
 mod audit_export;
 mod auth;
+mod autorollback;
 mod backup_worker;
 mod backups;
 mod build_worker;
@@ -30,15 +32,21 @@ mod import;
 mod jobs;
 mod limits;
 mod logs;
+mod logs_search;
 mod maintenance;
 mod monitor_notify;
 mod monitor_worker;
 mod monitoring;
+mod move_app;
 mod ops_worker;
+mod outgoing;
+mod recovery;
+mod recovery_worker;
 mod registries;
 mod restore;
 mod rollback;
 mod s3;
+mod scope;
 mod search;
 mod secrets;
 mod security;
@@ -51,6 +59,7 @@ mod status;
 mod templates;
 mod terminal;
 mod tokens;
+mod usage;
 mod users;
 
 use axum::Router;
@@ -125,6 +134,12 @@ pub fn routes() -> Router<AppState> {
             get(restore::confirm_get).post(restore::confirm_post),
         )
         .route("/backups/restores/{id}", get(restore::status_get))
+        .route(
+            "/servers/{id}/recover",
+            get(recovery::form_get).post(recovery::confirm_post),
+        )
+        .route("/servers/{id}/recover/plan", post(recovery::plan_post))
+        .route("/recoveries/{id}", get(recovery::status_get))
         .route("/backups/audit", get(backups::audit_get))
         .route("/backups/audit/run", post(backups::audit_run_post))
         .route("/databases", get(databases::list_get))
@@ -150,9 +165,27 @@ pub fn routes() -> Router<AppState> {
         .route("/search.js", get(search::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
+        .route(
+            "/logs/search",
+            get(logs_search::get).post(logs_search::post),
+        )
+        .route(
+            "/apps/{id}/move",
+            get(move_app::form_get).post(move_app::move_post),
+        )
         .route("/apps/{id}/deploy", post(deploy::deploy_post))
+        .route("/apps/{id}/deploy-policy", post(approvals::policy_post))
+        .route(
+            "/apps/{id}/approvals/{aid}/approve",
+            post(approvals::approve_post),
+        )
+        .route(
+            "/apps/{id}/approvals/{aid}/refuse",
+            post(approvals::refuse_post),
+        )
         .route("/apps/{id}/rollback", post(rollback::rollback_post))
         .route("/apps/{id}/health", post(health::set_post))
+        .route("/apps/{id}/auto-rollback", post(autorollback::set_post))
         .route("/apps/{id}/limits", post(limits::set_post))
         .route("/apps/{id}/maintenance", post(maintenance::set_post))
         .route("/apps/{id}/jobs", post(jobs::add_post))
@@ -170,6 +203,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/apps/{id}/domains/{did}/access",
             post(domains::access_post),
+        )
+        .route(
+            "/apps/{id}/domains/{did}/limits",
+            post(domains::limits_post),
         )
         .route("/apps/{id}/secrets", post(secrets::set_post))
         .route("/apps/{id}/secrets/delete", post(secrets::delete_post))
@@ -208,6 +245,20 @@ pub fn routes() -> Router<AppState> {
             post(monitoring::rule_delete_post),
         )
         .route("/monitoring/history", get(monitoring::history_get))
+        .route("/monitoring/usage", get(usage::ranking_get))
+        .route("/apps/{id}/usage", get(usage::app_get))
+        .route(
+            "/integrations/webhooks",
+            get(outgoing::get).post(outgoing::add_post),
+        )
+        .route(
+            "/integrations/webhooks/{id}/delete",
+            post(outgoing::delete_post),
+        )
+        .route(
+            "/integrations/webhooks/deliveries/{id}/resend",
+            post(outgoing::resend_post),
+        )
         .route("/status", get(status::admin_get).post(status::admin_post))
         .route("/terminal", get(terminal::servers_get))
         .route("/terminal/term.js", get(terminal::script_get))
@@ -243,9 +294,15 @@ pub fn routes() -> Router<AppState> {
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))
         .route(
+            "/users/{id}/apps",
+            get(users::apps_get).post(users::apps_post),
+        )
+        .route(
             "/invite/{token}",
             get(users::accept_get).post(users::accept_post),
         )
+        // Last, so it wraps every route above: a limited user is held to the chosen apps.
+        .route_layer(middleware::from_fn(scope::gate))
 }
 
 /// The push webhook and the public status page. They sit outside the session and CSRF middleware on purpose: a git
@@ -287,6 +344,12 @@ pub async fn start_backup_worker(state: AppState) -> Result<(), sqlx::Error> {
 /// once, after migrations.
 pub async fn start_ops_worker(state: AppState) -> Result<(), sqlx::Error> {
     ops_worker::start(state).await
+}
+
+/// Starts the recovery worker: takes up a recovery a stopped panel left running. Call once,
+/// after migrations.
+pub async fn start_recovery_worker(state: AppState) -> Result<(), sqlx::Error> {
+    recovery_worker::start(state).await
 }
 
 /// Starts the monitor: collection every minute, alert rules, retention. Call once, after

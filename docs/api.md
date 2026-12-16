@@ -11,6 +11,7 @@ an optional lifetime (30, 90 or 365 days).
 - The token is shown **once**. Only its SHA-256 is stored, so it cannot be recovered. Create a new one if it is lost.
 - A token starts with `qlk_`, so secret scanners can recognise it. Store it in your CI secret store.
 - The role cannot be higher than your own. At use time the token has the lower of its role and its owner's current role, so demoting a user demotes their tokens.
+- A token has the app limit of its owner, read on every call (see [permissions per app](app-permissions.md)). The app list shows only the chosen apps, and any other app answers `404 not_found`.
 - An Owner sees and revokes every token, an Admin only their own. A revoked or expired token stops working at once.
 - A user can hold at most 50 active tokens.
 
@@ -43,7 +44,7 @@ Every error has the same shape. `code` is stable, `message` is fixed text and ne
 | 403 | `forbidden` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `deploy_in_progress`, `idempotency_key_reused`, `invalid_rollback_target` |
+| 409 | `deploy_in_progress`, `idempotency_key_reused`, `invalid_rollback_target`, `deploys_frozen`, `approval_required` (see [deploy-rules.md](deploy-rules.md)) |
 | 413 | `payload_too_large` |
 | 422 | `invalid_digest`, `invalid_idempotency_key` |
 | 429 | `rate_limited` |

@@ -180,7 +180,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                     "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{actions}</td></tr>",
                     esc(&tg.app_name),
                     esc(&tg.name),
-                    esc(&t(l, &format!("backups.kind.{}", tg.kind.as_str()))),
+                    esc(&kind_text(l, tg)),
                     esc(&schedule_text(l, tg)),
                     tg.retention,
                     esc(&when_opt(times.0)),
@@ -206,13 +206,24 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.list"))));
     let postgres: Vec<Uuid> = targets
         .iter()
-        .filter(|tg| tg.kind == Kind::Postgres)
+        .filter(|tg| matches!(tg.kind, Kind::Postgres | Kind::Volume))
         .map(|tg| tg.id)
         .collect();
     body.push_str(&backups_table(v, &recent, &postgres));
     body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills));
     page(l, status, "backups.title", &nav(cx), &body)
+}
+
+/// The kind, and for a volume whether the app is paused while it is copied or the copy
+/// may be inconsistent.
+fn kind_text(l: Locale, tg: &Target) -> String {
+    let kind = t(l, &format!("backups.kind.{}", tg.kind.as_str()));
+    match (tg.kind, tg.pause_app) {
+        (Kind::Volume, true) => format!("{kind} ({})", t(l, "backups.volume.paused")),
+        (Kind::Volume, false) => format!("{kind} ({})", t(l, "backups.volume.live")),
+        _ => kind,
+    }
 }
 
 fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid]) -> String {
@@ -374,6 +385,11 @@ fn target_form(
             "",
             &format!("maxlength=\"128\" {ltr}")
         ),
+        format!(
+            "<p><label><input type=\"checkbox\" name=\"pause_app\" value=\"1\"> {}</label> <small>{}</small></p>",
+            esc(&t(l, "backups.field.pause_app")),
+            esc(&t(l, "backups.volume.hint")),
+        ),
         labelled(
             l,
             "backups.field.frequency",
@@ -483,6 +499,8 @@ pub struct TargetForm {
     password_env: String,
     #[serde(default)]
     volume: String,
+    #[serde(default)]
+    pause_app: Option<String>,
     frequency: String,
     #[serde(default)]
     hour: String,
@@ -534,6 +552,7 @@ pub async fn add_post(
         db_user: f.db_user,
         password_env: f.password_env,
         volume: f.volume,
+        pause_app: f.pause_app.is_some(),
         frequency: f.frequency,
         hour: f.hour,
         minute: f.minute,
@@ -586,7 +605,7 @@ pub async fn add_post(
                 Outcome::Success,
                 serde_json::json!({
                     "app": input.app_id, "server": input.server_id, "kind": new.kind.as_str(),
-                    "retention": new.retention,
+                    "retention": new.retention, "pause_app": input.pause_app,
                 }),
             )
             .await;

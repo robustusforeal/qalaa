@@ -49,6 +49,7 @@ fn as_role(role: Role) -> axum::Router {
                 stage: Stage::Full,
                 csrf_token: "t".into(),
                 totp_enrolled: true,
+                scope: Default::default(),
             },
         }),
     };
@@ -95,7 +96,7 @@ fn terminal_reads(id: Uuid) -> Vec<String> {
 }
 
 fn ws_path(id: Uuid) -> String {
-    format!("/terminal/{id}/web-1/ws?csrf=t&cols=100&rows=30")
+    format!("/terminal/{id}/web-1/ws?cols=100&rows=30")
 }
 
 #[tokio::test]
@@ -128,7 +129,7 @@ async fn only_the_owner_gets_past_the_terminal_pages() {
 }
 
 #[tokio::test]
-async fn the_websocket_upgrade_is_owner_only_and_checks_origin_and_token() {
+async fn the_websocket_upgrade_is_owner_only_and_checks_the_origin() {
     let id = Uuid::new_v4();
     let good = ws_path(id);
     // Not the Owner: refused before anything else, even with a perfect handshake.
@@ -144,17 +145,6 @@ async fn the_websocket_upgrade_is_owner_only_and_checks_origin_and_token() {
         ("no Origin", good.clone(), None),
         ("another site", good.clone(), Some("https://evil.example")),
         ("null Origin", good.clone(), Some("null")),
-        (
-            "wrong token",
-            format!("/terminal/{id}/web-1/ws?csrf=nope"),
-            Some(ORIGIN),
-        ),
-        ("no token", format!("/terminal/{id}/web-1/ws"), Some(ORIGIN)),
-        (
-            "empty token",
-            format!("/terminal/{id}/web-1/ws?csrf="),
-            Some(ORIGIN),
-        ),
     ];
     for (name, path, origin) in cases {
         assert_eq!(
