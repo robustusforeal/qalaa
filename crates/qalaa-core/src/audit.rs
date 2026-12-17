@@ -1,5 +1,3 @@
-use sqlx::PgPool;
-
 use crate::role::Role;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,8 +29,9 @@ pub struct AuditEvent {
     pub detail: serde_json::Value,
 }
 
-/// Appends one row. There is intentionally no update or delete API.
-pub async fn append(pool: &PgPool, e: &AuditEvent) -> Result<i64, sqlx::Error> {
+/// Appends one row. There is intentionally no update or delete API. Takes a pool or an open
+/// transaction, so a caller can make the row commit or roll back with its own change.
+pub async fn append<'e>(db: impl sqlx::PgExecutor<'e>, e: &AuditEvent) -> Result<i64, sqlx::Error> {
     let (id,): (i64,) = sqlx::query_as(
         "INSERT INTO audit_log (actor_kind, actor_id, actor_role, action, resource, outcome, detail)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
@@ -44,7 +43,7 @@ pub async fn append(pool: &PgPool, e: &AuditEvent) -> Result<i64, sqlx::Error> {
     .bind(&e.resource)
     .bind(e.outcome.as_str())
     .bind(&e.detail)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await?;
     Ok(id)
 }

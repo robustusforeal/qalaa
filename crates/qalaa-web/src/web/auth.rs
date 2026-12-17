@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{
     audit, clear_session_cookie, internal, nav, need_enrol, need_pending, not_found,
-    pending_target, start_session, who, with_cookies,
+    pending_target, session_cookie, start_factor_session, start_session, who, with_cookies,
 };
 use super::ctx::Ctx;
 use super::html::{alert, esc, field, form, page, redirect, submit};
@@ -339,24 +339,18 @@ const RECOVERY_TTL_SECS: f64 = 3600.0;
 pub async fn reset_second_factor(pool: &sqlx::PgPool, username: &str) -> Result<String, String> {
     let username = normalize_username(username).map_err(|_| "not a valid username".to_owned())?;
     let token = qalaa_core::auth::token::new_token().map_err(|_| "no random token".to_owned())?;
-    let reset = store::reset_second_factor(pool, &username, &hash_token(&token), RECOVERY_TTL_SECS)
-        .await
-        .map_err(|e| format!("database error: {e}"))?;
-    let Some((id, role)) = reset else {
+    // The audit row commits with the reset: if it cannot be written nothing changes.
+    let reset = store::reset_second_factor(
+        pool,
+        &username,
+        &hash_token(&token),
+        RECOVERY_TTL_SECS,
+        actions::USER_2FA_RESET,
+    )
+    .await
+    .map_err(|e| format!("database error, nothing was changed: {e}"))?;
+    if reset.is_none() {
         return Err(format!("no user named '{username}'"));
-    };
-    let ev = qalaa_core::audit::AuditEvent {
-        actor_kind: "system",
-        actor_id: "host-cli".to_owned(),
-        actor_role: None,
-        action: actions::USER_2FA_RESET.to_owned(),
-        resource: "users".to_owned(),
-        outcome: Outcome::Success,
-        detail: serde_json::json!({ "user": id.to_string(), "role": role.as_str() }),
-    };
-    // The reset has happened and the token is valid: a failed audit row is shouted, not fatal.
-    if let Err(e) = qalaa_core::audit::append(pool, &ev).await {
-        tracing::error!("audit write failed for {}: {e}", ev.action);
     }
     Ok(token)
 }
@@ -370,22 +364,22 @@ fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Respon
     let l = cx.locale;
     let inner = format!(
         "<p>{}</p>{}{}{}",
-        esc(&t(l, "recover.intro")),
+        esc(&t(l, "account_recover.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field(
             l,
-            "recover.token",
+            "account_recover.token",
             "token",
             "password",
             "",
             "required autocomplete=\"off\""
         ),
-        submit(l, "recover.submit"),
+        submit(l, "account_recover.submit"),
     );
     page(
         l,
         status,
-        "recover.title",
+        "account_recover.title",
         &nav(cx),
         &form("/recover", &cx.csrf, &inner),
     )
@@ -402,14 +396,35 @@ pub async fn recover_post(
     Extension(cx): Extension<Ctx>,
     Form(f): Form<RecoverForm>,
 ) -> Response {
-    let ik = ip_key(&cx);
-    let uk = "recover".to_owned();
-    if limited(&st, &ik, &uk) || !reserve(&st, &ik, &uk, "recover").await {
+    // Per client only. The token is 256 random bits, so guessing is hopeless, and a shared
+    // key would let any visitor lock a real recovery out. A bad token keeps its slot.
+    let ik = format!("recover-ip:{}", cx.ip);
+    if st.ip_limiter.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
         return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
     }
-    match store::consume_enrol_token(&st.pool, &hash_token(f.token.trim())).await {
+    let (Ok(id_token), Ok(csrf)) = (
+        qalaa_core::auth::token::new_token(),
+        qalaa_core::auth::token::new_token(),
+    ) else {
+        st.ip_limiter.refund(&ik);
+        return internal(cx.locale);
+    };
+    // Token and session are stored together: a failed insert leaves the token unspent.
+    let redeemed = store::redeem_enrol_token(
+        &st.pool,
+        &hash_token(f.token.trim()),
+        &hash_token(&id_token),
+        &csrf,
+    )
+    .await;
+    match redeemed {
         Ok(Some(id)) => {
-            refund(&st, &ik, &uk);
+            st.ip_limiter.refund(&ik);
+            if let Some(p) = cx.session.as_ref() {
+                if let Err(e) = store::revoke_session(&st.pool, &p.id_hash).await {
+                    tracing::error!("revoke failed: {e}");
+                }
+            }
             audit(
                 &st,
                 None,
@@ -419,10 +434,7 @@ pub async fn recover_post(
                 serde_json::json!({ "user": id.to_string() }),
             )
             .await;
-            match start_session(&st, id, Stage::Enrol, cx.session.as_ref()).await {
-                Ok(c) => with_cookies(redirect("/2fa/enrol"), &[c]),
-                Err(()) => internal(cx.locale),
-            }
+            with_cookies(redirect("/2fa/enrol"), &[session_cookie(&st, &id_token)])
         }
         Ok(None) => {
             audit(
@@ -434,10 +446,14 @@ pub async fn recover_post(
                 serde_json::json!({}),
             )
             .await;
-            recover_page(&cx, StatusCode::UNAUTHORIZED, Some("recover.bad_token"))
+            recover_page(
+                &cx,
+                StatusCode::UNAUTHORIZED,
+                Some("account_recover.bad_token"),
+            )
         }
         Err(e) => {
-            refund(&st, &ik, &uk);
+            st.ip_limiter.refund(&ik);
             tracing::error!("recovery token check failed: {e}");
             internal(cx.locale)
         }
@@ -604,7 +620,7 @@ pub async fn verify_post(
                 serde_json::json!({}),
             )
             .await;
-            match start_session(&st, a.info.user_id, Stage::Full, Some(a)).await {
+            match start_factor_session(&st, a.info.user_id, Some(a)).await {
                 Ok(c) => with_cookies(redirect("/"), &[c]),
                 Err(()) => internal(cx.locale),
             }
@@ -823,7 +839,7 @@ pub async fn enrol_post(
         serde_json::json!({}),
     )
     .await;
-    let cookie = match start_session(&st, user.id, Stage::Full, Some(a)).await {
+    let cookie = match start_factor_session(&st, user.id, Some(a)).await {
         Ok(c) => c,
         Err(()) => return internal(cx.locale),
     };

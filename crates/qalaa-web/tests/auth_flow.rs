@@ -666,3 +666,106 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
         "a token works once"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn bad_recovery_tokens_from_one_client_do_not_block_the_real_one() {
+    let e = env().await;
+    make_user(&e, "boss", Role::Owner).await;
+    let token = qalaa_web::web::reset_second_factor(&e.pool, "boss")
+        .await
+        .unwrap();
+    let mut c = Client::new(&e.state);
+    c.get("/recover").await;
+    for _ in 0..6 {
+        let bad = c.post("/recover", &[("token", "not-the-token")]).await;
+        assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
+    }
+    let ok = c.post("/recover", &[("token", &token)]).await;
+    assert_eq!(ok.location(), "/2fa/enrol");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_invite_cannot_take_over_an_account_the_host_reset() {
+    let e = env().await;
+    let (owner, _) = make_user(&e, "boss", Role::Owner).await;
+    make_user(&e, "ada", Role::Admin).await;
+    qalaa_web::web::reset_second_factor(&e.pool, "ada")
+        .await
+        .unwrap();
+    let before: String =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE username = 'ada'")
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    store::create_invite(&e.pool, owner, Role::Viewer, &hash_token("inv"), 3600.0)
+        .await
+        .unwrap();
+    let out = store::accept_invite(&e.pool, &hash_token("inv"), "ada", "phc-other")
+        .await
+        .unwrap();
+    assert_eq!(out, store::InviteOutcome::UsernameTaken);
+    let (after, role): (String, String) =
+        sqlx::query_as("SELECT password_hash, role FROM users WHERE username = 'ada'")
+            .fetch_one(&e.pool)
+            .await
+            .unwrap();
+    assert_eq!((after, role), (before, "admin".to_owned()));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_sign_in_that_was_in_flight_cannot_start_a_session_after_the_reset() {
+    let e = env().await;
+    let (id, _) = make_user(&e, "boss", Role::Owner).await;
+    let first = hash_token("first");
+    assert!(
+        store::create_factor_session(&e.pool, &first, id, "csrf")
+            .await
+            .unwrap()
+    );
+    qalaa_web::web::reset_second_factor(&e.pool, "boss")
+        .await
+        .unwrap();
+    // The factor check passed before the reset; the insert comes after it.
+    let late = hash_token("late");
+    assert!(
+        !store::create_factor_session(&e.pool, &late, id, "csrf")
+            .await
+            .unwrap()
+    );
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "neither the old session nor the late one exists");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_recovery_token_is_not_spent_when_its_session_cannot_be_stored() {
+    let e = env().await;
+    let (id, _) = make_user(&e, "boss", Role::Owner).await;
+    let token = qalaa_web::web::reset_second_factor(&e.pool, "boss")
+        .await
+        .unwrap();
+    let taken = hash_token("taken");
+    store::create_session(&e.pool, &taken, id, store::Stage::PasswordOk, "csrf")
+        .await
+        .unwrap();
+    // The session id already exists, so the insert fails and the token must stay unspent.
+    assert!(
+        store::redeem_enrol_token(&e.pool, &hash_token(&token), &taken, "csrf")
+            .await
+            .is_err()
+    );
+    let fresh = hash_token("fresh");
+    assert_eq!(
+        store::redeem_enrol_token(&e.pool, &hash_token(&token), &fresh, "csrf")
+            .await
+            .unwrap(),
+        Some(id)
+    );
+}

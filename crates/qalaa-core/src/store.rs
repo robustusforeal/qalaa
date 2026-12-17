@@ -283,6 +283,34 @@ pub async fn create_session(
     Ok(())
 }
 
+/// Starts a full session for someone who just proved their second factor. Unlike
+/// `create_session` it stores nothing unless the user STILL has a factor, and it locks the
+/// user row while it checks. A host-side reset (which clears the factor, then the sessions)
+/// therefore either runs after this insert and deletes it, or before and makes it fail:
+/// a sign-in that was already in flight cannot outlive the reset. False means refused.
+pub async fn create_factor_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    user_id: Uuid,
+    csrf_token: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
+        .execute(pool)
+        .await?;
+    let n = sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
+         SELECT $1::bytea, id, 'full', $3::text FROM users
+         WHERE id = $2 AND totp_enrolled_at IS NOT NULL FOR SHARE",
+    )
+    .bind(id_hash)
+    .bind(user_id)
+    .bind(csrf_token)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
 /// Returns the session if it is within both the idle and the absolute timeout, and
 /// slides the idle timer forward. Expired rows are removed.
 pub async fn touch_session(
@@ -548,12 +576,14 @@ pub async fn use_recovery_code(
 
 /// Host-side recovery: clears the user's second factor, recovery codes, sessions and any
 /// earlier recovery token, and stores the hash of a new one-time enrol token. Returns the
-/// user's id and role, or `None` if no such user exists. All or nothing.
+/// user's id and role, or `None` if no such user exists. All or nothing: the system audit row
+/// named `audit_action` is written in the same transaction, so no reset goes unrecorded.
 pub async fn reset_second_factor(
     pool: &PgPool,
     username: &str,
     token_hash: &[u8],
     ttl_secs: f64,
+    audit_action: &str,
 ) -> Result<Option<(Uuid, Role)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
@@ -584,17 +614,31 @@ pub async fn reset_second_factor(
     .bind(ttl_secs)
     .execute(&mut *tx)
     .await?;
+    let ev = crate::audit::AuditEvent {
+        actor_kind: "system",
+        actor_id: "host-cli".to_owned(),
+        actor_role: None,
+        action: audit_action.to_owned(),
+        resource: "users".to_owned(),
+        outcome: crate::audit::Outcome::Success,
+        detail: serde_json::json!({ "user": id.to_string(), "role": role.as_str() }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
     tx.commit().await?;
     Ok(Some((id, role)))
 }
 
-/// Single use. The user whose recovery token this is, if it is known, unused, not expired
-/// and the account is still without a second factor. One answer for every other case.
-pub async fn consume_enrol_token(
+/// Single use, in one transaction: spends the recovery token and starts the enrol session
+/// `id_hash` for its user. If the session cannot be stored the token stays unspent. The user
+/// whose token this is, or `None` if it is unknown, used, expired or the account has a factor.
+pub async fn redeem_enrol_token(
     pool: &PgPool,
     token_hash: &[u8],
+    id_hash: &[u8],
+    csrf_token: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
+    let mut tx = pool.begin().await?;
+    let user: Option<Uuid> = sqlx::query_scalar(
         "UPDATE enrol_tokens t SET used_at = now()
          FROM users u
          WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now()
@@ -602,8 +646,21 @@ pub async fn consume_enrol_token(
          RETURNING t.user_id",
     )
     .bind(token_hash)
-    .fetch_optional(pool)
-    .await
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(user) = user else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token) VALUES ($1, $2, 'enrol', $3)",
+    )
+    .bind(id_hash)
+    .bind(user)
+    .bind(csrf_token)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(user))
 }
 
 // ---- invites ---------------------------------------------------------------
@@ -668,10 +725,14 @@ pub async fn accept_invite(
     // recover a half-created user). Enrolled accounts and the owner are never touched, nor
     // are accounts without a password ('!') or with a linked email: those can sign in
     // through a provider and have no second factor of their own, so they only look unfinished.
+    // Nor is an account the host reset (it has a recovery token row): it keeps its password
+    // and role, and only the holder of that token may start enrolling again.
     let reset: Option<Uuid> = sqlx::query_scalar(
         "UPDATE users SET password_hash = $2, role = $3, totp_secret_enc = NULL, totp_last_step = 0
          WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner'
-           AND password_hash <> '!' AND email IS NULL RETURNING id",
+           AND password_hash <> '!' AND email IS NULL
+           AND NOT EXISTS (SELECT 1 FROM enrol_tokens WHERE user_id = users.id)
+         RETURNING id",
     )
     .bind(username)
     .bind(password_hash)
