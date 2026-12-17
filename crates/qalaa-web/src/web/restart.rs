@@ -1,6 +1,7 @@
 //! Restart of an app's running container from the panel. It runs `docker restart` in place,
-//! then waits for the same health check a deploy uses. It holds the app's lock for the whole
-//! run and is refused while a deploy, a rollback or a recovery of the app is running.
+//! then waits for the same health check a deploy uses. It leases the app in the database for
+//! the whole run (`apps::begin_restart`), is refused while a deploy, a rollback or a
+//! recovery of the app is running, and every deploy entry point is refused while it runs.
 
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
-use super::ctx::Ctx;
+use super::ctx::{Authed, Ctx};
 use super::deploy::refused;
 use super::html::{alert, esc, form, page, submit};
 use super::servers::docker_of;
@@ -76,11 +77,6 @@ pub async fn restart_post(
     if !a.info.scope.allows(id) {
         return not_found(l);
     }
-    // Held until the answer is built. A second restart, a deploy and a rollback of this
-    // app all see it and are refused.
-    let Some(_one_at_a_time) = st.app_locks.try_lock(id) else {
-        return refused(&cx, StatusCode::CONFLICT, "restart.busy");
-    };
     match qalaa_core::database_store::is_database(&st.pool, id).await {
         Ok(false) => {}
         Ok(true) => return super::html::redirect("/databases"),
@@ -89,6 +85,48 @@ pub async fn restart_post(
             return internal(l);
         }
     }
+    let health = match health_store::get(&st.pool, id).await {
+        Ok(Some(h)) => h,
+        other => {
+            tracing::error!("health settings of app {id} unreadable: {other:?}");
+            return internal(l);
+        }
+    };
+    // The lease has to outlast the stop wait, the restart command and the health wait.
+    let lease = LEASE_BASE_SECS + health.timeout_secs;
+    match apps::begin_restart(&st.pool, id, lease).await {
+        Ok(apps::RestartAdmit::Admitted) => {}
+        Ok(apps::RestartAdmit::Busy) => {
+            return refused(&cx, StatusCode::CONFLICT, "restart.busy");
+        }
+        Ok(apps::RestartAdmit::NoApp) => return not_found(l),
+        Err(e) => {
+            tracing::error!("restart admission failed: {e}");
+            return internal(l);
+        }
+    }
+    let resp = restart_admitted(&st, &cx, a, id, health).await;
+    // On failure too. A crash before this line leaves the lease to run out.
+    if let Err(e) = apps::end_restart(&st.pool, id).await {
+        tracing::error!("restart lease of app {id} not cleared: {e}");
+    }
+    resp
+}
+
+/// Stop wait, restart command and a margin, before the health wait is added.
+const LEASE_BASE_SECS: u32 = 150;
+
+/// The restart itself. The app and its server are read only now, after admission, so a
+/// deploy that just finished cannot leave this with a removed container.
+async fn restart_admitted(
+    st: &AppState,
+    cx: &Ctx,
+    a: &Authed,
+    id: Uuid,
+    health: health_store::HealthSettings,
+) -> Response {
+    let l = cx.locale;
+    let resource = format!("app:{id}");
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
@@ -98,28 +136,13 @@ pub async fn restart_post(
         }
     };
     let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
-        return refused(&cx, StatusCode::CONFLICT, "restart.no_container");
+        return refused(cx, StatusCode::CONFLICT, "restart.no_container");
     };
     let server = match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
             tracing::error!("restart: server lookup failed: {e}");
-            return internal(l);
-        }
-    };
-    match apps::deploy_in_progress(&st.pool, id).await {
-        Ok(false) => {}
-        Ok(true) => return refused(&cx, StatusCode::CONFLICT, "restart.deploy_running"),
-        Err(e) => {
-            tracing::error!("restart: busy check failed: {e}");
-            return internal(l);
-        }
-    }
-    let health = match health_store::get(&st.pool, id).await {
-        Ok(Some(h)) => h,
-        other => {
-            tracing::error!("health settings of app {id} unreadable: {other:?}");
             return internal(l);
         }
     };
@@ -140,7 +163,7 @@ pub async fn restart_post(
         Err(f) => (StatusCode::BAD_GATEWAY, Outcome::Failure, Some(f.code())),
     };
     audit(
-        &st,
+        st,
         who(a),
         actions::APP_RESTART,
         &resource,
@@ -180,7 +203,7 @@ pub async fn restart_post(
             )
         }
     };
-    page(l, status, "restart.title", &nav(&cx), &body)
+    page(l, status, "restart.title", &nav(cx), &body)
 }
 
 #[cfg(test)]

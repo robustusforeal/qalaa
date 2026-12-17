@@ -96,11 +96,12 @@ pub fn parse_before(raw: Option<&str>) -> Option<i64> {
 const MAX_FILTER_TEXT: usize = 64;
 
 /// An action filter: a lower-case name made of letters, digits, `_` and `.`, starting with
-/// a letter. A trailing `.` makes it a prefix, so `deploy.` matches every `deploy.*` action.
+/// a letter or a digit (`2fa.enrol` is an action). A trailing `.` makes it a prefix, so
+/// `deploy.` matches every `deploy.*` action.
 pub fn parse_action(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
     let ok = (1..=MAX_FILTER_TEXT).contains(&raw.len())
-        && raw.starts_with(|c: char| c.is_ascii_lowercase())
+        && raw.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && raw
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'));
@@ -352,7 +353,7 @@ mod tests {
         for bad in [
             "",
             ".deploy",
-            "1deploy",
+            "_deploy",
             "Deploy.start",
             "deploy start",
             "deploy%",
@@ -362,6 +363,15 @@ mod tests {
         ] {
             assert_eq!(parse_action(Some(bad)), None, "{bad}");
         }
+        // Existing actions start with a digit too, as a name and as a prefix.
+        assert_eq!(
+            parse_action(Some("2fa.enrol")).as_deref(),
+            Some("2fa.enrol")
+        );
+        assert_eq!(parse_action(Some("2fa.")).as_deref(), Some("2fa."));
+        let f = Filter::parse(None, None, None, None, Some("2fa."), None);
+        assert_eq!(f.action_match(), (None, Some("2fa.")));
+        assert_eq!(f.query(None), "?action=2fa.");
         // Underscore is a legal name character and special in LIKE; no LIKE is ever used.
         assert!(parse_action(Some("app.secret_set")).is_some());
         assert_eq!(parse_action(None), None);

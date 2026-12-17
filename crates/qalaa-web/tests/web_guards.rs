@@ -203,7 +203,7 @@ async fn viewer_gets_403_on_every_write() {
 }
 
 #[tokio::test]
-async fn a_restart_needs_the_confirmation_and_is_refused_while_the_app_is_locked() {
+async fn a_restart_needs_the_confirmation() {
     let id = Uuid::new_v4();
     let st = state();
     let router = |role| {
@@ -218,30 +218,30 @@ async fn a_restart_needs_the_confirmation_and_is_refused_while_the_app_is_locked
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
-    let held = st.app_locks.try_lock(id);
-    assert!(held.is_some());
-    // A restart in progress refuses a second restart, a deploy and a rollback.
-    for (p, body) in [
-        (path.clone(), "confirm=yes".to_owned()),
-        (
-            format!("/apps/{id}/deploy"),
-            "digest=sha256:x&key=abcdefgh".to_owned(),
-        ),
-        (
-            format!("/apps/{id}/rollback"),
-            format!("deployment={id}&key=abcdefgh"),
-        ),
-    ] {
-        assert_eq!(
-            status(router(Role::Admin), post(&p, &body)).await,
-            StatusCode::CONFLICT,
-            "{p}"
-        );
+}
+
+#[tokio::test]
+async fn only_the_paste_routes_take_a_form_larger_than_64_kib_and_only_up_to_their_bound() {
+    let id = Uuid::new_v4();
+    let big = |path: String, encoded_bytes: usize| {
+        Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, "qalaa_csrf=tok")
+            .body(Body::from(format!(
+                "csrf=tok&text={}",
+                "%26".repeat(encoded_bytes / 3)
+            )))
+            .unwrap()
+    };
+    // 90 000 bytes on the wire: 30 000 decoded, well inside the 64 KiB paste cap.
+    for path in ["secrets/paste", "secrets/paste/confirm"] {
+        let s = status(app(state()), big(format!("/apps/{id}/{path}"), 90_000)).await;
+        assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        let s = status(app(state()), big(format!("/apps/{id}/{path}"), 210_000)).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{path} bound");
     }
-    drop(held);
-    // Another app is not held back.
-    let other = Uuid::new_v4();
-    assert!(st.app_locks.try_lock(other).is_some());
+    let s = status(app(state()), big(format!("/apps/{id}/restart"), 90_000)).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "other routes keep 64 KiB");
 }
 
 #[tokio::test]

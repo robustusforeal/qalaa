@@ -185,6 +185,22 @@ fn harden(resp: &mut Response) {
     }
 }
 
+/// Wire bytes a pasted `.env` may take: every decoded byte can become `%XX`, plus the
+/// field names and the CSRF token. The decoded cap stays `app_env::MAX_PASTE_BYTES`.
+const PASTE_FORM_BYTES: usize = qalaa_core::app_env::MAX_PASTE_BYTES * 3 + 4096;
+
+/// The body limit of a form post: the usual one, and a larger one for the two paste routes.
+fn form_limit(path: &str) -> usize {
+    let paste = path
+        .strip_prefix("/apps/")
+        .is_some_and(|r| r.ends_with("/secrets/paste") || r.ends_with("/secrets/paste/confirm"));
+    if paste {
+        PASTE_FORM_BYTES
+    } else {
+        MAX_FORM_BYTES
+    }
+}
+
 pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
     let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query());
     let peer = req
@@ -232,7 +248,7 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
             return plain(StatusCode::FORBIDDEN, "forbidden");
         }
         let (parts, body) = req.into_parts();
-        let Ok(bytes) = axum::body::to_bytes(body, MAX_FORM_BYTES).await else {
+        let Ok(bytes) = axum::body::to_bytes(body, form_limit(parts.uri.path())).await else {
             return plain(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
         };
         let ok = submitted_token(&parts.headers, &bytes).is_some_and(|s| ct_eq(&s, &csrf));

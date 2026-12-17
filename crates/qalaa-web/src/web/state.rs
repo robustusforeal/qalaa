@@ -118,18 +118,6 @@ impl ProxyLocks {
         };
         m.lock_owned().await
     }
-
-    /// The lock if it is free right now, `None` if someone holds it.
-    pub fn try_lock(&self, key: Uuid) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let m = {
-            let mut map = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.entry(key).or_default().clone()
-        };
-        m.try_lock_owned().ok()
-    }
 }
 
 #[derive(Clone)]
@@ -140,8 +128,6 @@ pub struct AppState {
     pub ip_limiter: Arc<FailureLimiter>,
     pub cfg: Arc<Config>,
     pub proxy_locks: Arc<ProxyLocks>,
-    /// One lock per app, held while its container is restarted by hand.
-    pub app_locks: Arc<ProxyLocks>,
     pub alerts: Arc<Alerts>,
     /// Failed webhook attempts per client address. A verified delivery gives its slot back.
     pub hook_limiter: Arc<FailureLimiter>,
@@ -177,7 +163,6 @@ impl AppState {
             ip_limiter: Arc::new(FailureLimiter::new(20, window)),
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
-            app_locks: Arc::new(ProxyLocks::default()),
             alerts: Arc::new(Alerts::disabled()),
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             api_limiter: Arc::new(FailureLimiter::new(20, window)),

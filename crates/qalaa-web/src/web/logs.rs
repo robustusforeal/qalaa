@@ -190,13 +190,21 @@ pub async fn logs_get(
     } else {
         String::new()
     };
+    // The demo shows canned logs to a viewer, who may not download real ones.
+    let download_link = if policy::allowed(a.info.role, Action::ViewLogs) && !st.cfg.demo {
+        format!(
+            "<p><a href=\"/apps/{id}/logs/download?tail={tail_text}\">{}</a></p>",
+            esc(&t(l, "logs.download"))
+        )
+    } else {
+        String::new()
+    };
     let inner = format!(
-        "{note}<p><a href=\"/apps/{id}/logs/download?tail={tail_text}\">{download}</a></p>\
+        "{note}{download_link}\
          <p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button></p>\
          <pre id=\"logs\" class=\"mono\" dir=\"ltr\" tabindex=\"0\" aria-label=\"{label}\" \
          data-ws=\"/apps/{id}/logs/ws\" data-csrf=\"{csrf}\" data-closed=\"{closed}\">{text}</pre>\
          <script src=\"/apps/logs.js\"></script>",
-        download = esc(&t(l, "logs.download")),
         follow = esc(&t(l, "logs.follow")),
         stop = esc(&t(l, "logs.stop")),
         label = esc(&t(l, "logs.label")),
@@ -282,16 +290,24 @@ pub async fn download_get(
             return internal(l);
         }
     };
+    // The outcome is recorded once the read is known, and never holds log text.
+    let detail = serde_json::json!({ "server": server.name, "container": container, "tail": tail });
+    let read = docker_of(&server).container_logs(&container, tail).await;
+    let outcome = if read.is_ok() {
+        Outcome::Success
+    } else {
+        Outcome::Failure
+    };
     audit(
         &st,
         who(a),
         actions::LOGS_DOWNLOAD,
         &resource,
-        Outcome::Success,
-        serde_json::json!({ "server": server.name, "container": container, "tail": tail }),
+        outcome,
+        detail,
     )
     .await;
-    match docker_of(&server).container_logs(&container, tail).await {
+    match read {
         Ok(v) => attachment(v.text, &download_name(&app.name, unix_secs())),
         Err(e) => {
             tracing::warn!("log download of {container} on {} failed: {e}", server.name);

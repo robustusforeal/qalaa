@@ -63,9 +63,6 @@ pub async fn deploy_post(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if st.app_locks.try_lock(id).is_none() {
-        return refused(&cx, StatusCode::CONFLICT, "restart.busy");
-    }
     let digest = match Digest::parse(f.digest.trim()) {
         Ok(d) => d,
         Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),

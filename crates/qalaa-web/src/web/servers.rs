@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
+use super::deploy::refused;
 use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
 use super::state::AppState;
 
@@ -673,7 +674,7 @@ pub async fn edit_confirm_post(
     }
     let saved = store::update_server_target(
         &st.pool,
-        id,
+        &old,
         &rec.host,
         rec.port,
         &rec.ssh_user,
@@ -681,7 +682,7 @@ pub async fn edit_confirm_post(
     )
     .await;
     match saved {
-        Ok(true) => {
+        Ok(store::TargetUpdate::Done) => {
             audit(
                 &st,
                 who(a),
@@ -696,7 +697,11 @@ pub async fn edit_confirm_post(
             .await;
             redirect("/")
         }
-        Ok(false) => not_found(cx.locale),
+        Ok(store::TargetUpdate::Changed) => {
+            refused(&cx, StatusCode::CONFLICT, "servers.edit.stale")
+        }
+        Ok(store::TargetUpdate::Busy) => refused(&cx, StatusCode::CONFLICT, "servers.edit.busy"),
+        Ok(store::TargetUpdate::NotFound) => not_found(cx.locale),
         Err(e) => {
             tracing::error!("update server failed: {e}");
             internal(cx.locale)
