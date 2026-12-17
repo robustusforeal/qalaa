@@ -110,14 +110,8 @@ pub async fn post(
             false,
         );
     }
-    let Ok(phc) = password::hash(&f.password) else {
-        return password_page(
-            &cx,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Some("password.policy"),
-            false,
-        );
-    };
+    // The limiter comes first: a blocked request must cost no Argon2 work, neither for the new
+    // password nor for the current one.
     let (ik, uk) = (ip_key(&cx), user_key(&a.info.username));
     if !reserve(&st, &ik, &uk, &a.info.username).await {
         return password_page(
@@ -127,6 +121,15 @@ pub async fn post(
             false,
         );
     }
+    let Ok(phc) = password::hash(&f.password) else {
+        refund(&st, &ik, &uk); // a weak new password is not a guess at the current one
+        return password_page(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("password.policy"),
+            false,
+        );
+    };
     let user = match store::find_user(&st.pool, a.info.user_id).await {
         Ok(Some(u)) => u,
         Ok(None) => return not_found(cx.locale),

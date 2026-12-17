@@ -128,7 +128,9 @@ pub async fn touch(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Stores a new token. `None` when the user already holds `MAX_ACTIVE` active tokens.
+/// Stores a new token. `None` when the user already holds `MAX_ACTIVE` active tokens or is
+/// disabled. The user row is read with `FOR SHARE`, which waits for a concurrent disable (its
+/// UPDATE holds the row lock until it has revoked the tokens), so no token can slip in after.
 pub async fn create(
     pool: &PgPool,
     user: Uuid,
@@ -141,7 +143,10 @@ pub async fn create(
         "INSERT INTO api_tokens (user_id, name, role, token_hash, hint, expires_at)
          SELECT $1::uuid, $2::text, $3::text, $4::bytea, $5::text, CASE WHEN $6::int IS NULL THEN NULL
                                          ELSE now() + make_interval(days => $6::int) END
-         WHERE (SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL) < $7
+         FROM users u
+         WHERE u.id = $1::uuid AND u.disabled_at IS NULL
+           AND (SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL) < $7
+         FOR SHARE OF u
          RETURNING id",
     )
     .bind(user)

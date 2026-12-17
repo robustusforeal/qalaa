@@ -439,8 +439,9 @@ async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment(
     assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled'",
+        "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled' AND detail->>'account' = $1",
     )
+    .bind("pending1")
     .fetch_one(&e.pool)
     .await
     .unwrap();
@@ -889,11 +890,14 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
     let r = owner.post(&format!("/users/{ada}/enable"), &[]).await;
     assert_eq!(r.location(), "/users");
     assert!(!usable(&e).await);
-    // Signing in works again (the password is right, the factor is for the recovery page).
-    let mut again = Client::new(&e.state);
-    assert_ne!(
-        again.login("ada", pw()).await.status,
-        StatusCode::UNAUTHORIZED
+    // The account is usable again (checked in the store: a password sign-in here would write a
+    // `not_enrolled` audit row, because the host reset above cleared the factor).
+    assert!(
+        !store::find_user(&e.pool, ada)
+            .await
+            .unwrap()
+            .unwrap()
+            .disabled
     );
 
     // The Owner can never be disabled, from the page or from the store.
@@ -1053,9 +1057,13 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
         .await
         .unwrap();
     assert_eq!(n, 0);
+    // The database is shared with other tests (host resets write `system` rows): pick this one.
     let (kind, detail): (String, String) = sqlx::query_as(
-        "SELECT actor_kind, detail::text FROM audit_log WHERE action = 'user.2fa_reset'",
+        "SELECT actor_kind, detail::text FROM audit_log
+         WHERE action = 'user.2fa_reset' AND detail->>'user' = $1 AND actor_id = $2",
     )
+    .bind(vic.to_string())
+    .bind(boss.to_string())
     .fetch_one(&e.pool)
     .await
     .unwrap();

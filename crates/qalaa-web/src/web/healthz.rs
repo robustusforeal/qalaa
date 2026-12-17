@@ -54,17 +54,37 @@ pub fn is_ok_answer(raw: &[u8]) -> bool {
     raw.starts_with(b"HTTP/1.1 200 ") || raw.starts_with(b"HTTP/1.0 200 ")
 }
 
+/// Most bytes read while looking for the end of the status line.
+const STATUS_LINE_CAP: usize = 256;
+
+/// Reads until the first `\r\n` (the end of the status line), end of stream, or the cap.
+/// One `read` can return a partial line, so a single call is not enough.
+pub async fn read_status_line<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut got = Vec::new();
+    let mut buf = [0u8; 64];
+    while got.len() < STATUS_LINE_CAP && !got.windows(2).any(|w| w == b"\r\n") {
+        let n = r.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    Ok(got)
+}
+
 /// The `--healthcheck` flag: one request to `/healthz`, true on 200. Plain TCP and HTTP/1.1 so
 /// it needs no client library and works in an image without a shell.
 pub async fn probe(bind: SocketAddr) -> bool {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     let run = async {
         let mut s = tokio::net::TcpStream::connect(check_target(bind)).await?;
         s.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .await?;
-        let mut buf = [0u8; 64];
-        let n = s.read(&mut buf).await?;
-        Ok::<bool, std::io::Error>(is_ok_answer(&buf[..n]))
+        let line = read_status_line(&mut s).await?;
+        Ok::<bool, std::io::Error>(is_ok_answer(&line))
     };
     matches!(
         tokio::time::timeout(Duration::from_secs(5), run).await,
@@ -84,6 +104,25 @@ mod tests {
         assert_eq!(t("[::]:3000"), "[::1]:3000");
         assert_eq!(t("127.0.0.1:8080"), "127.0.0.1:8080");
         assert_eq!(t("10.0.0.5:3000"), "10.0.0.5:3000");
+    }
+
+    #[tokio::test]
+    async fn a_status_line_split_across_reads_is_still_read_whole() {
+        use tokio::io::AsyncWriteExt;
+        let (mut tx, mut rx) = tokio::io::duplex(64);
+        let writer = tokio::spawn(async move {
+            for part in [&b"HTTP/1"[..], b".1 20", b"0 OK\r", b"\nrest"] {
+                tx.write_all(part).await.unwrap();
+                tx.flush().await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        let line = read_status_line(&mut rx).await.unwrap();
+        writer.await.unwrap();
+        assert!(is_ok_answer(&line));
+        // End of stream before a full line: what was read is returned, and is not a 200.
+        let mut short: &[u8] = b"HTTP/1.1 50";
+        assert!(!is_ok_answer(&read_status_line(&mut short).await.unwrap()));
     }
 
     #[test]
