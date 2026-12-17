@@ -61,3 +61,25 @@ being written.
 keeps its bytes and checksum: `"rate":{"rps":5,"burst":20}` and `"block":["203.0.113.0/24"]`.
 The columns are `domains.rate_rps`, `domains.rate_burst` and `domains.ip_block`
 (migration 0034, metadata only; see the file for how to undo it).
+
+## Redirect and HSTS per domain
+
+Each domain row on the app page has a *Redirect and HSTS* form (the same roles that manage
+the app).
+
+- **Redirect.** Pick another verified domain of the same app and this host answers `301` to
+  it on both HTTP and HTTPS, with the same path and query. Nothing is served from the
+  redirecting host, so its other rules do not apply. A target must not redirect itself and a
+  domain that other domains redirect to cannot redirect: loops and chains are refused. The
+  redirecting host still gets its own certificate, so HTTPS requests to it are answered.
+  Removing the target clears the redirect. The choice is audited as `domain.edge_set`.
+- **HSTS.** Choose 5 minutes, 1 day, 30 days or 1 year and HTTPS responses from the app get
+  `Strict-Transport-Security: max-age=N`. A header the app sends itself is never replaced,
+  and the HTTP redirect never carries it. **HSTS is hard to undo:** browsers keep the rule
+  for the whole max age, and the domain must keep serving valid HTTPS until it ends. Start
+  with a short age. There is no `includeSubDomains` or `preload`.
+
+`routes.json` gets `"hsts":86400` and `"redirect":"example.com"` per route, left out when
+unset. The columns are `domains.hsts_max_age` and `domains.redirect_to` (migration 0039,
+metadata only; see the file for how to undo it). As with rate limits, update the proxy before
+saving either setting: an older proxy refuses the route file and keeps its previous routes.

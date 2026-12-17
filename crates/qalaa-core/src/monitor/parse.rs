@@ -80,6 +80,29 @@ fn disk(line: &str) -> Option<(String, f64)> {
     mount_ok(&mount).then(|| (mount, 100.0 * used / total))
 }
 
+/// The one-minute load from `/proc/loadavg`, whose line is `1m 5m 15m running/total pid`.
+/// Anything else (a missing file leaves the core count as the first line) gives nothing.
+fn loadavg_1m(line: &str) -> Option<f64> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let [one, five, fifteen, procs, _, ..] = f[..] else {
+        return None;
+    };
+    let load = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    if !procs.contains('/') || load(five).is_none() || load(fifteen).is_none() {
+        return None;
+    }
+    load(one)
+}
+
+/// The output of `nproc`: a whole number of cores.
+fn core_count(line: &str) -> Option<f64> {
+    line.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=4096).contains(n))
+        .map(f64::from)
+}
+
 fn container_name_ok(n: &str) -> bool {
     (1..=128).contains(&n.len())
         && n.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -120,11 +143,12 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
     {
         push(Entity::Server, "cpu_pct", p);
     }
-    if let Some(l1) = get("load")
-        .first()
-        .and_then(|l| l.split_whitespace().next()?.parse::<f64>().ok())
-    {
+    let load = get("load");
+    if let Some(l1) = load.first().and_then(|l| loadavg_1m(l)) {
         push(Entity::Server, "load1", l1);
+        if let Some(cores) = load.get(1).and_then(|l| core_count(l)) {
+            push(Entity::Server, "load_per_core", l1 / cores);
+        }
     }
     let mem = get("mem").join("\n");
     if let (Some(total), Some(avail)) = (
@@ -141,6 +165,13 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
     for l in get("disk").iter().take(MAX_ITEMS) {
         if let Some((mount, pct)) = disk(l) {
             push(Entity::Disk(mount), "disk_pct", pct);
+        }
+    }
+    // `df -P -i` has the same columns as `df -P -k`, counting inodes. A mount without
+    // inode counts (some network disks print `-`) fails to parse and is skipped.
+    for l in get("inode").iter().take(MAX_ITEMS) {
+        if let Some((mount, pct)) = disk(l) {
+            push(Entity::Disk(mount), "inode_pct", pct);
         }
     }
     for l in get("stats").iter().take(MAX_ITEMS) {
@@ -213,6 +244,7 @@ mod tests {
              @@load\n0.52 0.58 0.59 1/345 12345\n4\n\
              @@mem\nMemTotal:        8000000 kB\nMemAvailable:    2000000 kB\n\
              @@disk\n/dev/sda1 100000 90000 10000 90% /\n/dev/sdb1 500000 100000 400000 20% /mnt/data disk\ntmpfs 0 0 0 0% /zero\n\
+             @@inode\n/dev/sda1 1000 900 100 90% /\nnas:/x - - - - /mnt/nas\n/dev/sdb1 0 0 0 - /mnt/zero\n\
              @@stats\nweb-1|12.50%|3.25%\nbad name|1%|1%\ndb|--|--\n\
              @@ctr\n/web-1|running|2|false\n/db|exited|7|true\n/weird|running|x\n\
              @@health\n{APP}|0\n{APP}x|0\nnot-a-uuid|1\n\
@@ -241,6 +273,15 @@ mod tests {
                 < 1e-9
         );
         assert!(find(&v, &Entity::Disk("/zero".into()), "disk_pct").is_none());
+        assert!((find(&v, &Entity::Server, "load_per_core").unwrap() - 0.13).abs() < 1e-9);
+        let root = Entity::Disk("/".into());
+        assert!((find(&v, &root, "inode_pct").unwrap() - 90.0).abs() < 1e-9);
+        // Disk samples are unchanged by the inode ones.
+        assert!((find(&v, &root, "disk_pct").unwrap() - 90.0).abs() < 1e-9);
+        for skipped in ["/mnt/nas", "/mnt/zero"] {
+            let e = Entity::Disk(skipped.into());
+            assert!(find(&v, &e, "inode_pct").is_none(), "{skipped}");
+        }
         let web = Entity::Container("web-1".into());
         assert!((find(&v, &web, "container_cpu_pct").unwrap() - 12.5).abs() < 1e-9);
         assert!((find(&v, &web, "container_mem_pct").unwrap() - 3.25).abs() < 1e-9);
@@ -262,6 +303,49 @@ mod tests {
         );
         let app = Entity::App(Uuid::parse_str(APP).unwrap());
         assert_eq!(find(&v, &app, "app_health_ok"), Some(1.0));
+    }
+
+    #[test]
+    fn load_per_core_needs_a_good_load_line_and_a_core_count() {
+        let one = |out: &str| find(&parse_snapshot(out, 0), &Entity::Server, "load_per_core");
+        let good = "@@load\n2.00 1.00 0.50 1/345 12345\n4\n";
+        assert!((one(good).unwrap() - 0.5).abs() < 1e-9);
+        for bad in [
+            // No core count.
+            "@@load\n2.00 1.00 0.50 1/345 12345\n",
+            // A bad core count.
+            "@@load\n2.00 1.00 0.50 1/345 12345\n0\n",
+            "@@load\n2.00 1.00 0.50 1/345 12345\nmany\n",
+            "@@load\n2.00 1.00 0.50 1/345 12345\n4097\n",
+            // The load file is missing: the core count would be read as the load.
+            "@@load\n4\n",
+            // Odd load lines.
+            "@@load\n\n4\n",
+            "@@load\nx 1.00 0.50 1/345 12345\n4\n",
+            "@@load\n-1.00 1.00 0.50 1/345 12345\n4\n",
+            "@@load\nNaN 1.00 0.50 1/345 12345\n4\n",
+            "@@load\n2.00 1.00 0.50 345 12345\n4\n",
+            "@@load\n2.00 1.00\n4\n",
+        ] {
+            assert_eq!(one(bad), None, "{bad:?}");
+        }
+        // Without the core count the plain load is still stored.
+        let v = parse_snapshot("@@load\n2.00 1.00 0.50 1/345 12345\n", 0);
+        assert_eq!(find(&v, &Entity::Server, "load1"), Some(2.0));
+    }
+
+    #[test]
+    fn inode_lines_skip_mounts_without_counts() {
+        let out = "@@inode\n/dev/a 1000 250 750 25% /\n\
+                   nas:/x - - - - /mnt/nas\n\
+                   /dev/b 0 0 0 - /mnt/b\n\
+                   /dev/c 10 5 5 50% /bad/../path\n\
+                   short line\n";
+        let v = parse_snapshot(out, 0);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].entity, Entity::Disk("/".into()));
+        assert_eq!(v[0].metric, "inode_pct");
+        assert!((v[0].value - 25.0).abs() < 1e-9);
     }
 
     #[test]

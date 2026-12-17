@@ -116,46 +116,34 @@ pub fn render_public(l: Locale, p: &PublicPage) -> String {
     )
 }
 
-pub async fn public_get(
-    State(st): State<AppState>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    Path(slug): Path<String>,
-    Query(q): Query<LangQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let ip = pick_ip(
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
-        peer.map(|Extension(ConnectInfo(a))| a.ip()),
-        st.cfg.trust_proxy,
-    );
-    if let Acquire::Blocked { .. } = st.status_limiter.try_acquire(&ip, Instant::now()) {
-        let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many requests");
-        r.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-        return r;
-    }
-    let Ok(slug) = parse_slug(&slug) else {
-        return plain(StatusCode::NOT_FOUND, "not found");
-    };
-    let data = match status_store::public_page(&st.pool, &slug).await {
-        Ok(Some(d)) => d,
-        Ok(None) => return plain(StatusCode::NOT_FOUND, "not found"),
-        Err(e) => {
-            tracing::error!("status page failed: {e}");
-            return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        }
-    };
-    let l = if q.lang.as_deref() == Some("en") {
-        Locale::En
+/// The same page as data: title, the overall state and the name and state of each monitor.
+/// Nothing the HTML page does not show (no uptime, incidents, ids or host names). Pure, so
+/// a test can compare it with `render_public`.
+pub fn render_json(p: &PublicPage) -> String {
+    let word = |s: Health| state_key(s).0;
+    let overall = if p.monitors.is_empty() {
+        "unknown"
+    } else if p.monitors.iter().any(|m| matches!(m.state, Health::Down)) {
+        "down"
+    } else if p
+        .monitors
+        .iter()
+        .any(|m| matches!(m.state, Health::Unknown))
+    {
+        "unknown"
     } else {
-        Locale::Ar
+        "up"
     };
-    let mut r = (StatusCode::OK, render_public(l, &data)).into_response();
-    let h = r.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
+    let monitors: Vec<serde_json::Value> = p
+        .monitors
+        .iter()
+        .map(|m| serde_json::json!({ "name": m.name, "state": word(m.state) }))
+        .collect();
+    serde_json::json!({ "title": p.title, "state": overall, "monitors": monitors }).to_string()
+}
+
+fn security_headers(h: &mut HeaderMap, content_type: &'static str) {
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     // Shared caches may keep it for 30 seconds, so a flood costs one query per cache.
     h.insert(
         header::CACHE_CONTROL,
@@ -188,6 +176,56 @@ pub async fn public_get(
             "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         ),
     );
+}
+
+/// `/status/<slug>` is the page and `/status/<slug>.json` is the same data as JSON. Both
+/// come through this handler, so they share the limit, the 404 and the headers.
+pub async fn public_get(
+    State(st): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Path(raw): Path<String>,
+    Query(q): Query<LangQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = pick_ip(
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+        peer.map(|Extension(ConnectInfo(a))| a.ip()),
+        st.cfg.trust_proxy,
+    );
+    if let Acquire::Blocked { .. } = st.status_limiter.try_acquire(&ip, Instant::now()) {
+        let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many requests");
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return r;
+    }
+    let (slug, json) = match raw.strip_suffix(".json") {
+        Some(s) => (s, true),
+        None => (raw.as_str(), false),
+    };
+    let Ok(slug) = parse_slug(slug) else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
+    let data = match status_store::public_page(&st.pool, &slug).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return plain(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => {
+            tracing::error!("status page failed: {e}");
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    };
+    let l = if q.lang.as_deref() == Some("en") {
+        Locale::En
+    } else {
+        Locale::Ar
+    };
+    // No CORS header is set on either form.
+    let (body, content_type) = if json {
+        (render_json(&data), "application/json")
+    } else {
+        (render_public(l, &data), "text/html; charset=utf-8")
+    };
+    let mut r = (StatusCode::OK, body).into_response();
+    security_headers(r.headers_mut(), content_type);
     r
 }
 
@@ -396,6 +434,55 @@ mod tests {
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("99.50%"));
         assert!(html.contains("1970-01-01 00:00 UTC"));
+    }
+
+    #[test]
+    fn the_json_says_what_the_html_says_and_nothing_more() {
+        let mut p = page_with("Website");
+        p.monitors.push(PublicMonitor {
+            name: "API".into(),
+            state: Health::Up,
+            uptime_pct: Some(100.0),
+            incidents: vec![],
+        });
+        let html = render_public(Locale::En, &p);
+        let v: serde_json::Value = serde_json::from_str(&render_json(&p)).unwrap();
+        assert_eq!(v["title"], p.title);
+        assert_eq!(v["state"], "down");
+        let list = v["monitors"].as_array().unwrap();
+        assert_eq!(list.len(), p.monitors.len());
+        for (j, m) in list.iter().zip(&p.monitors) {
+            // Every name is on the page, and the state word is the one the page's class
+            // and text come from.
+            assert!(html.contains(&esc(j["name"].as_str().unwrap())));
+            let (class, key) = state_key(m.state);
+            assert_eq!(j["state"], class);
+            assert!(html.contains(&esc(&t(Locale::En, key))));
+            // Only these two fields per monitor.
+            assert_eq!(j.as_object().unwrap().len(), 2);
+        }
+        assert_eq!(v.as_object().unwrap().len(), 3);
+        let text = render_json(&p);
+        assert!(!text.contains("uptime") && !text.contains("incident"));
+    }
+
+    #[test]
+    fn the_overall_state_is_the_worst_one() {
+        let mut p = page_with("a");
+        let state = |p: &PublicPage| {
+            serde_json::from_str::<serde_json::Value>(&render_json(p)).unwrap()["state"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        p.monitors[0].state = Health::Up;
+        assert_eq!(state(&p), "up");
+        p.monitors[0].state = Health::Unknown;
+        assert_eq!(state(&p), "unknown");
+        p.monitors[0].state = Health::Down;
+        assert_eq!(state(&p), "down");
+        p.monitors.clear();
+        assert_eq!(state(&p), "unknown");
     }
 
     #[test]

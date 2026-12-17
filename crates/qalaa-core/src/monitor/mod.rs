@@ -58,6 +58,8 @@ pub const RULE_METRICS: &[&str] = &[
     "cpu_pct",
     "mem_pct",
     "disk_pct",
+    "inode_pct",
+    "load_per_core",
     "container_cpu_pct",
     "container_mem_pct",
     "container_restarts_10m",

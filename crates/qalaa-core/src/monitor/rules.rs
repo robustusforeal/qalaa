@@ -494,6 +494,15 @@ mod tests {
     }
 
     #[test]
+    fn load_and_inode_metrics_can_be_watched() {
+        for metric in ["load_per_core", "inode_pct"] {
+            let mut f = form();
+            f.metric = metric.into();
+            assert_eq!(validate_rule(&f).unwrap().metric, metric);
+        }
+    }
+
+    #[test]
     fn bad_forms_are_refused_with_their_own_reason() {
         type Change = Box<dyn Fn(&mut RuleForm)>;
         let cases: Vec<(Change, RuleError)> = vec![

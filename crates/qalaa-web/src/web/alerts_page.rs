@@ -44,6 +44,8 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
     let (secret_key, chat) = (
         if kind.is_token() {
             "channel.secret.token"
+        } else if kind == Kind::Ntfy {
+            "channel.secret.topic"
         } else {
             "channel.secret.url"
         },

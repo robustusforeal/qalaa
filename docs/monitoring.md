@@ -27,6 +27,8 @@ A server that cannot be reached, or whose host key no longer matches, records
 |---|---|---|
 | `cpu_pct`, `mem_pct` | server | Busy share of the CPU over one second, and memory not available |
 | `disk_pct` | mount | Used share of each local file system |
+| `inode_pct` | mount | Used share of the inodes of each local file system (`df -i`, same mounts as `disk_pct`). A mount that reports no inode counts, such as some network disks, is skipped |
+| `load_per_core` | server | The one-minute load average (`/proc/loadavg`) divided by the core count (`nproc`). Around 1 means every core is busy. A missing or odd file, or no core count, gives no sample, never zero |
 | `container_cpu_pct`, `container_mem_pct` | container | From `docker stats` |
 | `container_restarts_10m` | container | Restarts in the last ten minutes (the restart counter now, minus its lowest value in the window; a recreated container counts as none) |
 | `container_oom` | container | 1 when Docker reports the container was killed for running out of memory (`State.OOMKilled`), else 0. Set a memory limit on the app page for this to be able to fire |
@@ -116,6 +118,13 @@ window yet.
 **Email** uses the existing settings (`QALAA_SMTP_URL`, `QALAA_ALERT_TO`, ...). A monitoring
 mail names the metric, the target, the value, the limit and the severity, in Arabic and then
 English, with a link to the history. It never holds logs or environment values.
+
+**ntfy** pushes the alert to a topic on an ntfy server, public or self-hosted. The topic URL
+(`https://<server>/<topic>`, one path segment of letters, digits, `_` and `-`) is the secret:
+anyone who knows it can read and publish, so it is stored sealed, never shown again after
+saving, and never written to a log or an error. The panel publishes as JSON to the server root
+(`{"topic","title","message"}`). The address rules below apply to it exactly as they do to the
+webhook, and the check runs again before every delivery.
 
 **Webhook** is set by the Owner on the *Alerts* page. There is one webhook. Each delivery is
 a `POST` of JSON:
@@ -238,6 +247,14 @@ How it is measured:
 - **Incidents.** Pairs of *firing* and *resolved* rows of the `app_health_ok` alert in the alert
   history. They exist only while an enabled rule watches `app_health_ok` for that app (the
   default rule does).
+
+**JSON.** `/status/<slug>.json` is the same data for scripts and badges:
+`{"title":"...","state":"up|down|unknown","monitors":[{"name":"...","state":"up|down|unknown"}]}`.
+`state` is the worst of the monitors (down, then unknown, then up; no monitors is unknown).
+It holds only what the HTML page shows by name and state: no ids, host names, counts, uptime
+or incidents. An unknown slug or a switched off page answers the same 404 as the page, and the
+rate limit, `Cache-Control: public, max-age=30` and security headers are the same. CORS is
+off: no `Access-Control-Allow-Origin` header is sent, so a browser on another site cannot read it.
 
 Protections for an endpoint anyone can call: it answers 404 for an unknown slug and for a page
 that is switched off, with the same body; 60 requests per minute per client address, then 429

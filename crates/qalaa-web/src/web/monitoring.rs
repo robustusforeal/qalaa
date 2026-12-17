@@ -156,6 +156,13 @@ fn server_section(
         num(at(m, &target, "load1"), 2),
         String::new(),
     ]));
+    if at(m, &target, "load_per_core").is_some() {
+        out.push_str(&row(&[
+            esc(&t(l, "metric.load_per_core")),
+            num(at(m, &target, "load_per_core"), 2),
+            String::new(),
+        ]));
+    }
     for mount in names_after(m, &format!("{target}/disk:")) {
         let tg = format!("{target}/disk:{mount}");
         out.push_str(&row(&[
@@ -167,6 +174,18 @@ fn server_section(
             pct(at(m, &tg, "disk_pct")),
             String::new(),
         ]));
+        // Shown only for a mount that reports inode counts.
+        if at(m, &tg, "inode_pct").is_some() {
+            out.push_str(&row(&[
+                format!(
+                    "{} <code>{}</code>",
+                    esc(&t(l, "metric.inode_pct")),
+                    esc(&mount)
+                ),
+                pct(at(m, &tg, "inode_pct")),
+                String::new(),
+            ]));
+        }
     }
     for host in names_after(m, &format!("{target}/tls:")) {
         let tg = format!("{target}/tls:{host}");

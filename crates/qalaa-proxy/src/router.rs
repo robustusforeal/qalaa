@@ -279,19 +279,39 @@ pub fn decide(
                     .get(token)
                     .map_or(Decision::NotFound, Decision::Challenge);
             }
-            match route {
-                // `host` is a configured hostname here, so it is safe to put in a header.
-                Some(_) if https_port == 443 => {
-                    Decision::Redirect(format!("https://{host}{path_and_query}"))
-                }
-                Some(_) => {
-                    Decision::Redirect(format!("https://{host}:{https_port}{path_and_query}"))
-                }
-                None => Decision::NotFound,
-            }
+            // A redirecting host goes straight to its target on HTTPS: one hop, not two.
+            route.map_or(Decision::NotFound, |r| {
+                let to = r.redirect.as_deref().unwrap_or(host);
+                Decision::Redirect(https_url(to, https_port, path_and_query))
+            })
         }
-        Listener::Https => route.map_or(Decision::NotFound, |r| gate(r, client)),
+        Listener::Https => route.map_or(Decision::NotFound, |r| match r.redirect.as_deref() {
+            Some(to) => Decision::Redirect(https_url(to, https_port, path_and_query)),
+            None => gate(r, client),
+        }),
     }
+}
+
+/// `host` is a configured hostname, so it is safe to put in a header.
+fn https_url(host: &str, https_port: u16, path_and_query: &str) -> String {
+    if https_port == 443 {
+        format!("https://{host}{path_and_query}")
+    } else {
+        format!("https://{host}:{https_port}{path_and_query}")
+    }
+}
+
+/// The `Strict-Transport-Security` value to add to a response the app sent for `host`.
+/// Never replaces one the app set itself. Only the HTTPS listener forwards, so the HTTP
+/// redirect never carries it.
+pub fn hsts_value(active: &Active, host: &str, app_sent_one: bool) -> Option<String> {
+    if app_sent_one {
+        return None;
+    }
+    active
+        .route(host)
+        .and_then(|r| r.hsts)
+        .map(|n| format!("max-age={n}"))
 }
 
 #[cfg(test)]
@@ -490,6 +510,100 @@ mod tests {
 
     fn client<'a>(ip: Option<IpAddr>, authorization: Option<&'a str>) -> Client<'a> {
         Client { ip, authorization }
+    }
+
+    fn active_pair(main: Access, www: Access) -> std::sync::Arc<Active> {
+        let entry = |host: &str, access| RouteEntry {
+            host: host.into(),
+            container: "web-1".into(),
+            port: 8080,
+            access,
+        };
+        let cfg = RouteConfig::generate(
+            1,
+            &[entry("example.com", main), entry("www.example.com", www)],
+        )
+        .unwrap();
+        let s = RouteStore::new();
+        s.load_text(&cfg.render());
+        s.current()
+    }
+
+    #[test]
+    fn a_redirecting_host_answers_301_on_http_and_https_with_path_and_query() {
+        let a = active_pair(
+            Access::default(),
+            Access {
+                redirect: Some("example.com".into()),
+                // The rules of the redirecting host do not apply: nothing is served.
+                allow: cidrs("10.0.0.0/8"),
+                ..Access::default()
+            },
+        );
+        let c = Challenges::default();
+        let go = |l, port| {
+            decide(
+                l,
+                "/p/q?x=1",
+                "www.example.com",
+                &a,
+                &c,
+                port,
+                &Client::default(),
+            )
+        };
+        let want = Decision::Redirect("https://example.com/p/q?x=1".into());
+        assert_eq!(go(Listener::Https, 443), want);
+        assert_eq!(go(Listener::Http, 443), want);
+        assert_eq!(
+            go(Listener::Http, 8443),
+            Decision::Redirect("https://example.com:8443/p/q?x=1".into())
+        );
+        // The target itself is served as before.
+        assert!(matches!(
+            decide(
+                Listener::Https,
+                "/",
+                "example.com",
+                &a,
+                &c,
+                443,
+                &Client::default()
+            ),
+            Decision::Forward(_)
+        ));
+    }
+
+    #[test]
+    fn hsts_is_added_only_when_set_and_never_over_the_apps_own() {
+        let a = active_pair(
+            Access {
+                hsts: Some(31_536_000),
+                ..Access::default()
+            },
+            Access::default(),
+        );
+        assert_eq!(
+            hsts_value(&a, "example.com", false).as_deref(),
+            Some("max-age=31536000")
+        );
+        assert_eq!(hsts_value(&a, "example.com", true), None);
+        assert_eq!(hsts_value(&a, "www.example.com", false), None);
+        assert_eq!(hsts_value(&a, "unknown.example.com", false), None);
+        // Plain HTTP only redirects, so no response there can carry the header.
+        let c = Challenges::default();
+        assert!(matches!(
+            decide(
+                Listener::Http,
+                "/",
+                "example.com",
+                &a,
+                &c,
+                443,
+                &Client::default()
+            ),
+            Decision::Redirect(_)
+        ));
     }
 
     #[test]
