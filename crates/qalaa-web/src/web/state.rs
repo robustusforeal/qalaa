@@ -29,6 +29,9 @@ pub struct Config {
     pub build_concurrency: usize,
     /// The panel's own SSH private key. Created on first need; the one path everything uses.
     pub ssh_key_path: PathBuf,
+    /// `QALAA_SSH_KEY_PASSPHRASE_FILE`: a file that holds the passphrase of the SSH private
+    /// keys. Only the path is kept here; the file is read when a connection opens a key.
+    pub ssh_key_passphrase_file: Option<PathBuf>,
     /// `QALAA_DEMO`: public read-only demo. See docs/demo.md.
     pub demo: bool,
 }
@@ -44,6 +47,7 @@ impl Default for Config {
             recording_retention_days: None,
             build_concurrency: 2,
             ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
+            ssh_key_passphrase_file: None,
             demo: false,
         }
     }
@@ -113,6 +117,49 @@ fn env_optional_bounded(name: &str, min: u64, max: u64) -> Result<Option<u64>, S
     parse_bounded(name, Some(&raw), min, min, max).map(Some)
 }
 
+const PASSPHRASE_FILE_VAR: &str = "QALAA_SSH_KEY_PASSPHRASE_FILE";
+
+/// Unset or blank means no passphrase. A file that cannot be read or is empty stops the
+/// start, so a typo shows at once and not at the first deploy. Like the other `_FILE`
+/// variables there is no mode check (container secrets are often 0444), but a file that
+/// other users can read is logged. Errors name the variable, never the path or the content.
+fn passphrase_file_from(name: &str, value: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(raw);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| format!("{name} names a file that cannot be read"))?;
+    if text.trim_end_matches(['\n', '\r']).is_empty() {
+        return Err(format!("{name} names an empty file"));
+    }
+    warn_if_open(name, &path);
+    Ok(Some(path))
+}
+
+fn passphrase_file_from_env() -> Result<Option<PathBuf>, String> {
+    match std::env::var(PASSPHRASE_FILE_VAR) {
+        Ok(v) => passphrase_file_from(PASSPHRASE_FILE_VAR, Some(&v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{PASSPHRASE_FILE_VAR} is not valid text"))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn warn_if_open(name: &str, path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        tracing::warn!("the file named by {name} can be read by other users: run chmod 600 on it");
+    }
+}
+
+#[cfg(not(unix))]
+fn warn_if_open(_name: &str, _path: &std::path::Path) {}
+
 /// Session idle limit in minutes: default and bounds.
 const IDLE_MINUTES: (u64, u64, u64) = (30, 5, 120);
 /// Session absolute limit in hours: default and bounds.
@@ -149,6 +196,7 @@ impl Config {
                     || PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
                     PathBuf::from,
                 ),
+            ssh_key_passphrase_file: passphrase_file_from_env()?,
             ..Self::default()
         })
     }
@@ -213,6 +261,9 @@ pub struct AppState {
     pub ops_wake: Arc<tokio::sync::Notify>,
     /// Terminal sessions that may be open at once.
     pub terminal_slots: Arc<tokio::sync::Semaphore>,
+    /// Held while the panel SSH key is tested against the servers or switched, so two
+    /// Owners cannot rotate it at the same moment.
+    pub key_rotation: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// More than this many open terminals at once is a script, not a person.
@@ -222,6 +273,7 @@ impl AppState {
     /// Alerts start off. `with_alerts` turns them on from the environment settings.
     pub fn new(pool: PgPool, vault: SecretBox, cfg: Config) -> Self {
         let window = Duration::from_secs(15 * 60);
+        super::servers::set_passphrase_file(cfg.ssh_key_passphrase_file.as_deref());
         Self {
             pool,
             vault: Arc::new(vault),
@@ -240,6 +292,7 @@ impl AppState {
             backup_wake: Arc::new(tokio::sync::Notify::new()),
             ops_wake: Arc::new(tokio::sync::Notify::new()),
             terminal_slots: Arc::new(tokio::sync::Semaphore::new(TERMINAL_SESSIONS)),
+            key_rotation: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -269,6 +322,27 @@ mod tests {
                 .validate("0.0.0.0:3000".parse().unwrap())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn the_passphrase_file_is_checked_at_start_and_never_named_in_errors() {
+        assert_eq!(passphrase_file_from("X", None), Ok(None));
+        assert_eq!(passphrase_file_from("X", Some("  ")), Ok(None));
+        let dir = std::env::temp_dir().join(format!("qalaa-pass-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("pass");
+        std::fs::write(&ok, "secret-words\n").unwrap();
+        let empty = dir.join("empty");
+        std::fs::write(&empty, "\n").unwrap();
+        let ok_text = ok.to_string_lossy().into_owned();
+        assert_eq!(passphrase_file_from("X", Some(&ok_text)), Ok(Some(ok)));
+        let missing = dir.join("missing").to_string_lossy().into_owned();
+        for bad in [missing, empty.to_string_lossy().into_owned()] {
+            let e = passphrase_file_from("X", Some(&bad)).unwrap_err();
+            assert!(e.starts_with("X "), "{e}");
+            assert!(!e.contains(&bad), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

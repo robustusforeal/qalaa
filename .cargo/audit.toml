@@ -1,0 +1,12 @@
+# Read by `cargo audit` (CI workflow "Audit"). Every ignored advisory needs a reason and
+# a way out. See CONTRIBUTING.md, "Dependency checks".
+
+[advisories]
+ignore = [
+    # paste is unmaintained and has no safe fix. Reached through the web framework's
+    # macros at build time only, nothing runs in the panel. Remove when the framework drops it.
+    "RUSTSEC-2024-0436",
+    # derivative is unmaintained. Build-time derive macro pulled in by a dependency, no
+    # runtime effect. Remove when the dependency moves to another crate.
+    "RUSTSEC-2024-0388",
+]

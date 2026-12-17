@@ -9,7 +9,8 @@ rust-version.workspace = true
 [dependencies]
 getrandom = "0.4.4"
 qalaa-core = { workspace = true, features = ["runtime"] }
-russh = { version = "0.66", default-features = false, features = ["ring", "flate2"] }
+# key-encryption: keys stored with a passphrase (QALAA_SSH_KEY_PASSPHRASE_FILE).
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "key-encryption"] }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

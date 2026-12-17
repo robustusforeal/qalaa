@@ -44,13 +44,29 @@ Rules the tool enforces:
 | Linux, macOS | `$XDG_CONFIG_HOME/qalaa` or `~/.config/qalaa` | directory `0700`, file `0600`; a file readable by others is refused |
 | Windows | `%APPDATA%\qalaa` | the per-user default ACL of the directory |
 
-Follow-up: the OS keychain (Keychain, Credential Manager, Secret Service) is not used yet. To
-remove a saved login, delete the file.
+By default the token sits in that file. `qalaa logout` removes the saved login.
+
+### Keeping the token in the OS keychain
+
+A build with the optional `keychain` feature can keep the token in the OS keychain (macOS
+Keychain, Windows Credential Manager, Linux Secret Service) and only the address in the file:
+
+```sh
+cargo install --path crates/qalaa-cli --features keychain
+printf '%s' "$TOKEN" | qalaa login --url https://panel.example.com --store keychain
+```
+
+- `--store file` (the default) and a build without the feature behave as before.
+- The file then holds the address and a `keychain` marker, never the token. The token is never printed.
+- If no keychain can be used (no Secret Service on a server, a locked session), `login` says why on stderr and saves the token in the file instead. Nothing is lost, and you can retry later.
+- `qalaa logout` removes the keychain entry (when that is where the token is) and the file. Logging in again with `--store file` also removes the old keychain entry.
+- `QALAA_TOKEN` still wins over both. Build note: on Linux the `vendored` backend compiles libdbus, so the build needs a C compiler.
 
 ## Commands
 
 ```text
-qalaa login [--url URL]
+qalaa login [--url URL] [--store file|keychain]
+qalaa logout
 qalaa apps [--json]
 qalaa status APP [DEPLOYMENT] [--json]
 qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
@@ -83,4 +99,4 @@ GitHub Actions users can use the [deploy action](../.github/actions/deploy/READM
 - **`logs`**: the API now has `GET /api/v1/apps/{id}/logs` (see [api.md](api.md)), but the CLI has no `qalaa logs` command yet.
 - **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
 - **Binaries**: the release workflow builds `qalaa-web` and `qalaa-proxy` for Linux only. Adding `qalaa` there, and macOS and Windows builds, is a follow-up.
-- **OS keychain**: see above.
+- **OS keychain**: opt-in through the `keychain` feature, see above. The release builds do not include it.

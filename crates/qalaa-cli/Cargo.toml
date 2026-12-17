@@ -17,6 +17,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# Optional: the token in the OS keychain (`qalaa login --store keychain`). The native
+# backends are listed on purpose: with none, keyring falls back to a mock store that keeps
+# nothing. `vendored` builds libdbus, so Linux needs a C compiler but no libdbus-dev.
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"], optional = true }
+
+[features]
+keychain = ["dep:keyring"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }

@@ -10,7 +10,7 @@ mod config;
 
 pub use args::{Command, USAGE, parse};
 pub use commands::run;
-pub use config::{Config, Env};
+pub use config::{Config, Env, Store};
 
 /// Every failure of the tool. `main` prints it and exits non-zero.
 #[derive(Debug, thiserror::Error)]

@@ -31,6 +31,7 @@ mod hooks;
 mod html;
 mod import;
 mod jobs;
+mod key_rotate;
 mod limits;
 mod logs;
 mod logs_search;
@@ -123,6 +124,10 @@ pub fn routes() -> Router<AppState> {
             get(servers::new_get).post(servers::new_post),
         )
         .route("/servers/key", get(servers::key_get))
+        .route("/servers/key/new", post(key_rotate::create_post))
+        .route("/servers/key/test", post(key_rotate::test_post))
+        .route("/servers/key/switch", post(key_rotate::switch_post))
+        .route("/servers/key/discard", post(key_rotate::discard_post))
         .route("/servers/confirm", post(servers::confirm_post))
         .route("/servers/{id}/remove", post(servers::remove_post))
         .route("/servers/{id}/builder", post(servers::builder_post))

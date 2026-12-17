@@ -122,18 +122,99 @@ pub fn resolve(env: &Env) -> Result<Config, CliError> {
         .ok_or_else(|| {
             CliError::Config("no panel address: set QALAA_URL or run `qalaa login`".into())
         })?;
-    let token = env
-        .token
-        .clone()
-        .or_else(|| saved.map(|s| s.token))
-        .ok_or_else(|| CliError::Config("no token: set QALAA_TOKEN or run `qalaa login`".into()))?;
+    let token = match (&env.token, saved) {
+        (Some(t), _) => t.clone(),
+        (None, Some(s)) => token_of(s)?,
+        (None, None) => {
+            return Err(CliError::Config(
+                "no token: set QALAA_TOKEN or run `qalaa login`".into(),
+            ));
+        }
+    };
     Config::new(&url, token)
+}
+
+/// Where `login` keeps the token. The address always stays in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Store {
+    #[default]
+    File,
+    Keychain,
+}
+
+impl Store {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "file" => Some(Self::File),
+            "keychain" => Some(Self::Keychain),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
     url: String,
+    /// Empty when the token is in the system keychain.
+    #[serde(default)]
     token: String,
+    #[serde(default)]
+    keychain: bool,
+}
+
+fn token_of(s: Saved) -> Result<String, CliError> {
+    if !s.keychain {
+        return Ok(s.token);
+    }
+    keychain::get(&s.url).map_err(|why| {
+        CliError::Config(format!(
+            "the token is in the system keychain but cannot be read ({why}): run `qalaa login` again"
+        ))
+    })
+}
+
+/// The system keychain, behind the optional `keychain` feature. Without the feature every
+/// call says so, and `login` falls back to the file.
+#[cfg(feature = "keychain")]
+mod keychain {
+    const SERVICE: &str = "qalaa";
+
+    fn entry(url: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, url).map_err(|e| e.to_string())
+    }
+
+    pub fn set(url: &str, token: &str) -> Result<(), String> {
+        entry(url)?.set_password(token).map_err(|e| e.to_string())
+    }
+
+    pub fn get(url: &str) -> Result<String, String> {
+        entry(url)?.get_password().map_err(|e| e.to_string())
+    }
+
+    /// A missing entry is already what was asked for.
+    pub fn delete(url: &str) -> Result<(), String> {
+        match entry(url)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(not(feature = "keychain"))]
+mod keychain {
+    const OFF: &str = "this build has no keychain support (build with --features keychain)";
+
+    pub fn set(_url: &str, _token: &str) -> Result<(), String> {
+        Err(OFF.into())
+    }
+
+    pub fn get(_url: &str) -> Result<String, String> {
+        Err(OFF.into())
+    }
+
+    pub fn delete(_url: &str) -> Result<(), String> {
+        Err(OFF.into())
+    }
 }
 
 fn load(dir: &Path) -> Result<Option<Saved>, CliError> {
@@ -170,16 +251,56 @@ fn load(dir: &Path) -> Result<Option<Saved>, CliError> {
     })
 }
 
+/// What `store` did.
+#[derive(Debug)]
+pub struct Stored {
+    pub path: PathBuf,
+    /// The token is in the system keychain, not in the file.
+    pub in_keychain: bool,
+    /// Things the user should know: a keychain that could not be used, an old entry left.
+    pub notes: Vec<String>,
+}
+
 /// Saves the login with owner-only access: mode 0600 in a 0700 directory on Unix, the
-/// per-user default ACL of the config directory on Windows. Returns the file path.
-pub fn store(dir: &Path, cfg: &Config) -> Result<PathBuf, CliError> {
+/// per-user default ACL of the config directory on Windows. With `Store::Keychain` the token
+/// goes to the system keychain and only the address to the file; when no keychain can be
+/// used the token goes to the file and `notes` says why.
+pub fn store(dir: &Path, cfg: &Config, want: Store) -> Result<Stored, CliError> {
     let io = |e: std::io::Error| CliError::Config(format!("cannot save the login: {e}"));
     make_private_dir(dir).map_err(io)?;
     let path = dir.join(FILE);
+    let mut notes = Vec::new();
+    let previous = read_saved(&path);
+    let in_keychain = match want {
+        Store::Keychain => match keychain::set(cfg.url(), cfg.token()) {
+            Ok(()) => true,
+            Err(why) => {
+                notes.push(format!(
+                    "the system keychain cannot be used ({why}): the token is saved in the file instead"
+                ));
+                false
+            }
+        },
+        Store::File => false,
+    };
+    // A token moved back to the file must not stay in the keychain too.
+    if !in_keychain
+        && let Some(p) = previous.filter(|p| p.keychain)
+        && let Err(why) = keychain::delete(&p.url)
+    {
+        notes.push(format!(
+            "an old token may remain in the system keychain ({why})"
+        ));
+    }
     let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
     let body = serde_json::to_vec(&Saved {
         url: cfg.url().to_string(),
-        token: cfg.token().to_string(),
+        token: if in_keychain {
+            String::new()
+        } else {
+            cfg.token().to_string()
+        },
+        keychain: in_keychain,
     })
     .map_err(|_| CliError::Config("cannot save the login".into()))?;
     let _ = std::fs::remove_file(&tmp);
@@ -199,9 +320,53 @@ pub fn store(dir: &Path, cfg: &Config) -> Result<PathBuf, CliError> {
     };
     write().map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
+        // Do not leave a token in the keychain that no saved login points to.
+        if in_keychain {
+            let _ = keychain::delete(cfg.url());
+        }
         io(e)
     })?;
-    Ok(path)
+    Ok(Stored {
+        path,
+        in_keychain,
+        notes,
+    })
+}
+
+/// The saved login file, if there is a readable one. No permission check: this never
+/// hands the token to anything.
+fn read_saved(path: &Path) -> Option<Saved> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// `qalaa logout`: removes the token from the keychain (when that is where it is) and the
+/// saved login file. Returns what to print.
+pub fn forget(dir: &Path) -> Result<String, CliError> {
+    let path = dir.join(FILE);
+    let mut out = String::new();
+    if let Some(s) = read_saved(&path).filter(|s| s.keychain) {
+        keychain::delete(&s.url).map_err(|why| {
+            CliError::Config(format!(
+                "the token could not be removed from the system keychain ({why}): the saved login was left in place"
+            ))
+        })?;
+        out.push_str("Removed the token from the system keychain.\n");
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => out.push_str(&format!("Removed {}\n", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if out.is_empty() {
+                out.push_str("No saved login.\n");
+            }
+        }
+        Err(e) => {
+            return Err(CliError::Config(format!(
+                "cannot remove {}: {e}",
+                path.display()
+            )));
+        }
+    }
+    Ok(out)
 }
 
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {

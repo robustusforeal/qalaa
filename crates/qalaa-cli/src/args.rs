@@ -1,6 +1,7 @@
 //! Hand-rolled argument parsing: five commands do not need a parser dependency.
 
 use crate::CliError;
+use crate::config::Store;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -8,7 +9,9 @@ pub const USAGE: &str = "\
 qalaa: command line for the Qalaa /api/v1
 
 Usage:
-  qalaa login [--url URL]                 read a token from stdin, check it, save it
+  qalaa login [--url URL] [--store file|keychain]
+                                          read a token from stdin, check it, save it
+  qalaa logout                            remove the saved login (file and keychain)
   qalaa apps [--json]                     list apps
   qalaa status APP [DEPLOYMENT] [--json]  an app with its latest deployments, or one deployment
   qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
@@ -27,7 +30,9 @@ pub enum Command {
     Help,
     Login {
         url: Option<String>,
+        store: Store,
     },
+    Logout,
     Apps {
         json: bool,
     },
@@ -130,11 +135,22 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     match cmd.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "login" => {
-            let p = split(rest, &["url"], &[])?;
+            let p = split(rest, &["url", "store"], &[])?;
             p.positionals(0, 0, "no arguments (the token is read from stdin)")?;
+            let store = match p.value("store") {
+                None => Store::File,
+                Some(s) => Store::parse(&s)
+                    .ok_or_else(|| CliError::Usage("--store is file or keychain".into()))?,
+            };
             Ok(Command::Login {
                 url: p.value("url"),
+                store,
             })
+        }
+        "logout" => {
+            let p = split(rest, &[], &[])?;
+            p.positionals(0, 0, "no arguments")?;
+            Ok(Command::Logout)
         }
         "apps" => {
             let p = split(rest, &[], &["json"])?;

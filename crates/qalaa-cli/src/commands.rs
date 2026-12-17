@@ -1,5 +1,5 @@
 use crate::client::Client;
-use crate::config::{self, Config, Env};
+use crate::config::{self, Config, Env, Store};
 use crate::{CliError, Command, USAGE};
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Read};
@@ -11,8 +11,11 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
     if cmd == Command::Help {
         return Ok(USAGE.to_string());
     }
-    if let Command::Login { url } = cmd {
-        return login(url, env).await;
+    if let Command::Login { url, store } = cmd {
+        return login(url, store, env).await;
+    }
+    if cmd == Command::Logout {
+        return logout(env);
     }
     let client = Client::new(&config::resolve(env)?)?;
     match cmd {
@@ -82,7 +85,7 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
                 post_to_app(&client, &app, "rollback", &body, key.as_deref()).await?;
             started(&client, &path, status, &v, wait, poll).await
         }
-        Command::Help | Command::Login { .. } => Ok(String::new()),
+        Command::Help | Command::Login { .. } | Command::Logout => Ok(String::new()),
     }
 }
 
@@ -172,7 +175,15 @@ async fn wait_for(
     }
 }
 
-async fn login(url: Option<String>, env: &Env) -> Result<String, CliError> {
+fn logout(env: &Env) -> Result<String, CliError> {
+    let dir = env
+        .dir
+        .as_deref()
+        .ok_or_else(|| CliError::Config("no config directory: set QALAA_CONFIG_DIR".into()))?;
+    config::forget(dir)
+}
+
+async fn login(url: Option<String>, store: Store, env: &Env) -> Result<String, CliError> {
     let dir = env
         .dir
         .as_deref()
@@ -187,11 +198,21 @@ async fn login(url: Option<String>, env: &Env) -> Result<String, CliError> {
     let cfg = Config::new(&url, token)?;
     // Save only a login that works.
     Client::new(&cfg)?.get("/apps").await?;
-    let path = config::store(dir, &cfg)?;
+    let saved = config::store(dir, &cfg, store)?;
+    for note in &saved.notes {
+        eprintln!("note: {note}");
+    }
+    if saved.in_keychain {
+        return Ok(format!(
+            "Logged in to {}. The token is in the system keychain; the address is saved in {}\n",
+            cfg.url(),
+            saved.path.display()
+        ));
+    }
     Ok(format!(
         "Logged in to {}. Saved in {}\n",
         cfg.url(),
-        path.display()
+        saved.path.display()
     ))
 }
 
