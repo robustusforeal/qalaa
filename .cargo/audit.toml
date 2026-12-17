@@ -4,6 +4,10 @@
 
 [advisories]
 ignore = [
+    # derivative 2.2.0: unmaintained notice. Pulled in by pingora-core and pingora-load-balancing (qalaa-proxy). Remove when pingora drops it.
+    "RUSTSEC-2024-0388",
+    # paste 1.0.15: unmaintained notice. Pulled in by the leptos crates (leptos, reactive_graph, tachys, either_of). Remove when leptos drops it.
+    "RUSTSEC-2024-0436",
     # chrono: unmaintained notice. Pulled in by pingora-core (qalaa-proxy). Remove when pingora moves on.
     "RUSTSEC-2026-0543",
     # unsafe-libyaml: unmaintained notice. Pulled in by serde_yaml, itself used by pingora-core.
