@@ -103,8 +103,13 @@ pub fn origin_ok(headers: &HeaderMap) -> bool {
 }
 
 /// The language of a request and whether it came from `?lang=`: a known `?lang=` first (an
-/// unknown one is ignored), then the cookie, then `Accept-Language`, then Arabic.
-pub(super) fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bool) {
+/// unknown one is ignored), then the signed-in user's saved preference, then the cookie, then
+/// `Accept-Language`, then Arabic.
+pub(super) fn locale_of(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    saved: Option<Locale>,
+) -> (Locale, bool) {
     let from_query = query
         .into_iter()
         .flat_map(|q| q.split('&'))
@@ -113,8 +118,8 @@ pub(super) fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bo
     if let Some(l) = from_query {
         return (l, true);
     }
-    let l = read_cookie(headers, LANG_COOKIE)
-        .and_then(Locale::from_code)
+    let l = saved
+        .or_else(|| read_cookie(headers, LANG_COOKIE).and_then(Locale::from_code))
         .or_else(|| {
             headers
                 .get(header::ACCEPT_LANGUAGE)
@@ -123,6 +128,44 @@ pub(super) fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bo
         })
         .unwrap_or(Locale::Ar);
     (l, false)
+}
+
+/// The saved language of a fully signed-in user. None for no session, an unfinished sign-in,
+/// the shared demo account, a user with nothing saved, or a read that failed (logged).
+async fn saved_language(st: &AppState, session: Option<&Authed>) -> Option<Locale> {
+    let a = session.filter(|a| a.info.stage == store::Stage::Full && !st.cfg.demo)?;
+    match store::user_language(&st.pool, a.info.user_id).await {
+        Ok(code) => code.as_deref().and_then(Locale::from_code),
+        Err(e) => {
+            tracing::error!("saved language not read: {e}");
+            None
+        }
+    }
+}
+
+/// Keeps the stored preference in step with what the request settled on: a language chosen
+/// with `?lang=` replaces it, and a user with none yet gets the negotiated one. A failed write
+/// is logged and the page is served anyway.
+async fn keep_language(
+    st: &AppState,
+    session: Option<&Authed>,
+    saved: Option<Locale>,
+    locale: Locale,
+    from_query: bool,
+) {
+    let Some(a) = session.filter(|a| a.info.stage == store::Stage::Full && !st.cfg.demo) else {
+        return;
+    };
+    let done = if from_query && saved != Some(locale) {
+        store::set_user_language(&st.pool, a.info.user_id, locale.code()).await
+    } else if saved.is_none() {
+        store::set_user_language_if_unset(&st.pool, a.info.user_id, locale.code()).await
+    } else {
+        return;
+    };
+    if let Err(e) = done {
+        tracing::error!("language not saved: {e}");
+    }
 }
 
 /// The query of the request as pairs, without `lang`.
@@ -218,7 +261,6 @@ fn form_limit(path: &str) -> usize {
 }
 
 pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
-    let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query());
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -249,6 +291,10 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         }
         None => None,
     };
+
+    let saved = saved_language(&st, session.as_ref()).await;
+    let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query(), saved);
+    keep_language(&st, session.as_ref(), saved, locale, lang_from_query).await;
 
     let (csrf, new_csrf_cookie) = match (&session, read_cookie(req.headers(), CSRF_COOKIE)) {
         (Some(s), _) => (s.info.csrf_token.clone(), false),
@@ -408,6 +454,27 @@ mod tests {
         assert!(!origin_ok(&h));
         h.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
         assert!(!origin_ok(&h));
+    }
+
+    #[test]
+    fn the_language_order_is_query_then_saved_then_cookie_then_header_then_arabic() {
+        let mut h = HeaderMap::new();
+        assert_eq!(locale_of(&h, None, None), (Locale::Ar, false));
+        h.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en"));
+        assert_eq!(locale_of(&h, None, None), (Locale::En, false));
+        h.insert(header::COOKIE, HeaderValue::from_static("qalaa_lang=ar"));
+        assert_eq!(locale_of(&h, None, None), (Locale::Ar, false));
+        // The saved preference beats the cookie and the header.
+        assert_eq!(locale_of(&h, None, Some(Locale::En)), (Locale::En, false));
+        // `?lang=` beats everything, and an unknown one is ignored.
+        assert_eq!(
+            locale_of(&h, Some("lang=en"), Some(Locale::Ar)),
+            (Locale::En, true)
+        );
+        assert_eq!(
+            locale_of(&h, Some("lang=zz"), Some(Locale::En)),
+            (Locale::En, false)
+        );
     }
 
     #[test]

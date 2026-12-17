@@ -71,6 +71,7 @@ const OPEN_TREES: &[&str] = &[
     "/settings/tokens",
     "/settings/sessions",
     "/settings/password",
+    "/settings/language",
     "/invite",
     "/login",
     "/setup",
@@ -200,6 +201,7 @@ mod tests {
             "/2fa/verify",
             "/settings/tokens/5/revoke",
             "/settings/password",
+            "/settings/language",
         ] {
             assert_eq!(check_path(&s, p), PathVerdict::Allow, "{p}");
         }

@@ -30,6 +30,7 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_ALERT_TO` | no | none | Alert recipients, separated by commas. |
 | `QALAA_ALERT_FROM` | no | first recipient | Sender address of alert mail. |
 | `QALAA_PUBLIC_URL` | no | none | Address of the panel, such as `https://qalaa.example.com`, used for the link inside alert mail. |
+| `QALAA_ALERT_LANG` | no | `ar` | Language code of alert mail (one language per mail, such as `ar` or `en`). An unknown code means Arabic. Chat channels have their own language, set on the alerts page. |
 | `RUST_LOG` | no | `info` | Log filter in the standard `tracing` syntax, for example `info` or `qalaa_web=debug`. |
 
 ## Logs

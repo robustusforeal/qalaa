@@ -5,20 +5,25 @@ use qalaa_core::i18n::{Locale, t};
 
 use super::html::esc;
 
-/// `path` is the page the form returns to (empty for "this document") and `query` the other
-/// query pairs of the request, which travel as hidden fields so the page stays the same.
-pub fn switcher(l: Locale, path: &str, query: &[(String, String)]) -> String {
-    let options: String = Locale::ALL
+/// One `<option>` per interface language, by its own name, with `chosen` selected.
+pub fn options(chosen: Locale) -> String {
+    Locale::ALL
         .iter()
         .map(|o| {
             format!(
                 "<option value=\"{code}\" lang=\"{code}\"{sel}>{name}</option>",
                 code = o.code(),
-                sel = if *o == l { " selected" } else { "" },
+                sel = if *o == chosen { " selected" } else { "" },
                 name = esc(o.endonym()),
             )
         })
-        .collect();
+        .collect()
+}
+
+/// `path` is the page the form returns to (empty for "this document") and `query` the other
+/// query pairs of the request, which travel as hidden fields so the page stays the same.
+pub fn switcher(l: Locale, path: &str, query: &[(String, String)]) -> String {
+    let options = options(l);
     let hidden: String = query
         .iter()
         .map(|(k, v)| {

@@ -11,6 +11,7 @@ use sqlx::{PgPool, Row};
 use super::webhook::{AlertEvent, UrlError, is_public_ip, parse_url};
 use crate::auth::AuthError;
 use crate::auth::crypto::SecretBox;
+use crate::i18n::{Locale, REFERENCE, t};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -174,17 +175,27 @@ fn clean(s: &str, max: usize) -> String {
         .collect()
 }
 
-/// One plain line for people: what happened, where, and the numbers.
-pub fn message(e: &AlertEvent<'_>) -> String {
+/// One plain line for people, in the language of the channel: what happened, where, and the
+/// numbers.
+pub fn message(l: Locale, e: &AlertEvent<'_>) -> String {
     if e.event == "test" {
-        return "Qalaa test message: alert delivery to this channel works.".to_owned();
+        return t(l, "channel.msg.test");
     }
     let numbers = e.value.map_or_else(String::new, |v| {
-        format!(" ({v:.1}, threshold {:.1})", e.threshold)
+        format!(
+            " ({v:.1}, {} {:.1})",
+            t(l, "channel.msg.threshold"),
+            e.threshold
+        )
     });
+    let word = match e.event {
+        "firing" => t(l, "channel.msg.firing"),
+        "resolved" => t(l, "channel.msg.resolved"),
+        other => other.to_uppercase(),
+    };
     format!(
         "{} [{}] {}: {}{}",
-        e.event.to_uppercase(),
+        word,
         clean(e.severity, 20),
         clean(e.label, 200),
         clean(e.metric, 64),
@@ -209,10 +220,11 @@ pub fn request(
     kind: Kind,
     secret: &str,
     chat_id: &str,
+    l: Locale,
     e: &AlertEvent<'_>,
 ) -> Result<Request, ChannelError> {
     validate(kind, secret, chat_id)?;
-    let text = message(e);
+    let text = message(l, e);
     let secret = secret.trim();
     Ok(match kind {
         Kind::Slack => Request {
@@ -262,6 +274,8 @@ pub struct ChannelView {
     pub kind: Kind,
     pub chat_id: String,
     pub enabled: bool,
+    /// The language this channel receives its alert text in.
+    pub language: Locale,
 }
 
 pub struct ChannelConfig {
@@ -269,6 +283,12 @@ pub struct ChannelConfig {
     pub secret: String,
     pub chat_id: String,
     pub enabled: bool,
+    pub language: Locale,
+}
+
+/// A stored language code; one the panel no longer knows falls back to the reference language.
+fn language_of(code: &str) -> Locale {
+    Locale::from_code(code).unwrap_or(REFERENCE)
 }
 
 impl std::fmt::Debug for ChannelConfig {
@@ -278,6 +298,7 @@ impl std::fmt::Debug for ChannelConfig {
             .field("secret", &"<redacted>")
             .field("chat_id", &self.chat_id)
             .field("enabled", &self.enabled)
+            .field("language", &self.language)
             .finish()
     }
 }
@@ -293,9 +314,10 @@ pub enum ChannelStoreError {
 }
 
 pub async fn list_views(pool: &PgPool) -> Result<Vec<ChannelView>, sqlx::Error> {
-    let rows = sqlx::query("SELECT kind, chat_id, enabled FROM alert_channels ORDER BY kind")
-        .fetch_all(pool)
-        .await?;
+    let rows =
+        sqlx::query("SELECT kind, chat_id, enabled, language FROM alert_channels ORDER BY kind")
+            .fetch_all(pool)
+            .await?;
     let mut out = Vec::new();
     for r in &rows {
         let kind: String = r.try_get("kind")?;
@@ -304,6 +326,7 @@ pub async fn list_views(pool: &PgPool) -> Result<Vec<ChannelView>, sqlx::Error> 
                 kind,
                 chat_id: r.try_get("chat_id")?,
                 enabled: r.try_get("enabled")?,
+                language: language_of(&r.try_get::<String, _>("language")?),
             });
         }
     }
@@ -319,30 +342,35 @@ pub async fn put(
     secret: Option<&str>,
     chat_id: &str,
     enabled: bool,
+    language: Locale,
 ) -> Result<bool, ChannelStoreError> {
     match secret {
         Some(s) => {
             let sealed = vault.seal(s.trim().as_bytes(), &aad(kind))?;
             sqlx::query(
-                "INSERT INTO alert_channels (kind, secret_enc, chat_id, enabled) VALUES ($1, $2, $3, $4)
+                "INSERT INTO alert_channels (kind, secret_enc, chat_id, enabled, language) VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (kind) DO UPDATE
                    SET secret_enc = EXCLUDED.secret_enc, chat_id = EXCLUDED.chat_id,
-                       enabled = EXCLUDED.enabled, updated_at = now()",
+                       enabled = EXCLUDED.enabled, language = EXCLUDED.language,
+                       updated_at = now()",
             )
             .bind(kind.as_str())
             .bind(sealed)
             .bind(chat_id.trim())
             .bind(enabled)
+            .bind(language.code())
             .execute(pool)
             .await?;
             Ok(true)
         }
         None => Ok(sqlx::query(
-            "UPDATE alert_channels SET chat_id = $2, enabled = $3, updated_at = now() WHERE kind = $1",
+            "UPDATE alert_channels SET chat_id = $2, enabled = $3, language = $4, updated_at = now()
+             WHERE kind = $1",
         )
         .bind(kind.as_str())
         .bind(chat_id.trim())
         .bind(enabled)
+        .bind(language.code())
         .execute(pool)
         .await?
         .rows_affected()
@@ -364,7 +392,7 @@ pub async fn list_enabled(
     vault: &SecretBox,
 ) -> Result<Vec<ChannelConfig>, ChannelStoreError> {
     let rows = sqlx::query(
-        "SELECT kind, secret_enc, chat_id, enabled FROM alert_channels WHERE enabled ORDER BY kind",
+        "SELECT kind, secret_enc, chat_id, enabled, language FROM alert_channels WHERE enabled ORDER BY kind",
     )
     .fetch_all(pool)
     .await?;
@@ -382,6 +410,7 @@ pub async fn list_enabled(
             secret,
             chat_id: r.try_get("chat_id")?,
             enabled: r.try_get("enabled")?,
+            language: language_of(&r.try_get::<String, _>("language")?),
         });
     }
     Ok(out)
@@ -563,6 +592,7 @@ mod tests {
             Kind::Ntfy,
             "https://ntfy.sh/secret-topic",
             "",
+            Locale::En,
             &ev("firing", "srv"),
         )
         .unwrap();
@@ -571,7 +601,16 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(v["topic"], "secret-topic");
         assert!(v["message"].as_str().unwrap().starts_with("FIRING"));
-        assert!(request(Kind::Ntfy, "https://ntfy.sh/a/b", "", &ev("firing", "x")).is_err());
+        assert!(
+            request(
+                Kind::Ntfy,
+                "https://ntfy.sh/a/b",
+                "",
+                Locale::En,
+                &ev("firing", "x")
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -597,7 +636,7 @@ mod tests {
 
     #[test]
     fn the_message_is_one_line_with_the_numbers() {
-        let m = message(&ev("firing", "srv / disk /"));
+        let m = message(Locale::En, &ev("firing", "srv / disk /"));
         assert_eq!(
             m,
             "FIRING [critical] srv / disk /: disk_pct (91.5, threshold 85.0)"
@@ -606,13 +645,38 @@ mod tests {
             value: None,
             ..ev("firing", "app")
         };
-        assert_eq!(message(&none), "FIRING [critical] app: disk_pct");
-        assert!(message(&ev("test", "x")).contains("test message"));
-        let nl = message(&ev("resolved", "a\r\nb\u{7}c"));
+        assert_eq!(
+            message(Locale::En, &none),
+            "FIRING [critical] app: disk_pct"
+        );
+        assert!(message(Locale::En, &ev("test", "x")).contains("test message"));
+        let nl = message(Locale::En, &ev("resolved", "a\r\nb\u{7}c"));
         assert!(!nl.contains('\n') && !nl.contains('\r') && !nl.contains('\u{7}'));
-        assert!(message(&ev("firing", &"x".repeat(5000))).len() < 400);
+        assert!(message(Locale::En, &ev("firing", &"x".repeat(5000))).len() < 400);
     }
 
+    #[test]
+    fn the_message_follows_the_language_of_the_channel() {
+        let ar = message(Locale::Ar, &ev("firing", "srv"));
+        let en = message(Locale::En, &ev("firing", "srv"));
+        assert_ne!(ar, en);
+        assert!(ar.contains("91.5") && ar.contains("85.0"), "{ar}");
+        assert_ne!(
+            message(Locale::Ar, &ev("resolved", "srv")),
+            message(Locale::Ar, &ev("firing", "srv"))
+        );
+        assert_ne!(
+            message(Locale::Ar, &ev("test", "x")),
+            message(Locale::En, &ev("test", "x"))
+        );
+    }
+
+    #[test]
+    fn a_stored_language_the_panel_does_not_know_falls_back_to_the_reference() {
+        assert_eq!(language_of("ar"), Locale::Ar);
+        assert_eq!(language_of("xx"), REFERENCE);
+        assert_eq!(language_of(""), REFERENCE);
+    }
     #[test]
     fn each_kind_posts_its_own_shape_and_cannot_ping_everyone() {
         let e = ev("firing", "<!channel> & co");
@@ -620,6 +684,7 @@ mod tests {
             Kind::Slack,
             "https://hooks.slack.com/services/T/B/X",
             "",
+            Locale::En,
             &e,
         )
         .unwrap();
@@ -632,6 +697,7 @@ mod tests {
             Kind::Discord,
             "https://discord.com/api/webhooks/1/a",
             "",
+            Locale::En,
             &e,
         )
         .unwrap();
@@ -639,7 +705,7 @@ mod tests {
         assert_eq!(v["allowed_mentions"]["parse"], serde_json::json!([]));
         assert!(v["content"].as_str().unwrap().starts_with("FIRING"));
 
-        let t = request(Kind::Telegram, TOKEN, " -100123 ", &e).unwrap();
+        let t = request(Kind::Telegram, TOKEN, " -100123 ", Locale::En, &e).unwrap();
         assert_eq!(
             t.url,
             format!("https://api.telegram.org/bot{TOKEN}/sendMessage")
@@ -656,6 +722,7 @@ mod tests {
                 Kind::Slack,
                 "https://evil.example/services/T",
                 "",
+                Locale::En,
                 &ev("firing", "x")
             )
             .is_err()
@@ -669,6 +736,7 @@ mod tests {
             secret: TOKEN.to_owned(),
             chat_id: "1".into(),
             enabled: true,
+            language: Locale::En,
         };
         assert!(!format!("{c:?}").contains("AAH"));
     }

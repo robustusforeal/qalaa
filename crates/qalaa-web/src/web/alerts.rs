@@ -122,9 +122,15 @@ fn section(l: Locale, a: &FailureAlert, link: &str, safe_error: &str) -> String 
     )
 }
 
-/// Subject and body, in Arabic and then English. The error summary is the deploy error
-/// with every env value replaced, cut to one short line. Logs are never included.
-pub fn compose(a: &FailureAlert, public_url: Option<&str>, env: &[(String, String)]) -> Mail {
+/// Subject and body in one language, the one set by `QALAA_ALERT_LANG`. The error summary is
+/// the deploy error with every env value replaced, cut to one short line. Logs are never
+/// included.
+pub fn compose(
+    a: &FailureAlert,
+    l: Locale,
+    public_url: Option<&str>,
+    env: &[(String, String)],
+) -> Mail {
     let base = public_url.unwrap_or("").trim_end_matches('/');
     let link = match a.kind {
         Kind::BackupFailed | Kind::DrillFailed => format!("{base}/backups"),
@@ -134,15 +140,9 @@ pub fn compose(a: &FailureAlert, public_url: Option<&str>, env: &[(String, Strin
         }
     };
     let safe_error = one_line(&redact(&a.error, env), MAX_ERROR_CHARS);
-    let key = a.kind.subject_key();
     Mail {
-        subject: format!("[Qalaa] {} / {}", t(Locale::En, key), t(Locale::Ar, key)),
-        body: format!(
-            "{}\n{}\n{}",
-            section(Locale::Ar, a, &link, &safe_error),
-            "-----",
-            section(Locale::En, a, &link, &safe_error)
-        ),
+        subject: format!("[Qalaa] {}", t(l, a.kind.subject_key())),
+        body: section(l, a, &link, &safe_error),
     }
 }
 
@@ -176,8 +176,8 @@ fn rule_section(l: Locale, a: &RuleAlertText, link: &str) -> String {
     )
 }
 
-/// Subject and body of a monitoring alert, in English and then Arabic like the others.
-pub fn compose_rule_alert(a: &RuleAlertText, public_url: Option<&str>) -> Mail {
+/// Subject and body of a monitoring alert, in the configured language like the others.
+pub fn compose_rule_alert(a: &RuleAlertText, l: Locale, public_url: Option<&str>) -> Mail {
     let base = public_url.unwrap_or("").trim_end_matches('/');
     let link = format!("{base}/monitoring/history");
     let key = if a.firing {
@@ -186,12 +186,8 @@ pub fn compose_rule_alert(a: &RuleAlertText, public_url: Option<&str>) -> Mail {
         "mail.subject.alert_resolved"
     };
     Mail {
-        subject: format!("[Qalaa] {} / {}", t(Locale::En, key), t(Locale::Ar, key)),
-        body: format!(
-            "{}\n-----\n{}",
-            rule_section(Locale::Ar, a, &link),
-            rule_section(Locale::En, a, &link)
-        ),
+        subject: format!("[Qalaa] {}", t(l, key)),
+        body: rule_section(l, a, &link),
     }
 }
 
@@ -240,6 +236,8 @@ pub struct Alerts {
     smtp: Option<Smtp>,
     public_url: Option<String>,
     limiter: RateLimiter,
+    /// The language of the alert mails: one language per mail.
+    language: Locale,
 }
 
 /// Why the settings were refused. Never carries the SMTP URL.
@@ -257,6 +255,7 @@ impl Alerts {
             smtp: None,
             public_url: None,
             limiter: RateLimiter::default(),
+            language: Locale::Ar,
         }
     }
 
@@ -305,14 +304,24 @@ impl Alerts {
             }),
             public_url,
             limiter: RateLimiter::default(),
+            language: Locale::Ar,
         })
     }
 
+    /// The same settings with the mail language replaced.
+    pub fn in_language(self, language: Locale) -> Self {
+        Self { language, ..self }
+    }
+
     /// Reads `QALAA_SMTP_URL` (or `_FILE`), `QALAA_ALERT_TO`, `QALAA_ALERT_FROM` and
-    /// `QALAA_PUBLIC_URL`, and logs one line saying whether alerts are on.
+    /// `QALAA_PUBLIC_URL`, and logs one line saying whether alerts are on. `QALAA_ALERT_LANG`
+    /// is the code of the mail language (Arabic when absent or unknown).
     pub fn from_env() -> Self {
         let url = Secret::load("QALAA_SMTP_URL").ok();
         let var = |n: &str| std::env::var(n).ok();
+        let language = var("QALAA_ALERT_LANG")
+            .and_then(|c| Locale::from_code(c.trim()))
+            .unwrap_or(Locale::Ar);
         match Self::configure(
             url.as_ref().map(Secret::expose),
             var("QALAA_ALERT_TO").as_deref(),
@@ -321,11 +330,11 @@ impl Alerts {
         ) {
             Ok(a) if a.enabled() => {
                 tracing::info!("email alerts are on");
-                a
+                a.in_language(language)
             }
             Ok(a) => {
                 tracing::info!("email alerts are off: QALAA_SMTP_URL or QALAA_ALERT_TO is not set");
-                a
+                a.in_language(language)
             }
             Err(e) => {
                 tracing::warn!("email alerts are off: invalid alert settings ({e:?})");
@@ -350,19 +359,23 @@ impl Alerts {
         if !self.limiter.allow(a.app_id, now) {
             return None;
         }
-        Some(compose(a, self.public_url.as_deref(), env))
+        Some(compose(a, self.language, self.public_url.as_deref(), env))
     }
 
     /// The mail for a monitoring alert, or `None` when email alerts are off.
     pub fn prepare_rule_alert(&self, a: &RuleAlertText) -> Option<Mail> {
         self.smtp.as_ref()?;
-        Some(compose_rule_alert(a, self.public_url.as_deref()))
+        Some(compose_rule_alert(
+            a,
+            self.language,
+            self.public_url.as_deref(),
+        ))
     }
 
     /// For the Owner's test button: no rate limit.
     pub fn prepare_test(&self, a: &FailureAlert) -> Option<Mail> {
         self.smtp.as_ref()?;
-        Some(compose(a, self.public_url.as_deref(), &[]))
+        Some(compose(a, self.language, self.public_url.as_deref(), &[]))
     }
 
     pub async fn send(&self, mail: &Mail) -> Result<(), String> {
@@ -528,7 +541,12 @@ mod tests {
 
     #[test]
     fn the_mail_has_no_secret_and_names_the_failure() {
-        let m = compose(&alert(), Some("https://panel.example.com/"), &env());
+        let m = compose(
+            &alert(),
+            Locale::En,
+            Some("https://panel.example.com/"),
+            &env(),
+        );
         let all = format!("{}\n{}", m.subject, m.body);
         assert!(!all.contains("hunter2") && !all.contains("tok-9f8e"));
         assert!(all.contains("[redacted]"));
@@ -552,7 +570,7 @@ mod tests {
     fn a_long_error_is_cut_and_the_link_is_relative_without_a_public_url() {
         let mut a = alert();
         a.error = "x".repeat(5000);
-        let m = compose(&a, None, &[]);
+        let m = compose(&a, Locale::En, None, &[]);
         assert!(m.body.len() < 2000);
         assert!(m.body.contains(&format!(": /apps/{}", a.app_id)));
     }
@@ -561,7 +579,7 @@ mod tests {
     fn the_test_mail_carries_no_app_data() {
         let mut a = alert();
         a.kind = Kind::Test;
-        let m = compose(&a, None, &[]);
+        let m = compose(&a, Locale::En, None, &[]);
         assert!(!m.body.contains("srv-1") && !m.body.contains("sha256"));
     }
 
@@ -671,8 +689,8 @@ mod tests {
             value: Some(91.26),
             threshold: 85.0,
         };
-        let m = compose_rule_alert(&a, Some("https://panel.example.com/"));
-        assert!(m.subject.starts_with("[Qalaa] Alert") && m.subject.contains(" / "));
+        let m = compose_rule_alert(&a, Locale::En, Some("https://panel.example.com/"));
+        assert!(m.subject.starts_with("[Qalaa] Alert") && !m.subject.contains(" / "));
         assert!(m.body.contains("91.3") && m.body.contains("85.0"));
         assert!(m.body.contains("srv-1:/ mnt"), "one line");
         assert!(
@@ -685,6 +703,7 @@ mod tests {
                 value: None,
                 ..a
             },
+            Locale::En,
             None,
         );
         assert!(resolved.subject.contains("resolved") || resolved.subject.contains("Resolved"));
@@ -714,6 +733,24 @@ mod tests {
             on.prepare_rule_alert(&a).is_some(),
             "no per-app limiter here"
         );
+    }
+
+    #[test]
+    fn a_mail_is_in_one_language_that_follows_the_setting() {
+        let en = compose(&alert(), Locale::En, None, &[]);
+        let ar = compose(&alert(), Locale::Ar, None, &[]);
+        assert_ne!(en.subject, ar.subject);
+        assert!(!en.subject.contains(" / ") && !ar.body.contains("-----"));
+        let on = Alerts::configure(
+            Some("smtps://u:p@smtp.example.com:465"),
+            Some("a@example.com"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(on.prepare_test(&alert()), Some(ar));
+        let on = on.in_language(Locale::En);
+        assert_eq!(on.prepare_test(&alert()), Some(en));
     }
 
     #[test]

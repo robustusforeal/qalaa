@@ -96,6 +96,7 @@ pub const WEBHOOK_OUT_DELETE: &str = "webhook.delete";
 pub const WEBHOOK_OUT_RESEND: &str = "webhook.resend";
 pub const WEBHOOK_OUT_FAILED: &str = "webhook.delivery_failed";
 pub const APPEARANCE_SET: &str = "appearance.set";
+pub const LANGUAGE_SET: &str = "user.language_set";
 pub const CHANNEL_SET: &str = "alert.channel_set";
 pub const CHANNEL_DELETE: &str = "alert.channel_delete";
 pub const CHANNEL_TEST: &str = "alert.channel_test";
