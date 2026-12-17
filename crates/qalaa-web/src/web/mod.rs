@@ -32,6 +32,7 @@ mod html;
 mod import;
 mod jobs;
 mod key_rotate;
+mod lang_switch;
 mod limits;
 mod logs;
 mod logs_search;
@@ -46,6 +47,7 @@ mod oidc_settings;
 mod ops_worker;
 mod outgoing;
 mod password_change;
+mod proxy_mode;
 mod recovery;
 mod recovery_worker;
 mod registries;
@@ -326,6 +328,7 @@ pub fn routes() -> Router<AppState> {
             post(domains::remove_post),
         )
         .route("/apps/{id}/proxy/apply", post(domains::apply_post))
+        .route("/apps/{id}/proxy/mode", post(domains::mode_post))
         .route(
             "/settings/tokens",
             get(tokens::get).post(tokens::create_post),

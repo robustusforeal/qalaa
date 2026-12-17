@@ -69,6 +69,16 @@ Migrations are plain SQL files in `crates/qalaa-core/migrations`, named `NNNN_na
 
 **Check it.** The test `every_migration_applies_to_an_empty_schema_and_twice_changes_nothing` applies every file to an empty schema. It needs a database: see "One-command Postgres for tests" above. Run a new migration inside `BEGIN ... ROLLBACK` on a copy of the data before it goes to a real panel.
 
+## Benchmarks
+
+`crates/qalaa-core/benches/hot_paths.rs` times five hot paths with the standard library only (no benchmark crate): parsing a route file at the 1000 route limit, `monitor::parse::parse_snapshot` on 50 containers and 10 mounts, the cron next-run search, an i18n key lookup and `activity::Filter::parse`. The inputs are the ones the unit tests use.
+
+```
+cargo bench -p qalaa-core --bench hot_paths
+```
+
+It prints the mean time per call. CI only builds it (`cargo bench --workspace --no-run`) so it cannot rot; it does not fail on a slow run, because shared runners are too noisy for a threshold. Run it before and after a change to one of these paths on the same machine and compare the two numbers. Rough marks on a laptop: the route file parse in the low milliseconds, the snapshot in tens of microseconds, the others in microseconds or less. A change that makes one of them ten times slower needs a reason in its description.
+
 ## Coverage
 
 CI runs a separate job, `coverage`, that nothing requires: it never blocks a merge. It prints the total line coverage of the workspace (without `qalaa-proxy`) in the job summary and keeps the HTML report as the artifact `coverage-html`. To get the same locally you need `cargo-llvm-cov` and the `llvm-tools-preview` component, and the test database from above:

@@ -51,6 +51,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Benchmarks build
+        run: cargo bench --workspace --no-run
+
       - name: Test (includes the Postgres audit-log test)
         run: cargo test --workspace -- --include-ignored
 

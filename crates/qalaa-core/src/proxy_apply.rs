@@ -1,6 +1,10 @@
 //! Generates a server's proxy config from the database, writes it to the server and only
 //! calls it applied once the file read back from the server has the expected sha256.
 //! The caller holds the per-server lock, so two applies never interleave.
+//!
+//! On a server set to an external proxy (Caddy or Traefik) the same versioned `routes.json`
+//! stays the record that drift is checked against, and a second file derived from it is
+//! written beside it and compared byte for byte.
 
 use std::collections::HashMap;
 
@@ -8,15 +12,16 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::proxy_config::{CONFIG_PATH, ConfigError, Drift, RouteConfig, drift, sha256_hex};
-use crate::proxy_store as store;
+use crate::proxy_external::{ReverseProxy, first_unsupported};
+use crate::proxy_store::{self as store, ConfigRow};
 use crate::runtime::{Runtime, RuntimeError};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Applied {
-    /// The routes did not change and the file on the server already matched.
+    /// The routes did not change and the files on the server already matched.
     Unchanged(u64),
     /// A config was written and verified (a new version, or the same one rewritten
-    /// after drift).
+    /// after drift or a change of proxy mode).
     Written(u64),
 }
 
@@ -30,17 +35,67 @@ pub enum ApplyError {
     Runtime(#[from] RuntimeError),
     #[error("the file on the server differs from what was written")]
     Mismatch,
+    #[error("{0} has access rules that only the managed proxy can enforce")]
+    Unsupported(String),
 }
 
 /// Write, read back, compare. The atomic rename in `write_file` means a failure leaves the
 /// old file in place.
-async fn write_verified<R: Runtime>(rt: &R, json: &str) -> Result<(), ApplyError> {
-    rt.write_file(CONFIG_PATH, json.as_bytes()).await?;
-    let back = rt.read_file(CONFIG_PATH).await?;
-    if drift(&sha256_hex(json), back.as_deref()) == Drift::InSync {
+async fn write_verified<R: Runtime>(rt: &R, path: &str, text: &str) -> Result<(), ApplyError> {
+    rt.write_file(path, text.as_bytes()).await?;
+    let back = rt.read_file(path).await?;
+    if drift(&sha256_hex(text), back.as_deref()) == Drift::InSync {
         Ok(())
     } else {
         Err(ApplyError::Mismatch)
+    }
+}
+
+/// The file an external proxy reads, derived from `json` (a stored `routes.json`) and
+/// rewritten only when it differs. True when it was written; false in `qalaa` mode or when
+/// the file already had the right bytes.
+async fn sync_derived<R: Runtime>(
+    rt: &R,
+    mode: ReverseProxy,
+    entrypoint: &str,
+    json: &str,
+) -> Result<bool, ApplyError> {
+    let Some(path) = mode.derived_path() else {
+        return Ok(false);
+    };
+    let Some(text) = mode.render(&RouteConfig::parse(json)?, entrypoint) else {
+        return Ok(false);
+    };
+    if rt.read_file(path).await?.as_deref() == Some(text.as_str()) {
+        return Ok(false);
+    }
+    write_verified(rt, path, &text).await?;
+    Ok(true)
+}
+
+/// `routes.json` and, for an external proxy, the file derived from it.
+async fn write_all<R: Runtime>(
+    rt: &R,
+    mode: ReverseProxy,
+    entrypoint: &str,
+    json: &str,
+) -> Result<(), ApplyError> {
+    write_verified(rt, CONFIG_PATH, json).await?;
+    sync_derived(rt, mode, entrypoint, json).await?;
+    Ok(())
+}
+
+/// Best effort: put the last good files back so the proxy keeps its routes.
+async fn restore<R: Runtime>(rt: &R, prev: &ConfigRow, mode: ReverseProxy, entrypoint: &str) {
+    let _ = rt.write_file(CONFIG_PATH, prev.json.as_bytes()).await;
+    if let Some(path) = mode.derived_path()
+        && let Ok(cfg) = RouteConfig::parse(&prev.json)
+        // The previous routes may carry rules an external proxy cannot enforce: leave that
+        // file alone rather than put an unprotected copy of them in front of it.
+        && first_unsupported(&cfg).is_none()
+        && let Some(text) = mode.render(&cfg, entrypoint)
+    {
+        let _ = rt.write_file(path, text.as_bytes()).await;
     }
 }
 
@@ -53,21 +108,36 @@ pub async fn apply<R: Runtime>(
 ) -> Result<Applied, ApplyError> {
     let entries = store::server_routes(pool, server, overrides).await?;
     let wanted = RouteConfig::generate(1, &entries)?;
+    let (mode, entrypoint) = store::server_proxy_mode(pool, server).await?;
+    // An external proxy cannot enforce the rules only qalaa-proxy knows, and serving the
+    // host without them would silently open it up, so the apply is refused instead.
+    if mode != ReverseProxy::Qalaa
+        && let Some(host) = first_unsupported(&wanted)
+    {
+        return Err(ApplyError::Unsupported(host.to_owned()));
+    }
     let prev = store::latest_applied(pool, server).await?;
 
     if let Some(p) = &prev
         && RouteConfig::parse(&p.json).is_ok_and(|c| c.same_routes(&wanted))
     {
-        // Same routes: only repair the file if it drifted.
+        // Same routes: only repair the files if they drifted.
         let on_server = rt.read_file(CONFIG_PATH).await?;
         if drift(&p.sha256, on_server.as_deref()) == Drift::InSync {
-            return Ok(Applied::Unchanged(p.version));
+            let wrote = sync_derived(rt, mode, &entrypoint, &p.json).await?;
+            return Ok(if wrote {
+                Applied::Written(p.version)
+            } else {
+                Applied::Unchanged(p.version)
+            });
         }
-        write_verified(rt, &p.json).await?;
+        write_verified(rt, CONFIG_PATH, &p.json).await?;
+        sync_derived(rt, mode, &entrypoint, &p.json).await?;
         return Ok(Applied::Written(p.version));
     }
-    if prev.is_none() && entries.is_empty() {
-        // Nothing routed and nothing ever written: leave the server alone.
+    if prev.is_none() && entries.is_empty() && mode == ReverseProxy::Qalaa {
+        // Nothing routed and nothing ever written: leave the server alone. An external proxy
+        // gets an empty file anyway, so the line the operator imports never points at nothing.
         return Ok(Applied::Unchanged(0));
     }
 
@@ -75,10 +145,9 @@ pub async fn apply<R: Runtime>(
     let cfg = RouteConfig::generate(version, &entries)?;
     let json = cfg.render();
     store::record_config(pool, server, version, &json, &sha256_hex(&json)).await?;
-    if let Err(e) = write_verified(rt, &json).await {
+    if let Err(e) = write_all(rt, mode, &entrypoint, &json).await {
         if let Some(p) = &prev {
-            // Best effort: put the last good file back so the proxy keeps its routes.
-            let _ = rt.write_file(CONFIG_PATH, p.json.as_bytes()).await;
+            restore(rt, p, mode, &entrypoint).await;
         }
         return Err(e);
     }

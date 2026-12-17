@@ -12,6 +12,7 @@ use common::{new_app, pool};
 use qalaa_core::deploy::{ContainerSpec, HealthTarget};
 use qalaa_core::proxy_apply::{Applied, ApplyError, apply};
 use qalaa_core::proxy_config::{CONFIG_PATH, RouteConfig};
+use qalaa_core::proxy_external::{CADDYFILE_PATH, ReverseProxy, render_caddyfile};
 use qalaa_core::proxy_store::{self as store, AddDomain};
 use qalaa_core::runtime::{Health, Runtime, RuntimeError};
 use sqlx::PgPool;
@@ -23,6 +24,8 @@ struct FileServer {
     file: Mutex<Option<String>>,
     /// Read back something else than what was written.
     garble_reads: bool,
+    /// Every other path (the file an external proxy reads).
+    extra: Mutex<HashMap<String, String>>,
 }
 
 impl FileServer {
@@ -60,12 +63,23 @@ impl Runtime for FileServer {
         Ok(())
     }
     async fn write_file(&self, path: &str, content: &[u8]) -> Result<(), RuntimeError> {
-        assert_eq!(path, CONFIG_PATH);
-        self.set(std::str::from_utf8(content).unwrap());
+        let text = std::str::from_utf8(content).unwrap();
+        if path == CONFIG_PATH {
+            self.set(text);
+        } else {
+            self.extra
+                .lock()
+                .unwrap()
+                .insert(path.to_owned(), text.to_owned());
+        }
         Ok(())
     }
-    async fn read_file(&self, _: &str) -> Result<Option<String>, RuntimeError> {
-        let f = self.content();
+    async fn read_file(&self, path: &str) -> Result<Option<String>, RuntimeError> {
+        let f = if path == CONFIG_PATH {
+            self.content()
+        } else {
+            self.extra.lock().unwrap().get(path).cloned()
+        };
         Ok(if self.garble_reads {
             f.map(|s| format!("{s} "))
         } else {
@@ -205,6 +219,7 @@ async fn a_failed_readback_restores_the_last_good_file_and_is_not_applied() {
     let bad = FileServer {
         file: Mutex::new(Some(good.clone())),
         garble_reads: true,
+        ..Default::default()
     };
     let err = apply(&pool, &bad, server, &HashMap::new())
         .await
@@ -253,4 +268,76 @@ async fn a_hostname_belongs_to_one_app_and_removal_is_scoped() {
             .is_err(),
         "the database refuses a non-lowercase hostname"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_caddy_server_gets_a_caddyfile_that_follows_the_routes() {
+    let pool = pool().await;
+    let (app, server) = new_app(&pool, &[]).await;
+    store::set_current_container(&pool, app, "web-1")
+        .await
+        .unwrap();
+    assert!(
+        store::set_server_proxy_mode(&pool, server, ReverseProxy::Caddy, "websecure")
+            .await
+            .unwrap()
+    );
+    let rt = FileServer::default();
+    let none = HashMap::new();
+
+    // Nothing routed yet: an external proxy still gets an (empty) file to import.
+    assert_eq!(
+        apply(&pool, &rt, server, &none).await.unwrap(),
+        Applied::Written(1)
+    );
+    let a = verified_domain(&pool, app).await;
+    assert_eq!(
+        apply(&pool, &rt, server, &none).await.unwrap(),
+        Applied::Written(2)
+    );
+    let caddy = rt
+        .extra
+        .lock()
+        .unwrap()
+        .get(CADDYFILE_PATH)
+        .cloned()
+        .unwrap();
+    assert!(caddy.contains(&format!("{a} {{\n\treverse_proxy web-1:8080\n}}")));
+    let cfg = RouteConfig::parse(&rt.content().unwrap()).unwrap();
+    assert_eq!(caddy, render_caddyfile(&cfg));
+
+    // Unchanged routes leave both files alone; a hand edit of the Caddyfile is repaired.
+    assert_eq!(
+        apply(&pool, &rt, server, &none).await.unwrap(),
+        Applied::Unchanged(2)
+    );
+    rt.extra
+        .lock()
+        .unwrap()
+        .insert(CADDYFILE_PATH.to_owned(), "tampered".to_owned());
+    assert_eq!(
+        apply(&pool, &rt, server, &none).await.unwrap(),
+        Applied::Written(2)
+    );
+    assert_eq!(
+        rt.extra.lock().unwrap().get(CADDYFILE_PATH).unwrap(),
+        &caddy
+    );
+
+    // Access rules cannot be enforced by Caddy, so the apply is refused.
+    let did = store::list_domains(&pool, app).await.unwrap()[0].id;
+    store::set_limits(
+        &pool,
+        app,
+        did,
+        Some(qalaa_core::proxy_config::RateLimit { rps: 5, burst: 5 }),
+        "",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        apply(&pool, &rt, server, &none).await.unwrap_err(),
+        ApplyError::Unsupported(h) if h == a
+    ));
 }

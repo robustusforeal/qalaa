@@ -65,7 +65,7 @@ A pull request that adds an exception without a reason is not merged.
 ## Rules for every change
 
 - **No secrets in the repository**, in command-line arguments, or in logs. Read them from the environment or a file. A CI secret scan runs on every push.
-- **No hardcoded UI text.** Every string shown to a user is a key in `crates/qalaa-core/locales/ar.json` and `en.json`. Add both languages in the same change; CI fails on a missing key.
+- **No hardcoded UI text.** Every string shown to a user is a key in `crates/qalaa-core/locales/ar.json` and `en.json`. English (`en.json`) is the reference catalog: add the key there first. Add the other languages in the same change; a key missing from another catalog shows the English text, but a coverage test fails when a catalog loses a key listed in `crates/qalaa-core/locales/baseline/<code>.txt`.
 - **Arabic UI text is Modern Standard Arabic.** Do not use double hyphens, long dashes or double underscores in user-facing text. Use "-" for an empty table cell.
 - **Server decides.** Every handler checks the session and the permission itself. Never rely on the UI to hide an action.
 - **Errors are not swallowed.** Log the detail, show the user a reason and a reference.

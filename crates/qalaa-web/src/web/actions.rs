@@ -58,6 +58,7 @@ pub const DOMAIN_ADD: &str = "domain.add";
 pub const DOMAIN_REMOVE: &str = "domain.remove";
 pub const DOMAIN_VERIFY: &str = "domain.verify";
 pub const PROXY_APPLY: &str = "proxy.apply";
+pub const PROXY_MODE_SET: &str = "proxy.mode_set";
 pub const AUTHZ_DENIED: &str = "authz.denied";
 pub const BUILD_CONFIG: &str = "build.config";
 pub const BUILD_ENQUEUE: &str = "build.enqueue";

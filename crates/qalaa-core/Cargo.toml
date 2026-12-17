@@ -43,5 +43,10 @@ ring = { version = "0.17.14", optional = true }
 # Property tests for the cron, CIDR and backup stream code.
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+[[bench]]
+# Timings with std only (no benchmark crate); see docs/development.md.
+name = "hot_paths"
+harness = false
+
 [lints]
 workspace = true

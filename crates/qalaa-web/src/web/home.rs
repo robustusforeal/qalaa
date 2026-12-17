@@ -226,7 +226,7 @@ fn item_html(l: Locale, csrf: &str, p: &Problem) -> String {
 }
 
 fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table: &str) -> String {
-    let (key, with_number) = home_cards::summary_key(items.len());
+    let (key, with_number) = home_cards::summary_key(l, items.len());
     let line = if with_number {
         format!("{} {}", items.len(), esc(&t(l, key)))
     } else {

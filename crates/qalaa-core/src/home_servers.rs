@@ -2,6 +2,8 @@
 //! backups only. Pure: `home_store::load_server_rows` gathers the rows, the web layer
 //! draws them, and nothing here touches a database or a server.
 
+use crate::i18n::Locale;
+
 /// A bar turns amber above this share.
 pub const WARN_PCT: f64 = 70.0;
 /// A bar turns red above this share.
@@ -182,19 +184,10 @@ pub fn paginate(total: usize, requested: Option<usize>) -> Page {
     }
 }
 
-/// Plural form used by the "n units ago" texts.
-pub fn plural_form(n: u64) -> &'static str {
-    match n {
-        1 => "one",
-        2 => "two",
-        3..=10 => "few",
-        _ => "many",
-    }
-}
-
 /// Time since `then` as a translation key and the number to put in it, rounded down.
 /// `None` for the number means "just now".
-pub fn since(now: i64, then: i64) -> (String, Option<u64>) {
+/// The plural form is the one of `locale`.
+pub fn since(locale: Locale, now: i64, then: i64) -> (String, Option<u64>) {
     let secs = (now - then).max(0) as u64;
     let (unit, n) = match secs {
         0..=59 => return ("home.srv.just_now".to_owned(), None),
@@ -202,7 +195,10 @@ pub fn since(now: i64, then: i64) -> (String, Option<u64>) {
         3600..=86_399 => ("hours", secs / 3600),
         _ => ("days", secs / 86_400),
     };
-    (format!("home.srv.ago.{unit}.{}", plural_form(n)), Some(n))
+    (
+        format!("home.srv.ago.{unit}.{}", locale.plural_form(n)),
+        Some(n),
+    )
 }
 
 #[cfg(test)]
@@ -340,22 +336,29 @@ mod tests {
     #[test]
     fn time_since_picks_the_unit_and_the_form() {
         let now = 1_000_000;
-        assert_eq!(since(now, now - 30), ("home.srv.just_now".into(), None));
-        assert_eq!(since(now, now + 5).1, None, "a clock skew is just now");
         assert_eq!(
-            since(now, now - 60),
+            since(Locale::En, now, now - 30),
+            ("home.srv.just_now".into(), None)
+        );
+        assert_eq!(
+            since(Locale::En, now, now + 5).1,
+            None,
+            "a clock skew is just now"
+        );
+        assert_eq!(
+            since(Locale::En, now, now - 60),
             ("home.srv.ago.minutes.one".into(), Some(1))
         );
         assert_eq!(
-            since(now, now - 5 * 3600 - 59),
+            since(Locale::En, now, now - 5 * 3600 - 59),
             ("home.srv.ago.hours.few".into(), Some(5))
         );
         assert_eq!(
-            since(now, now - 2 * 86_400),
+            since(Locale::En, now, now - 2 * 86_400),
             ("home.srv.ago.days.two".into(), Some(2))
         );
         assert_eq!(
-            since(now, now - 30 * 86_400),
+            since(Locale::En, now, now - 30 * 86_400),
             ("home.srv.ago.days.many".into(), Some(30))
         );
     }
@@ -371,7 +374,7 @@ mod tests {
             (11, "many"),
             (u64::MAX, "many"),
         ] {
-            assert_eq!(plural_form(n), expected, "n = {n}");
+            assert_eq!(Locale::En.plural_form(n), expected, "n = {n}");
         }
     }
 
@@ -383,7 +386,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for unit_secs in [60_i64, 3600, 86_400] {
             for count in [1, 2, 3, 10, 11] {
-                let (key, n) = since(1_000_000_000, 1_000_000_000 - unit_secs * count);
+                let (key, n) = since(Locale::En, 1_000_000_000, 1_000_000_000 - unit_secs * count);
                 assert_eq!(n, Some(count as u64), "{key}");
                 assert!(ar.contains_key(&key), "{key} missing in ar.json");
                 assert!(en.contains_key(&key), "{key} missing in en.json");

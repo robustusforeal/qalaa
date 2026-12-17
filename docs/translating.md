@@ -36,17 +36,17 @@ These rules are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Add a third language
 
-The code was written for two languages. Adding a third needs more than a new file, because the language link on each page toggles between the two (`Locale::other()`). Steps, in order:
+Languages are one table, `LOCALES` in [`i18n.rs`](../crates/qalaa-core/src/i18n.rs). Steps, in order:
 
-1. **Create the catalog.** Copy `en.json` to `locales/<code>.json` and translate every value. Keep every key and every placeholder.
+1. **Create the catalog.** Copy `en.json` to `locales/<code>.json` and translate every value. Keep every placeholder; a key you leave out shows the English text.
 2. **Register it in `i18n.rs`.**
-   - Add a variant to `Locale`, and its arms in `code()` and `dir()` (use `rtl` or `ltr`).
-   - Add `pub const XX_JSON: &str = include_str!("../locales/<code>.json");`.
-   - Load it in `catalogs()` and return it from `t()`.
-3. **Choose the language.** In [`crates/qalaa-web/src/web/ctx.rs`](../crates/qalaa-web/src/web/ctx.rs), `locale_of` reads `?lang=en`, `?lang=ar` and the `qalaa_lang` cookie, and everything else is Arabic. Add the new code there.
-4. **Replace the toggle.** `Locale::other()` returns the one other language. It is used by the language link in the sidebar and header (`web/sidebar.rs`, `web/common.rs`, `web/status.rs`). With three languages you need a list of languages instead. The text `nav.language` is the link text.
-5. **Fix the matches.** Other code matches on `Locale`. For example `web/apps.rs` picks `desc_ar` or `desc_en` of a template. The compiler lists every match that is no longer complete. Templates ([`templates.rs`](../crates/qalaa-core/src/templates.rs)) and the demo data need texts for the new language too.
-6. **Extend the tests.** The checks below read only `AR_JSON` and `EN_JSON`. Add the new catalog to each of them.
+   - Add a variant to `Locale`, add it to `Locale::ALL` (without it the language cannot be chosen by code, header or the switcher), and give it the next number in `Locale::index`, which must match its position in `LOCALES`.
+   - Add `pub const XX_JSON: &str = include_str!("../locales/<code>.json");` and a row in `LOCALES`: code, name of the language in itself, direction, plural rule, font stack, the language subtags it accepts, the catalog and its baseline.
+3. **Baseline.** Create `locales/baseline/<code>.txt` with one key per line, the keys the catalog carries today. A test fails when a catalog loses one of them.
+4. **Plural keys.** The plural forms come from the row's `PluralRule`. Add the keys of every form it returns (for example `home.srv.ago.hours.other`) to the reference catalog and the new one.
+5. **Fix the matches.** Other code matches on `Locale`; the compiler lists every match that is no longer complete. Templates ([`templates.rs`](../crates/qalaa-core/src/templates.rs)) and the demo data need texts for the new language too.
+
+The switcher, the cookie, the `Accept-Language` negotiation and the typography hooks read the table, so they need no change.
 
 ## Checks CI runs
 

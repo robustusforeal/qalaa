@@ -39,6 +39,8 @@ pub struct Ctx {
 #[derive(Clone, Default)]
 pub struct Side {
     pub path: String,
+    /// The query pairs of the request without `lang`, so the language form can keep them.
+    pub query: Vec<(String, String)>,
     pub setup_left: usize,
 }
 
@@ -100,24 +102,38 @@ pub fn origin_ok(headers: &HeaderMap) -> bool {
         .is_some_and(|h| !h.is_empty() && h.eq_ignore_ascii_case(host))
 }
 
+/// The language of a request and whether it came from `?lang=`: a known `?lang=` first (an
+/// unknown one is ignored), then the cookie, then `Accept-Language`, then Arabic.
 pub(super) fn locale_of(headers: &HeaderMap, query: Option<&str>) -> (Locale, bool) {
-    let from_query = query.and_then(|q| {
-        q.split('&').find_map(|kv| match kv {
-            "lang=en" => Some(Locale::En),
-            "lang=ar" => Some(Locale::Ar),
-            _ => None,
-        })
-    });
+    let from_query = query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .filter_map(|kv| kv.strip_prefix("lang="))
+        .find_map(Locale::from_code);
     if let Some(l) = from_query {
         return (l, true);
     }
-    let l = match read_cookie(headers, LANG_COOKIE) {
-        Some("en") => Locale::En,
-        _ => Locale::Ar,
-    };
+    let l = read_cookie(headers, LANG_COOKIE)
+        .and_then(Locale::from_code)
+        .or_else(|| {
+            headers
+                .get(header::ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(Locale::from_accept_language)
+        })
+        .unwrap_or(Locale::Ar);
     (l, false)
 }
 
+/// The query of the request as pairs, without `lang`.
+fn query_without_lang(query: Option<&str>) -> Vec<(String, String)> {
+    query
+        .and_then(|q| serde_urlencoded::from_str::<Vec<(String, String)>>(q).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| k != "lang")
+        .collect()
+}
 fn submitted_token(headers: &HeaderMap, body: &[u8]) -> Option<String> {
     if let Some(h) = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()) {
         return Some(h.to_owned());
@@ -260,6 +276,7 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
 
     let side = Side {
         path: req.uri().path().to_owned(),
+        query: query_without_lang(req.uri().query()),
         setup_left: match &session {
             Some(a) if a.info.stage == store::Stage::Full => {
                 super::home::setup_left(&st.pool).await.unwrap_or_else(|e| {
@@ -285,10 +302,14 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         );
     }
     if lang_from_query {
-        let v = if locale == Locale::En { "en" } else { "ar" };
         add_cookie(
             &mut resp,
-            &cookie(LANG_COOKIE, v, st.cfg.cookie_secure, 365 * 24 * 3600),
+            &cookie(
+                LANG_COOKIE,
+                locale.code(),
+                st.cfg.cookie_secure,
+                365 * 24 * 3600,
+            ),
         );
     }
     harden(&mut resp);
