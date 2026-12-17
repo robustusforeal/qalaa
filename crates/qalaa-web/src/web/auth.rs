@@ -420,10 +420,10 @@ pub async fn recover_post(
     match redeemed {
         Ok(Some(id)) => {
             st.ip_limiter.refund(&ik);
-            if let Some(p) = cx.session.as_ref() {
-                if let Err(e) = store::revoke_session(&st.pool, &p.id_hash).await {
-                    tracing::error!("revoke failed: {e}");
-                }
+            if let Some(p) = cx.session.as_ref()
+                && let Err(e) = store::revoke_session(&st.pool, &p.id_hash).await
+            {
+                tracing::error!("revoke failed: {e}");
             }
             audit(
                 &st,
