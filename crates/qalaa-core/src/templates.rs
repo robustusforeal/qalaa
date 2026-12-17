@@ -395,6 +395,10 @@ pub const TEMPLATES: &[Template] = &[
                 key: "N8N_PROXY_HOPS",
                 kind: EnvKind::Plain("1"),
             },
+            EnvVar {
+                key: "WEBHOOK_URL",
+                kind: EnvKind::Plain("http://localhost:5678/"),
+            },
         ],
         license: "Sustainable Use License",
         url: "https://github.com/n8n-io/n8n",

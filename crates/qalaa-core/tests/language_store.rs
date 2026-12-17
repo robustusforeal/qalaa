@@ -89,9 +89,9 @@ async fn a_channel_keeps_the_language_it_was_saved_with() {
             .await
             .unwrap()
     );
-    let enabled = channels::list_enabled(&pool, &vault).await.unwrap();
-    let c = enabled.iter().find(|c| c.kind == kind).unwrap();
-    assert_eq!((c.language, c.secret.as_str()), (Locale::En, secret));
+    // Only this kind is read back: other test binaries leave rows sealed with their own keys.
+    let saved = view(channels::list_views(&pool).await.unwrap()).unwrap();
+    assert_eq!(saved.language, Locale::En);
 
     if before.iter().all(|v| v.kind != kind) {
         channels::delete(&pool, kind).await.unwrap();

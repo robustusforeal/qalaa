@@ -1599,9 +1599,9 @@
   "template.searxng.desc": "A private metasearch engine. Its secret key is generated for you.",
   "template.wordpress.desc": "A website and blog engine. Create a MySQL database first and set its host, name, user and password here. Uploads and themes are kept in a volume.",
   "template.ghost.desc": "A publishing platform for blogs and newsletters. It uses SQLite in its volume. Set the url variable to the public address of the site.",
-  "template.umami.desc": "Privacy-friendly website analytics. Create a PostgreSQL database first and enter its connection URL. The app secret is generated for you.",
+  "template.umami.desc": "Privacy-friendly website analytics. Create a PostgreSQL database first and enter its connection URL. The app secret is generated for you. Umami starts with the login admin / umami: change that password before you attach a public domain.",
   "template.grafana.desc": "Dashboards and alerts for metrics and logs. Set the admin password yourself. Sign-up is turned off.",
   "template.uptime-kuma.desc": "Watches websites and services and tells you when one goes down. Its data is kept in a volume.",
   "template.gitea.desc": "A light self-hosted Git service with issues and pull requests. It uses SQLite. Repositories and settings are kept in volumes.",
-  "template.n8n.desc": "A workflow automation tool with a visual editor. The encryption key for saved credentials is generated for you. Workflows are kept in a volume."
+  "template.n8n.desc": "A workflow automation tool with a visual editor. The encryption key for saved credentials is generated for you. Set WEBHOOK_URL to the public address of the app, or webhook addresses will point to localhost. Workflows are kept in a volume."
 }

@@ -8,10 +8,13 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use qalaa_core::audit::Outcome;
 use qalaa_core::auth::token::{ct_eq, hash_token, new_token};
 use qalaa_core::i18n::Locale;
 use qalaa_core::store::{self, SessionInfo};
 
+use super::actions;
+use super::common::{audit, who};
 use super::state::AppState;
 
 pub const SESSION_COOKIE: &str = "qalaa_session";
@@ -157,7 +160,19 @@ async fn keep_language(
         return;
     };
     let done = if from_query && saved != Some(locale) {
-        store::set_user_language(&st.pool, a.info.user_id, locale.code()).await
+        let done = store::set_user_language(&st.pool, a.info.user_id, locale.code()).await;
+        if matches!(done, Ok(true)) {
+            audit(
+                st,
+                who(a),
+                actions::LANGUAGE_SET,
+                &format!("user:{}", a.info.user_id),
+                Outcome::Success,
+                serde_json::json!({ "language": locale.code() }),
+            )
+            .await;
+        }
+        done
     } else if saved.is_none() {
         store::set_user_language_if_unset(&st.pool, a.info.user_id, locale.code()).await
     } else {
