@@ -13,7 +13,7 @@ use crate::backup::spec::{
 };
 use crate::secret::Secret;
 
-fn aad(kind: &str) -> Vec<u8> {
+pub(crate) fn aad(kind: &str) -> Vec<u8> {
     format!("backup-storage:{kind}").into_bytes()
 }
 

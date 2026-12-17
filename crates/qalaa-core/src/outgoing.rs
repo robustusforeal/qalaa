@@ -105,7 +105,7 @@ pub fn body(
     .to_string()
 }
 
-fn aad(id: Uuid) -> Vec<u8> {
+pub(crate) fn aad(id: Uuid) -> Vec<u8> {
     format!("outgoing-webhook:{id}").into_bytes()
 }
 

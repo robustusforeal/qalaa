@@ -166,6 +166,31 @@ curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps/$APP_ID/depl
 
 Poll until `status` is `succeeded` or `failed`. `error_code` names the failure; the panel shows the detail.
 
+## Metrics for Prometheus
+
+`GET /metrics` returns the latest monitoring samples in the Prometheus text format. It is outside the panel's session and CSRF layers and uses the same rule as `/api/v1`: only `Authorization: Bearer <token>` is accepted. A request with a cookie and no token gets 401 `bearer_required`, a request with no credential gets 401, and a token limited to some apps gets 403 (the page names every server and app). The role must be allowed to view monitoring. It is served by the panel's own listener; there is no second port.
+
+One gauge per stored metric, named `qalaa_<metric>` (for example `qalaa_cpu_pct`), (`cpu_pct`, `mem_pct`, `disk_pct`, `inode_pct`, `load_per_core`, `container_cpu_pct`, `container_mem_pct`, `container_running`, `container_restart_count`, `container_oom`, `app_health_ok`, `server_up`, `tls_days_left`, `job_ok`, `security_ok`; see [monitoring.md](monitoring.md)), taken from the newest sample of each target when that sample is under three minutes old. Labels are `server`, `app`, `container` and `mount`, filled with the names the panel shows. No host address, URL, environment value, domain, job name or message text is ever a label. Several certificates of one server, or several jobs of one app, are folded into one series with the worst value. Not exposed: `load1`, and `container_restarts_10m`, which is derived only for alert rules (use `increase` on `qalaa_container_restart_count`). Also exposed:
+
+| Name | Meaning |
+|---|---|
+| `qalaa_deployments{status}` | Deployments on record, by status |
+| `qalaa_alert_deliveries{channel,result}` | A gauge, not a counter: retained alert deliveries (a resend or history cleanup can lower it) by channel (`email`, the channel kinds, `outgoing`) and result (`ok`, `failed`) |
+| `qalaa_last_successful_backup_age_seconds` | Seconds since the last successful backup finished; absent when there is none |
+
+Create a token for a user with the Owner or Admin role (or Viewer, who may view monitoring) without an app limit, put it in a file readable only by Prometheus, and add:
+
+```yaml
+scrape_configs:
+  - job_name: qalaa
+    scheme: https
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/qalaa-token
+    static_configs:
+      - targets: ["panel.example.com"]
+```
 ## CI examples
 
 The deploy action in `.github/actions/deploy` does these steps for GitHub Actions: it checks its inputs, sends one deploy request with an idempotency key, then polls the deployment until it ends. The shell script below does the same for any other CI system, for example GitLab CI. The action's inputs are in [its README](../.github/actions/deploy/README.md).

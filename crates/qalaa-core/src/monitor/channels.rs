@@ -252,7 +252,7 @@ pub fn request(
 
 // ---- storage ---------------------------------------------------------------
 
-fn aad(kind: Kind) -> Vec<u8> {
+pub(crate) fn aad(kind: Kind) -> Vec<u8> {
     format!("alert-channel:{}", kind.as_str()).into_bytes()
 }
 

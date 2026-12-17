@@ -153,6 +153,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `backup.drill_finish` | A restore drill ended. |
 | `recovery.start` | A server recovery started. See [recovery.md](recovery.md). |
 | `recovery.finish` | A server recovery ended. |
+| `key.rotate` | The sealing key was rotated with `qalaa-web rotate-key`. The detail holds the number of re-sealed rows per column, never a key. Written by the host command (actor `host-cli`). See [configuration.md](configuration.md#rotating-the-sealing-key). |
 | `audit.export` | The audit export ran. |
 | `audit.export_verify` | An audit export file was read back and checked. |
 

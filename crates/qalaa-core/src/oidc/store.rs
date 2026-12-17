@@ -11,7 +11,7 @@ use crate::auth::crypto::SecretBox;
 use crate::role::Role;
 use crate::secret::Secret;
 
-const SECRET_AAD: &[u8] = b"oidc.client_secret";
+pub(crate) const SECRET_AAD: &[u8] = b"oidc.client_secret";
 
 /// Everything the settings page shows. The client secret is deliberately not here.
 #[derive(Debug, Clone)]

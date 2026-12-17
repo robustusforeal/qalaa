@@ -137,7 +137,7 @@ impl Recorder {
     }
 }
 
-fn aad(session: Uuid) -> Vec<u8> {
+pub(crate) fn aad(session: Uuid) -> Vec<u8> {
     format!("terminal:{session}").into_bytes()
 }
 

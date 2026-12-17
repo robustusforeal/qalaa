@@ -50,7 +50,7 @@ macro_rules! app_select {
 
 // ---- env encryption --------------------------------------------------------
 
-fn env_aad(app: Uuid) -> Vec<u8> {
+pub(crate) fn env_aad(app: Uuid) -> Vec<u8> {
     let mut aad = b"app-env:".to_vec();
     aad.extend_from_slice(app.as_bytes());
     aad

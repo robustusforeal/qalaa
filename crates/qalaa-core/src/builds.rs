@@ -12,7 +12,7 @@ use crate::secret::Secret;
 /// Builds waiting for one app. More are refused, so a flood of pushes cannot grow the queue.
 pub const MAX_QUEUED_PER_APP: i64 = 5;
 
-fn aad(kind: &str, id: Uuid) -> Vec<u8> {
+pub(crate) fn aad(kind: &str, id: Uuid) -> Vec<u8> {
     let mut a = format!("{kind}:").into_bytes();
     a.extend_from_slice(id.as_bytes());
     a

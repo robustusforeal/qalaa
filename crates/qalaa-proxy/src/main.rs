@@ -8,6 +8,7 @@
 //!   One-shot: only honored when `<dir>/upgrade.pending` exists, and that file is removed at
 //!   start, so a later restart of the same container binds normally. `scripts/proxy-update.sh`
 //!   sets both.
+//! - `QALAA_LOG_FORMAT`   `text` (default) or `json`, one object per line
 //! - `QALAA_ACME_EMAIL`, `QALAA_ACME_DIRECTORY`, `QALAA_ACME_TOS_AGREED=1`
 
 #[cfg(unix)]
@@ -15,19 +16,31 @@ fn main() {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use qalaa_core::logging::{self, LogFormat};
     use qalaa_proxy::acme::{self, AcmeConfig, Challenges};
     use qalaa_proxy::certs::CertDir;
     use qalaa_proxy::routes::{Reload, RouteStore};
     use qalaa_proxy::service::{Settings, run};
     use qalaa_proxy::tls::SniCerts;
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-        .init();
+    let format = match LogFormat::from_env() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("fatal: {e}");
+            std::process::exit(1);
+        }
+    };
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(logging::stdout);
+    match format {
+        LogFormat::Text => builder
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+            .init(),
+        LogFormat::Json => builder.json().init(),
+    }
 
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
     let dir = CertDir::new(env("QALAA_PROXY_DIR", "/var/lib/qalaa-proxy"));

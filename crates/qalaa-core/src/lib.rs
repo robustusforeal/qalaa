@@ -21,6 +21,7 @@ pub mod home_servers;
 pub mod i18n;
 pub mod jobs;
 pub mod limits;
+pub mod logging;
 pub mod logsearch;
 pub mod monitor;
 pub mod proxy_config;
@@ -89,6 +90,8 @@ pub mod proxy_apply;
 pub mod proxy_store;
 #[cfg(feature = "db")]
 pub mod recovery_store;
+#[cfg(feature = "db")]
+pub mod rotate;
 #[cfg(feature = "db")]
 pub mod security_store;
 #[cfg(feature = "db")]

@@ -12,6 +12,9 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_DATABASE_URL_FILE` | no | none | Path of a file that holds the URL. Used only when `QALAA_DATABASE_URL` is not set. One trailing newline is trimmed. |
 | `QALAA_SECRET_KEY` | yes | none | The sealing key: base64 of exactly 32 random bytes. Every stored secret (SSH keys, registry and S3 credentials, webhook secrets) is encrypted with it. Prefer `QALAA_SECRET_KEY_FILE`. **Losing it makes those secrets and the backups unreadable. It cannot be recovered. Keep a copy apart from the panel.** |
 | `QALAA_SECRET_KEY_FILE` | no | none | Path of a file that holds the key. Used only when `QALAA_SECRET_KEY` is not set. |
+| `QALAA_SECRET_KEY_OLD` | no | none | Retired sealing keys, base64, separated by commas or spaces. They are only tried to open data after the current key fails; nothing is ever sealed with them. Keep a key here until the last backup made under it has expired. Prefer `QALAA_SECRET_KEY_OLD_FILE`. |
+| `QALAA_SECRET_KEY_OLD_FILE` | no | none | Path of a file with the retired keys. Used only when `QALAA_SECRET_KEY_OLD` is not set. |
+| `QALAA_LOG_FORMAT` | no | `text` | `text` (the usual lines) or `json` (one JSON object per line, for a log collector). Any other value stops the start with a message. |
 | `QALAA_BIND` | no | `127.0.0.1:3000` | Address and port the panel listens on. Loopback by default: put a TLS reverse proxy in front of it before exposing it. |
 | `QALAA_COOKIE_SECURE` | no | `true` | `Secure` flag on session cookies. Accepts `1`, `true`, `yes`, `0`, `false`, `no`, in any letter case and with spaces around. Unset or empty gives the default; any other value stops start up with a message that names the variable. `false` is refused unless `QALAA_BIND` is a loopback address. |
 | `QALAA_TRUST_PROXY` | no | `false` | When `true`, the client IP (for rate limits and the audit log) is the right-most `X-Forwarded-For` entry. Set it only when exactly one reverse proxy sits in front and always adds that header, otherwise clients can forge their address. Same value forms as above. |
@@ -29,6 +32,34 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_PUBLIC_URL` | no | none | Address of the panel, such as `https://qalaa.example.com`, used for the link inside alert mail. |
 | `RUST_LOG` | no | `info` | Log filter in the standard `tracing` syntax, for example `info` or `qalaa_web=debug`. |
 
+## Logs
+
+Every log line passes a filter before it is written: a `qlk_` token, a `sha256=` signature and the `user:password` part of a URL become `[redacted]`. Other lines are unchanged. The proxy has the same filter and the same `QALAA_LOG_FORMAT`.
+
+With `QALAA_LOG_FORMAT=json` the panel writes lines like this (fields vary by event):
+
+```json
+{"timestamp":"2026-12-17T10:00:00.123456Z","level":"ERROR","fields":{"message":"deployment could not start","app":"6f0c...","deployment":"1b7e...","digest":"sha256:...","result":"Busy"},"target":"qalaa_web::web::deploy"}
+```
+
+and the proxy, which logs only errors unless `RUST_LOG` is set:
+
+```json
+{"timestamp":"2026-12-17T10:00:00.123456Z","level":"ERROR","fields":{"message":"acme order failed"},"target":"qalaa_proxy"}
+```
+
+## Rotating the sealing key
+
+Rotate when the key may have been seen by someone it should not. The panel must be stopped while you do it. Put the new key (base64 of 32 random bytes) in a file, and the current key in another file.
+
+1. Stop the panel.
+2. Check: `qalaa-web rotate-key --old-file /root/old.key --new-file /root/new.key --check`. It opens every sealed row, prints the count per table and column, and writes nothing. If any row does not open, it stops and names the table and column, never a value.
+3. Rotate: the same command without `--check`. All sealed columns are re-sealed in one transaction. If any row fails, nothing is written. The command is safe to run again; rows already under the new key are counted as current. It writes the audit action `key.rotate` with counts per column and no key.
+4. Set `QALAA_SECRET_KEY` (or the file) to the new key and put the old one in `QALAA_SECRET_KEY_OLD`.
+5. Start the panel.
+6. Keep the old key listed until the last backup made before the rotation has expired. A backup is readable only while the key it was sealed with is the current key or is listed in `QALAA_SECRET_KEY_OLD`. After that, remove it.
+
+Rotation does not cover the SSH keys of the managed servers: the private keys stored in the panel are re-sealed, but the public keys on the servers stay as they are. Replace those separately (see issue 156).
 ## Health check
 
 `GET /healthz` needs no cookie and sets none. It answers `200` with `{"status":"ok"}` when a trivial database query works, and `503` with `{"status":"unavailable"}` otherwise. It shows no version and no host name.
@@ -52,6 +83,7 @@ The proxy runs on a managed server, normally from the container image, and takes
 | `QALAA_ACME_EMAIL` | no | none | Contact address for the ACME account. |
 | `QALAA_ACME_DIRECTORY` | no | Let's Encrypt production | ACME directory URL. Use the Let's Encrypt staging directory while testing. |
 | `QALAA_ACME_TOS_AGREED` | no | `false` | Must be `1` or `true` to accept the certificate authority's subscriber agreement. Without it no certificate is requested. |
+| `QALAA_LOG_FORMAT` | no | `text` | `text` or `json`, as for the panel. See [Logs](#logs). |
 | `RUST_LOG` | no | errors only | Log filter. The proxy logs only errors unless you set this, for example `info`. |
 
 ## Command line client (`qalaa`)

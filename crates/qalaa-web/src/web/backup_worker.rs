@@ -194,7 +194,7 @@ pub(super) async fn run_backup(st: &AppState, row: BackupRow) {
     };
     match recorded {
         Ok(true) => {}
-        other => tracing::error!("backup {} could not be recorded: {other:?}", row.id),
+        other => tracing::error!(backup = %row.id, result = ?other, "backup could not be recorded"),
     }
     audit(
         st,
@@ -212,7 +212,7 @@ pub(super) async fn run_backup(st: &AppState, row: BackupRow) {
     match outcome {
         Ok(_) => enforce_retention(st, &row).await,
         Err(f) => {
-            tracing::error!("backup {} failed: {}: {}", row.id, f.code, f.detail);
+            tracing::error!(backup = %row.id, code = f.code, detail = %f.detail, "backup failed");
             alerts::spawn_failure(
                 st,
                 FailureAlert {
@@ -338,7 +338,7 @@ pub(super) async fn run_drill(st: &AppState, row: DrillRow) {
     };
     match recorded {
         Ok(true) => {}
-        other => tracing::error!("drill {} could not be recorded: {other:?}", row.id),
+        other => tracing::error!(drill = %row.id, result = ?other, "drill could not be recorded"),
     }
     audit(
         st,
@@ -354,7 +354,7 @@ pub(super) async fn run_drill(st: &AppState, row: DrillRow) {
     )
     .await;
     if let Err(f) = outcome {
-        tracing::error!("drill {} failed: {}: {}", row.id, f.code, f.detail);
+        tracing::error!(drill = %row.id, code = f.code, detail = %f.detail, "drill failed");
         alerts::spawn_failure(
             st,
             FailureAlert {
