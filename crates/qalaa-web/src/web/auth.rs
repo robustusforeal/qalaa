@@ -22,7 +22,9 @@ use super::common::{
     pending_target, session_cookie, start_factor_session, start_session, who, with_cookies,
 };
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{
+    alert, err_if, esc, field, field_err, form, page, redirect, required_note, submit,
+};
 use super::state::AppState;
 
 pub(super) fn ip_key(cx: &Ctx) -> String {
@@ -94,7 +96,8 @@ pub(super) async fn login_page(
 ) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
+        required_note(l),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field(
             l,
@@ -104,13 +107,15 @@ pub(super) async fn login_page(
             "",
             "required autocomplete=\"username\""
         ),
-        field(
+        // A wrong name or password is not told apart, so the password field carries it.
+        field_err(
             l,
             "login.password",
             "password",
             "password",
             "",
-            "required autocomplete=\"current-password\""
+            "required autocomplete=\"current-password\"",
+            err_if(error_key, &["login.error"])
         ),
         submit(l, "login.submit"),
     );
@@ -187,40 +192,45 @@ pub struct SetupForm {
 fn setup_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "<p>{}</p>{}{}{}{}{}{}",
+        "<p>{}</p>{}{}{}{}{}{}{}",
         esc(&t(l, "setup.intro")),
+        required_note(l),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        field(
+        field_err(
             l,
             "setup.token",
             "token",
             "password",
             "",
-            "required autocomplete=\"off\""
+            "required autocomplete=\"off\"",
+            err_if(error_key, &["setup.bad_token"])
         ),
-        field(
+        field_err(
             l,
             "login.username",
             "username",
             "text",
             "",
-            "required autocomplete=\"username\""
+            "required autocomplete=\"username\"",
+            err_if(error_key, &["username.invalid"])
         ),
-        field(
+        field_err(
             l,
             "login.password",
             "password",
             "password",
             "",
-            "required autocomplete=\"new-password\""
+            "required autocomplete=\"new-password\"",
+            err_if(error_key, &["password.policy"])
         ),
-        field(
+        field_err(
             l,
             "password.confirm",
             "confirm",
             "password",
             "",
-            "required autocomplete=\"new-password\""
+            "required autocomplete=\"new-password\"",
+            err_if(error_key, &["password.mismatch"])
         ),
         submit(l, "setup.submit"),
     );
@@ -881,4 +891,73 @@ pub async fn logout_post(State(st): State<AppState>, Extension(cx): Extension<Ct
     )
     .await;
     with_cookies(redirect("/login"), &[clear_session_cookie(&st)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cx() -> Ctx {
+        Ctx {
+            locale: Locale::En,
+            csrf: "tok".into(),
+            ip: String::new(),
+            side: Default::default(),
+            session: None,
+        }
+    }
+
+    async fn body(r: Response) -> String {
+        let Ok(b) = axum::body::to_bytes(r.into_body(), 1 << 20).await else {
+            panic!("the body could not be read");
+        };
+        String::from_utf8_lossy(&b).into_owned()
+    }
+
+    #[tokio::test]
+    async fn the_setup_form_ties_each_error_to_its_own_field() {
+        for (key, field_name) in [
+            ("setup.bad_token", "token"),
+            ("username.invalid", "username"),
+            ("password.policy", "password"),
+            ("password.mismatch", "confirm"),
+        ] {
+            let h = body(setup_page(
+                &cx(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(key),
+            ))
+            .await;
+            assert_eq!(h.matches("aria-invalid=\"true\"").count(), 1, "{key}");
+            assert!(
+                h.contains(&format!("aria-describedby=\"{field_name}-err\"")),
+                "{key}"
+            );
+            assert!(
+                h.contains(&format!("<span id=\"{field_name}-err\"")),
+                "{key}"
+            );
+            assert!(h.contains("role=\"alert\""), "the summary stays");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clean_setup_form_marks_nothing_and_says_what_is_required() {
+        let h = body(setup_page(&cx(), StatusCode::OK, None)).await;
+        assert!(!h.contains("aria-invalid") && !h.contains("aria-describedby"));
+        assert!(h.contains("* required"));
+        assert_eq!(h.matches("class=\"req\"").count(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_throttle_marks_no_field_and_err_if_picks_by_key() {
+        let failed = body(setup_page(&cx(), StatusCode::OK, Some("login.too_many"))).await;
+        assert!(!failed.contains("aria-invalid"), "no field owns a throttle");
+        assert_eq!(
+            err_if(Some("login.error"), &["login.error"]),
+            Some("login.error")
+        );
+        assert_eq!(err_if(Some("login.too_many"), &["login.error"]), None);
+        assert_eq!(err_if(None, &["login.error"]), None);
+    }
 }

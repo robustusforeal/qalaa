@@ -1474,5 +1474,16 @@
   "invite.mail_why.temporary": "السبب: خادم البريد غير متاح مؤقتًا.",
   "invite.mail_why.other": "السبب: خطأ آخر في إرسال البريد.",
   "invite.mail_bad": "عنوان البريد الإلكتروني غير صالح",
-  "invite.mail_limited": "تجاوزت العدد المسموح به من رسائل الدعوة. حاول لاحقًا."
+  "invite.mail_limited": "تجاوزت العدد المسموح به من رسائل الدعوة. حاول لاحقًا.",
+  "a11y.skip": "انتقل إلى المحتوى",
+  "form.required": "مطلوب",
+  "form.required_note": "* حقل مطلوب",
+  "spark.label": "{name}: {last} بالمئة الآن، من {min} إلى {max} خلال الفترة",
+  "spark.flat": "{name}: {last} بالمئة وثابتة خلال الفترة",
+  "servers.col.actions": "الإجراءات",
+  "servers.empty_title": "لا توجد خوادم",
+  "apps.empty_title": "لا توجد تطبيقات",
+  "databases.empty_title": "لا توجد قواعد بيانات",
+  "activity.empty_title": "لا شيء للعرض",
+  "activity.empty_action": "مسح عوامل التصفية"
 }

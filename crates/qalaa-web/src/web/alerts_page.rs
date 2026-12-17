@@ -122,7 +122,7 @@ async fn channels_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
         tracing::error!("alert channels not read: {e}");
     })?;
     let mut out = format!(
-        "<h3>{}</h3><p>{}</p>",
+        "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "channel.title")),
         esc(&t(l, "channel.intro"))
     );
@@ -150,7 +150,7 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
         + &esc(&t(l, "webhook.enabled"))
         + "</label></p>";
     let mut out = format!(
-        "<h3>{}</h3><p>{}</p>",
+        "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "webhook.title")),
         esc(&t(l, "webhook.intro")),
     );

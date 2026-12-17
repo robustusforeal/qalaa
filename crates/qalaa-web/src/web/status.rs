@@ -290,7 +290,7 @@ async fn admin_page(
             &format!("required maxlength=\"80\"{dis}")
         ),
     );
-    inner.push_str(&format!("<h3>{}</h3>", esc(&t(l, "status.monitors"))));
+    inner.push_str(&format!("<h2>{}</h2>", esc(&t(l, "status.monitors"))));
     for a in &all {
         let name = chosen.iter().find(|(id, _)| *id == a.id).map(|(_, n)| n);
         inner.push_str(&format!(

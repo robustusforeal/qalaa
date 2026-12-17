@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit, textarea};
+use super::html::{alert, empty_state, esc, field, form, hidden, page, redirect, submit, textarea};
 use super::state::AppState;
 
 const HISTORY: i64 = 10;
@@ -92,10 +92,11 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         })
         .collect();
     let body = if list.is_empty() {
-        format!("<p>{}</p>{add}", esc(&t(l, "apps.empty")))
+        let first = empty_state(l, "apps.empty_title", "apps.empty", "/apps/new", "apps.add");
+        format!("{first}{add}")
     } else {
         format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead>\
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
              <tbody>{rows}</tbody></table>{add}",
             esc(&t(l, "apps.col.name")),
             esc(&t(l, "apps.col.server")),
@@ -257,7 +258,7 @@ fn template_notes(l: Locale, tpl: &Template) -> String {
         )
     };
     format!(
-        "<h3>{}</h3><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}",
+        "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}",
         esc(tpl.name),
         esc(desc(l, tpl)),
         esc(&t(l, "templates.hint")),
@@ -471,7 +472,12 @@ pub async fn detail_get(
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);
-    let row = |k: &str, v: String| format!("<tr><th>{}</th><td>{v}</td></tr>", esc(&t(l, k)));
+    let row = |k: &str, v: String| {
+        format!(
+            "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
+            esc(&t(l, k))
+        )
+    };
     let info = format!(
         "<table>{}{}{}{}{}</table>",
         row("apps.col.server", esc(&app.server_name)),
@@ -493,7 +499,7 @@ pub async fn detail_get(
         let offer = a.info.role == Role::Owner
             && super::approvals::frozen_now(&st, id).await.unwrap_or(false);
         format!(
-            "<h3>{}</h3>{}",
+            "<h2>{}</h2>{}",
             esc(&t(l, "deploy.title")),
             deploy_form(&cx, &app, offer)
         )
@@ -534,7 +540,7 @@ pub async fn detail_get(
         format!("<p>{}</p>", esc(&t(l, "apps.detail.no_history")))
     } else {
         format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "apps.col.time")),
             esc(&t(l, "apps.col.digest")),
             esc(&t(l, "apps.col.status")),
@@ -559,7 +565,7 @@ pub async fn detail_get(
         esc(&t(l, "usage.link")),
     );
     let body = format!(
-        "<h3>{}</h3><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{maintenance}{jobs}{secrets}{domains}<h3>{}</h3>{hist}",
+        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),

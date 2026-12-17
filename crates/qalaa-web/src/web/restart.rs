@@ -52,7 +52,7 @@ pub fn section(cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
         submit(l, "restart.button"),
     );
     format!(
-        "<h3>{}</h3><p>{}</p>{}",
+        "<h2>{}</h2><p>{}</p>{}",
         esc(&t(l, "restart.title")),
         esc(&t(l, "restart.intro")),
         form(&format!("/apps/{}/restart", app.id), &cx.csrf, &inner),

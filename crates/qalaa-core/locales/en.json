@@ -1474,5 +1474,16 @@
   "invite.mail_why.temporary": "Reason: the mail server is temporarily unavailable.",
   "invite.mail_why.other": "Reason: another error while sending the mail.",
   "invite.mail_bad": "The email address is not valid",
-  "invite.mail_limited": "Too many invite emails were sent. Try again later."
+  "invite.mail_limited": "Too many invite emails were sent. Try again later.",
+  "a11y.skip": "Skip to content",
+  "form.required": "required",
+  "form.required_note": "* required field",
+  "spark.label": "{name}: {last} percent now, {min} to {max} over the period",
+  "spark.flat": "{name}: {last} percent, steady over the period",
+  "servers.col.actions": "Actions",
+  "servers.empty_title": "No servers",
+  "apps.empty_title": "No apps",
+  "databases.empty_title": "No databases",
+  "activity.empty_title": "Nothing to show",
+  "activity.empty_action": "Clear the filters"
 }

@@ -85,7 +85,7 @@ fn create_form(cx: &Ctx, creator: Role) -> String {
         submit(l, "tokens.create"),
     );
     format!(
-        "<h3>{}</h3>{}",
+        "<h2>{}</h2>{}",
         esc(&t(l, "tokens.create.title")),
         form("/settings/tokens", &cx.csrf, &inner)
     )
@@ -120,9 +120,9 @@ fn table(cx: &Ctx, items: &[TokenItem]) -> String {
         return format!("<p>{}</p>", esc(&t(l, "tokens.empty")));
     }
     let rows: String = items.iter().map(|i| row(l, cx, i)).collect();
-    let th = |k: &str| format!("<th>{}</th>", esc(&t(l, k)));
+    let th = |k: &str| format!("<th scope=\"col\">{}</th>", esc(&t(l, k)));
     format!(
-        "<table><thead><tr>{}{}{}{}{}{}{}<th></th></tr></thead><tbody>{rows}</tbody></table>",
+        "<table><thead><tr>{}{}{}{}{}{}{}<th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
         th("tokens.col.name"),
         th("tokens.col.owner"),
         th("tokens.col.role"),
@@ -252,7 +252,7 @@ pub async fn create_post(
     .await;
     // The secret exists only in this response. It is not stored and cannot be shown again.
     let notes = format!(
-        "<h3>{}</h3><p>{}</p><p><code class=\"mono\">{}</code></p>",
+        "<h2>{}</h2><p>{}</p><p><code class=\"mono\">{}</code></p>",
         esc(&t(l, "tokens.created_title")),
         esc(&t(l, "tokens.created_hint")),
         esc(&g.secret),

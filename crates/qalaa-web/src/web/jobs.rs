@@ -119,8 +119,8 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
     } else {
         let rows: String = runs.iter().map(|r| run_row(l, r)).collect();
         format!(
-            "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th>\
-             <th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table></details>",
+            "<details><summary>{}</summary><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>\
+             <th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table></details>",
             esc(&t(l, "jobs.recent")),
             esc(&t(l, "apps.col.time")),
             esc(&t(l, "jobs.col.trigger")),
@@ -152,7 +152,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Err(e) => {
             tracing::error!("jobs of app {} unavailable: {e}", app.id);
             return format!(
-                "<h3>{title}</h3>{}",
+                "<h2>{title}</h2>{}",
                 super::html::alert(l, "error.internal")
             );
         }
@@ -171,7 +171,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         format!("<p>{}</p>", esc(&t(l, "jobs.empty")))
     } else {
         format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead>\
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
              <tbody>{blocks}</tbody></table>",
             esc(&t(l, "jobs.col.name")),
             esc(&t(l, "jobs.col.schedule")),
@@ -220,7 +220,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         ),
     );
     format!(
-        "<h3>{title}</h3><p>{}</p>{table}{add}",
+        "<h2>{title}</h2><p>{}</p>{table}{add}",
         esc(&t(l, "jobs.intro"))
     )
 }

@@ -117,7 +117,7 @@ fn skipped_table(l: Locale, skipped: &[Skipped]) -> String {
         })
         .collect();
     format!(
-        "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+        "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "import.skipped")),
         esc(&t(l, "import.col.name")),
         esc(&t(l, "import.col.reason")),
@@ -172,7 +172,7 @@ pub async fn preview_post(
         body.push_str(&format!("<p>{}</p>", esc(&t(l, "import.nothing"))));
     } else {
         body.push_str(&format!(
-            "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+            "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "import.will_create")),
             esc(&t(l, "import.col.name")),
             esc(&t(l, "import.col.image")),
@@ -257,7 +257,7 @@ pub async fn apply_post(
                 format!("<p>{}</p>", esc(&t(l, "import.done.none")))
             } else {
                 format!(
-                    "<h3>{}</h3><ul>{list}</ul>",
+                    "<h2>{}</h2><ul>{list}</ul>",
                     esc(&t(l, "import.done.created"))
                 )
             };

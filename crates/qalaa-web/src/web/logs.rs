@@ -124,7 +124,7 @@ pub async fn logs_get(
         }
     };
     let head = format!(
-        "<h3>{}: {}</h3><p><a href=\"/apps/{id}\">{}</a></p><p class=\"banner\" role=\"status\">{}</p>",
+        "<h2>{}: {}</h2><p><a href=\"/apps/{id}\">{}</a></p><p class=\"banner\" role=\"status\">{}</p>",
         esc(&t(l, "logs.title")),
         esc(&app.name),
         esc(&app.name),

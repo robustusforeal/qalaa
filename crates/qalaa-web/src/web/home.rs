@@ -120,7 +120,7 @@ pub async fn dismiss_post(
 
 fn card(l: Locale, label: &str, value: &str, sub: &str) -> String {
     format!(
-        "<div class=\"card\"><h3>{}</h3><p class=\"big\">{}</p><p class=\"sub\">{}</p></div>",
+        "<div class=\"card\"><h2>{}</h2><p class=\"big\">{}</p><p class=\"sub\">{}</p></div>",
         esc(&t(l, label)),
         value,
         sub
@@ -266,9 +266,9 @@ fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table
 
     format!(
         "<section><h2>{}, {}</h2><p class=\"sum\">{line}</p></section>\
-         {}{table}\
-         <section><h3>{}</h3>{attn}</section>\
-         <section id=\"setup\"><h3>{} ({done}/{})</h3><ol>{guide}</ol></section>",
+         {}\
+         <section><h2>{}</h2>{attn}</section>{table}\
+         <section id=\"setup\"><h2>{} ({done}/{})</h2><ol>{guide}</ol></section>",
         esc(&t(l, "home.hello")),
         esc(name),
         cards_html(l, &home_cards::cards(f)),
@@ -321,6 +321,21 @@ mod tests {
         assert!(html.contains("name=\"key\""));
         assert!(html.contains(">Review<") && html.contains(">Dismiss<"));
         assert!(html.contains("Two things need a look"));
+    }
+
+    #[test]
+    fn the_attention_section_comes_before_the_servers_table() {
+        let f = down_server();
+        let table = "<section class=\"srv-table\">T</section>";
+        let html = render(Locale::En, "owner", "tok", &f, &problems(&f), table);
+        let cards = html.find("class=\"cards\"").unwrap_or(usize::MAX);
+        let attn = html.find("Needs attention").unwrap_or(usize::MAX);
+        let tbl = html.find(table).unwrap_or(usize::MAX);
+        let setup = html.find("id=\"setup\"").unwrap_or(usize::MAX);
+        assert!(
+            cards < attn && attn < tbl && tbl < setup,
+            "{cards} {attn} {tbl} {setup}"
+        );
     }
 
     #[test]

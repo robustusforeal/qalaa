@@ -42,20 +42,20 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Err(e) => {
             tracing::error!("list rollback targets failed: {e}");
             return format!(
-                "<h3>{title}</h3>{}",
+                "<h2>{title}</h2>{}",
                 super::html::alert(l, "rollback.error")
             );
         }
     };
     if targets.is_empty() {
-        return format!("<h3>{title}</h3><p>{}</p>", esc(&t(l, "rollback.empty")));
+        return format!("<h2>{title}</h2><p>{}</p>", esc(&t(l, "rollback.empty")));
     }
     let rows: String = targets
         .iter()
         .map(|d| row(cx, app, d, can_manage))
         .collect();
     format!(
-        "<h3>{title}</h3><p>{}</p><table><thead><tr><th>{}</th><th>{}</th><th></th></tr></thead>\
+        "<h2>{title}</h2><p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "rollback.intro")),
         esc(&t(l, "apps.col.time")),

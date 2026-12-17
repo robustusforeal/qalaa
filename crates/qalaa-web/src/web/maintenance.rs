@@ -50,7 +50,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(Some(m)) => m,
         other => {
             tracing::error!("maintenance of app {} unavailable: {other:?}", app.id);
-            return format!("<h3>{title}</h3>{}", alert(l, "error.internal"));
+            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
         }
     };
     let intro = esc(&t(l, "maintenance.intro"));
@@ -63,7 +63,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         },
     ));
     if !can_manage {
-        return format!("<h3>{title}</h3><p>{intro}</p><p>{state}</p>");
+        return format!("<h2>{title}</h2><p>{intro}</p><p>{state}</p>");
     }
     let inner = format!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}> {}</label></p>{}{}{}",
@@ -86,7 +86,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         submit(l, "maintenance.save"),
     );
     format!(
-        "<h3>{title}</h3><p>{intro}</p><p>{state}</p>{}",
+        "<h2>{title}</h2><p>{intro}</p><p>{state}</p>{}",
         form(&format!("/apps/{}/maintenance", app.id), &cx.csrf, &inner)
     )
 }

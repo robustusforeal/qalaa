@@ -187,7 +187,7 @@ fn builds_table(cx: &Ctx, rows: &[BuildRow], can_manage: bool) -> String {
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "apps.col.time")),
         esc(&t(l, "builds.col.commit")),
         esc(&t(l, "apps.col.status")),
@@ -454,7 +454,7 @@ async fn render(
         .into_iter()
         .filter(|s| builder_ids.contains(&s.id))
         .collect();
-    let mut body = format!("<h3>{}</h3>", esc(&app.name));
+    let mut body = format!("<h2>{}</h2>", esc(&app.name));
     if let Some(k) = error_key {
         body.push_str(&alert(l, k));
     }
@@ -471,19 +471,19 @@ async fn render(
             body.push_str(&settings_form(cx, app, cfg.as_ref(), &builders, &v));
         }
         if cfg.is_some() {
-            body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "builds.run_title"))));
+            body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.run_title"))));
             body.push_str(&run_form(cx, app, rows.first()));
         }
     } else if let Some(c) = &cfg {
         body.push_str(&format!(
-            "<table><tr><th>{}</th><td class=\"mono\">{}</td></tr><tr><th>{}</th><td class=\"mono\">{}</td></tr></table>",
+            "<table><tr><th scope=\"row\">{}</th><td class=\"mono\">{}</td></tr><tr><th scope=\"row\">{}</th><td class=\"mono\">{}</td></tr></table>",
             esc(&t(l, "builds.field.repo")),
             esc(&c.repo_url),
             esc(&t(l, "builds.field.branch")),
             esc(&c.branch),
         ));
     }
-    body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "builds.title"))));
+    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.title"))));
     body.push_str(&builds_table(cx, &rows, can_manage));
     page(l, status, "builds.title", &nav(cx), &body)
 }

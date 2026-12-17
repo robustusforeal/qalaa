@@ -86,8 +86,8 @@ pub async fn get(
         String::new()
     };
     let body = format!(
-        "<h3>{}: {}</h3><p>{}</p><p>{}: {when}</p>{run}\
-         <table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>\
+        "<h2>{}: {}</h2><p>{}</p><p>{}: {when}</p>{run}\
+         <table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{}</tbody></table>\
          <p>{}</p>",
         esc(&t(l, "security.title")),
         esc(&server.name),

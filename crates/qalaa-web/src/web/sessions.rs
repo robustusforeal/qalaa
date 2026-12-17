@@ -37,7 +37,7 @@ fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
 
 fn table(cx: &Ctx, items: &[SessionItem]) -> String {
     let l = cx.locale;
-    let th = |k: &str| format!("<th>{}</th>", esc(&t(l, k)));
+    let th = |k: &str| format!("<th scope=\"col\">{}</th>", esc(&t(l, k)));
     let rows: String = items.iter().map(|s| row(l, cx, s)).collect();
     let others = if items.iter().any(|s| !s.current) {
         form(
@@ -49,7 +49,7 @@ fn table(cx: &Ctx, items: &[SessionItem]) -> String {
         format!("<p>{}</p>", esc(&t(l, "sessions.empty")))
     };
     format!(
-        "<table><thead><tr>{}{}{}<th></th></tr></thead><tbody>{rows}</tbody></table>{others}",
+        "<table><thead><tr>{}{}{}<th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>{others}",
         th("sessions.col.started"),
         th("sessions.col.seen"),
         th("sessions.col.handle"),

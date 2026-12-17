@@ -94,7 +94,7 @@ async fn render(
             })
             .collect();
         body.push_str(&format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>",
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "registries.col.host")),
             esc(&t(l, "registries.col.user")),
         ));
@@ -129,7 +129,7 @@ async fn render(
             submit(l, "registries.add"),
         );
         body.push_str(&format!(
-            "<h3>{}</h3>{}",
+            "<h2>{}</h2>{}",
             esc(&t(l, "registries.add")),
             form("/registries", &cx.csrf, &inner)
         ));

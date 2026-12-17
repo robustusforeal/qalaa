@@ -65,12 +65,15 @@ fn render(l: Locale, server: Uuid, csrf: &str, can_adopt: bool, found: &[Discove
         })
         .collect();
     let action_head = if can_adopt {
-        format!("<th>{}</th>", esc(&t(l, "containers.col.action")))
+        format!(
+            "<th scope=\"col\">{}</th>",
+            esc(&t(l, "containers.col.action"))
+        )
     } else {
         String::new()
     };
     format!(
-        "{intro}<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th>{action_head}</tr></thead><tbody>{rows}</tbody></table>",
+        "{intro}<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>{action_head}</tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "containers.col.name")),
         esc(&t(l, "containers.col.image")),
         esc(&t(l, "containers.col.ports")),

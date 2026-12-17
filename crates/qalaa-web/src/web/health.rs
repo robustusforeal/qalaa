@@ -49,7 +49,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(Some(s)) => s,
         other => {
             tracing::error!("health settings of app {} unavailable: {other:?}", app.id);
-            return format!("<h3>{title}</h3>{}", alert(l, "error.internal"));
+            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
         }
     };
     let intro = esc(&t(l, "health.intro"));
@@ -65,7 +65,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         } else {
             esc(&t(l, "health.state.off"))
         };
-        return format!("<h3>{title}</h3><p>{intro}</p><p>{state}</p>");
+        return format!("<h2>{title}</h2><p>{intro}</p><p>{state}</p>");
     }
     let option = |e: Expect| {
         format!(
@@ -102,7 +102,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         submit(l, "health.save"),
     );
     format!(
-        "<h3>{title}</h3><p>{intro}</p>{}",
+        "<h2>{title}</h2><p>{intro}</p>{}",
         form(&format!("/apps/{}/health", app.id), &cx.csrf, &inner)
     )
 }
