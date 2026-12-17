@@ -50,7 +50,14 @@ fn new_key() -> std::io::Result<PrivateKey> {
 fn public_line_of(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     match PrivateKey::from_openssh(&bytes) {
-        Ok(key) => public_line(&key),
+        Ok(mut key) => {
+            // An encrypted key keeps its comment inside the encrypted part, so the public
+            // line would lose it; every panel key carries the same comment.
+            if key.is_encrypted() {
+                key.set_comment(COMMENT);
+            }
+            public_line(&key)
+        }
         Err(_) => public_line(&load_secret_key(path, None).map_err(io_err)?),
     }
 }

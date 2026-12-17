@@ -459,6 +459,8 @@ pub async fn confirm_post(
             "",
         );
     }
+    // Not while a key rotation tests or switches: that list must not change under it.
+    let _rotation = st.key_rotation.lock().await;
     match store::add_server(&st.pool, &rec).await {
         Ok(true) => {
             audit(&st, who(a), actions::SERVER_ADD, &resource, Outcome::Success, serde_json::json!({ "host": rec.host, "port": rec.port, "fingerprint": rec.host_key_fingerprint })).await;
@@ -704,6 +706,7 @@ pub async fn edit_confirm_post(
             Some(&f),
         );
     }
+    let _rotation = st.key_rotation.lock().await;
     let saved = store::update_server_target(
         &st.pool,
         &old,

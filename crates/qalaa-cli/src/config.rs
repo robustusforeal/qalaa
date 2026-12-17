@@ -160,13 +160,26 @@ struct Saved {
     token: String,
     #[serde(default)]
     keychain: bool,
+    /// Name of the keychain entry (the panel address and the config directory).
+    #[serde(default)]
+    account: String,
+}
+
+impl Saved {
+    fn account(&self) -> String {
+        if self.account.is_empty() {
+            self.url.clone()
+        } else {
+            self.account.clone()
+        }
+    }
 }
 
 fn token_of(s: Saved) -> Result<String, CliError> {
     if !s.keychain {
         return Ok(s.token);
     }
-    keychain::get(&s.url).map_err(|why| {
+    keychain::get(&s.account()).map_err(|why| {
         CliError::Config(format!(
             "the token is in the system keychain but cannot be read ({why}): run `qalaa login` again"
         ))
@@ -271,8 +284,16 @@ pub fn store(dir: &Path, cfg: &Config, want: Store) -> Result<Stored, CliError> 
     let path = dir.join(FILE);
     let mut notes = Vec::new();
     let previous = read_saved(&path);
+    // One entry per saved login: two config directories for the same panel never share one.
+    let account = format!("{}|{}", cfg.url(), dir.display());
+    // What the entry held before, so a failed save can put it back.
+    let backup = if want == Store::Keychain {
+        keychain::get(&account).ok()
+    } else {
+        None
+    };
     let in_keychain = match want {
-        Store::Keychain => match keychain::set(cfg.url(), cfg.token()) {
+        Store::Keychain => match keychain::set(&account, cfg.token()) {
             Ok(()) => true,
             Err(why) => {
                 notes.push(format!(
@@ -283,15 +304,6 @@ pub fn store(dir: &Path, cfg: &Config, want: Store) -> Result<Stored, CliError> 
         },
         Store::File => false,
     };
-    // A token moved back to the file must not stay in the keychain too.
-    if !in_keychain
-        && let Some(p) = previous.filter(|p| p.keychain)
-        && let Err(why) = keychain::delete(&p.url)
-    {
-        notes.push(format!(
-            "an old token may remain in the system keychain ({why})"
-        ));
-    }
     let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
     let body = serde_json::to_vec(&Saved {
         url: cfg.url().to_string(),
@@ -301,6 +313,11 @@ pub fn store(dir: &Path, cfg: &Config, want: Store) -> Result<Stored, CliError> 
             cfg.token().to_string()
         },
         keychain: in_keychain,
+        account: if in_keychain {
+            account.clone()
+        } else {
+            String::new()
+        },
     })
     .map_err(|_| CliError::Config("cannot save the login".into()))?;
     let _ = std::fs::remove_file(&tmp);
@@ -320,12 +337,33 @@ pub fn store(dir: &Path, cfg: &Config, want: Store) -> Result<Stored, CliError> 
     };
     write().map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        // Do not leave a token in the keychain that no saved login points to.
-        if in_keychain {
-            let _ = keychain::delete(cfg.url());
+        // Put the entry back as it was: a failed save must not lose or change a saved login.
+        let restored = !in_keychain
+            || match &backup {
+                Some(old) => keychain::set(&account, old),
+                None => keychain::delete(&account),
+            }
+            .is_ok();
+        if restored {
+            io(e)
+        } else {
+            CliError::Config(format!(
+                "cannot save the login: {e}; the keychain entry could not be put back"
+            ))
         }
-        io(e)
     })?;
+    // Only now, with the new login saved, is the old token retired. It stays when the new
+    // login uses the same entry.
+    if let Some(p) = previous.filter(|p| p.keychain) {
+        let old = p.account();
+        if !(in_keychain && old == account)
+            && let Err(why) = keychain::delete(&old)
+        {
+            notes.push(format!(
+                "an old token may remain in the system keychain ({why})"
+            ));
+        }
+    }
     Ok(Stored {
         path,
         in_keychain,
@@ -345,7 +383,7 @@ pub fn forget(dir: &Path) -> Result<String, CliError> {
     let path = dir.join(FILE);
     let mut out = String::new();
     if let Some(s) = read_saved(&path).filter(|s| s.keychain) {
-        keychain::delete(&s.url).map_err(|why| {
+        keychain::delete(&s.account()).map_err(|why| {
             CliError::Config(format!(
                 "the token could not be removed from the system keychain ({why}): the saved login was left in place"
             ))

@@ -102,17 +102,35 @@ fn accepted(results: &[(String, Verdict)]) -> usize {
         .count()
 }
 
+/// True when both paths name the same key file: the same after resolving links, or, when a
+/// file cannot be resolved, the same after dropping `.` and doubled slashes.
+fn same_key(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a.components().eq(b.components()),
+    }
+}
+
 /// The servers that connect with the active key file: the ones a rotation affects.
 async fn affected(st: &AppState) -> Option<Vec<ServerRecord>> {
-    let active = st.cfg.ssh_key_path.to_string_lossy().into_owned();
-    match store::list_server_records(&st.pool).await {
-        Ok(all) => Some(
-            all.into_iter()
-                .filter(|r| r.ssh_key_path == active)
-                .collect(),
-        ),
+    let all = match store::list_server_records(&st.pool).await {
+        Ok(all) => all,
         Err(e) => {
             tracing::error!("key rotation: servers not read: {e}");
+            return None;
+        }
+    };
+    let active = st.cfg.ssh_key_path.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        all.into_iter()
+            .filter(|r| same_key(std::path::Path::new(&r.ssh_key_path), &active))
+            .collect()
+    })
+    .await;
+    match picked {
+        Ok(v) => Some(v),
+        Err(e) => {
+            tracing::error!("key rotation: servers not matched: {e}");
             None
         }
     }
@@ -476,6 +494,15 @@ mod tests {
         let host: Option<Result<(), RuntimeError>> =
             Some(Err(RuntimeError::HostKey("changed".into())));
         assert_eq!(classify(host), Verdict::HostKey);
+    }
+
+    #[test]
+    fn equivalent_paths_name_the_same_key() {
+        use std::path::Path;
+        let a = Path::new("/no/such/dir/ssh/target_ed25519");
+        assert!(same_key(Path::new("/no/such/dir/ssh/./target_ed25519"), a));
+        assert!(same_key(Path::new("/no/such/dir//ssh/target_ed25519"), a));
+        assert!(!same_key(Path::new("/no/such/dir/ssh/other"), a));
     }
 
     #[test]

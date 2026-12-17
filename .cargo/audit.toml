@@ -1,12 +1,17 @@
 # Read by `cargo audit` (CI workflow "Audit"). Every ignored advisory needs a reason and
-# a way out. See CONTRIBUTING.md, "Dependency checks".
+# a way out. See CONTRIBUTING.md, "Dependency checks". Only "unmaintained" notices are
+# ignored here; vulnerabilities stay denied.
 
 [advisories]
 ignore = [
-    # paste is unmaintained and has no safe fix. Reached through the web framework's
-    # macros at build time only, nothing runs in the panel. Remove when the framework drops it.
-    "RUSTSEC-2024-0436",
-    # derivative is unmaintained. Build-time derive macro pulled in by a dependency, no
-    # runtime effect. Remove when the dependency moves to another crate.
-    "RUSTSEC-2024-0388",
+    # chrono: unmaintained notice. Pulled in by pingora-core (qalaa-proxy). Remove when pingora moves on.
+    "RUSTSEC-2026-0543",
+    # unsafe-libyaml: unmaintained notice. Pulled in by serde_yaml, itself used by pingora-core.
+    "RUSTSEC-2024-0449",
+    # zbus_names, zvariant, zvariant_derive: unmaintained notices. Pulled in by zbus through
+    # secret-service, a keyring backend that only the optional qalaa-cli `keychain` feature
+    # could use (it is in the lock file, not in default builds). Remove when keyring moves on.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
 ]

@@ -15,20 +15,38 @@ pub const KEY_NEEDS_PASSPHRASE: &str = "key_needs_passphrase";
 pub const KEY_WRONG_PASSPHRASE: &str = "key_wrong_passphrase";
 
 /// What went wrong with the key, without any key material or passphrase in the text.
-fn key_error(e: &KeyError, had_passphrase: bool) -> RuntimeError {
-    let text = match e {
-        KeyError::KeyIsEncrypted => format!(
+fn key_error(e: &KeyError, had_passphrase: bool, encrypted_pem: bool) -> RuntimeError {
+    let needs = || {
+        format!(
             "{KEY_NEEDS_PASSPHRASE}: the private key is protected by a passphrase and \
              QALAA_SSH_KEY_PASSPHRASE_FILE is not set"
-        ),
-        // A wrong passphrase decrypts to noise, which the key format catches as a bad check value.
-        KeyError::SshKey(ssh_key::Error::Crypto) if had_passphrase => format!(
+        )
+    };
+    let wrong = || {
+        format!(
             "{KEY_WRONG_PASSPHRASE}: the passphrase in QALAA_SSH_KEY_PASSPHRASE_FILE does not \
              open the private key"
-        ),
+        )
+    };
+    let text = match e {
+        KeyError::KeyIsEncrypted => needs(),
+        // A wrong passphrase decrypts to noise, which the key format catches as a bad check value.
+        KeyError::SshKey(ssh_key::Error::Crypto) if had_passphrase => wrong(),
+        // An encrypted PKCS#8 or PKCS#5 file fails with a generic decoding error when the
+        // passphrase is missing or wrong, so the file header tells the two cases apart.
+        _ if encrypted_pem && had_passphrase => wrong(),
+        _ if encrypted_pem => needs(),
         other => format!("private key: {other}"),
     };
     RuntimeError::Connection(text)
+}
+
+/// True when the file is a PEM key stored with a passphrase (PKCS#8 or PKCS#5).
+fn is_encrypted_pem(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|b| {
+        let has = |needle: &[u8]| b.windows(needle.len()).any(|w| w == needle);
+        has(b"BEGIN ENCRYPTED PRIVATE KEY") || has(b"Proc-Type: 4,ENCRYPTED")
+    })
 }
 
 pub(crate) fn load_private_key(keys: &KeyFiles) -> Result<PrivateKey, RuntimeError> {
@@ -37,8 +55,13 @@ pub(crate) fn load_private_key(keys: &KeyFiles) -> Result<PrivateKey, RuntimeErr
         .as_deref()
         .map(crate::read_trimmed)
         .transpose()?;
-    load_secret_key(&keys.private_key, passphrase.as_deref())
-        .map_err(|e| key_error(&e, passphrase.is_some()))
+    load_secret_key(&keys.private_key, passphrase.as_deref()).map_err(|e| {
+        key_error(
+            &e,
+            passphrase.is_some(),
+            is_encrypted_pem(&keys.private_key),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -130,6 +153,22 @@ mod tests {
         let m = message(load_private_key(&keys(key, Some(pass))).unwrap_err());
         assert!(m.starts_with(KEY_WRONG_PASSPHRASE), "{m}");
         assert!(!m.contains(wrong) && !m.contains(PASSPHRASE), "{m}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_encrypted_pkcs8_file_gets_the_same_two_messages() {
+        let d = scratch();
+        let key = write_text(
+            &d,
+            "k",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n",
+        );
+        let m = message(load_private_key(&keys(key.clone(), None)).unwrap_err());
+        assert!(m.starts_with(KEY_NEEDS_PASSPHRASE), "{m}");
+        let pass = write_text(&d, "pass", PASSPHRASE);
+        let m = message(load_private_key(&keys(key, Some(pass))).unwrap_err());
+        assert!(m.starts_with(KEY_WRONG_PASSPHRASE), "{m}");
         let _ = std::fs::remove_dir_all(d);
     }
 
