@@ -64,6 +64,58 @@ jobs:
           cargo test -p qalaa-core i18n
           cargo test -p qalaa-web --test i18n_keys
 
+  # Line coverage of the workspace (not the proxy). Informational: nothing requires this job,
+  # and a failure here never blocks a merge. No outside service: the report is an artifact.
+  coverage:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qalaa
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: qalaa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qalaa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      QALAA_TEST_DATABASE_URL: postgres://qalaa:ci-only-password@localhost:5432/qalaa_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: coverage
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Coverage
+        run: |
+          cargo llvm-cov --workspace --exclude qalaa-proxy --html -- --include-ignored
+          cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
+
+      - name: Total line coverage in the job summary
+        run: |
+          pct=$(jq -r '.data[0].totals.lines.percent' coverage-summary.json)
+          printf '### Line coverage\n\n%.1f %% of lines (workspace without qalaa-proxy)\n' "$pct" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-html
+          path: target/llvm-cov/html
+
   # The oldest Rust that rust-version in Cargo.toml promises must still build every crate.
   # Raise both together (see CONTRIBUTING.md); the error names the crate that failed.
   msrv:

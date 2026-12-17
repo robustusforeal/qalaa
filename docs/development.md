@@ -68,6 +68,16 @@ Migrations are plain SQL files in `crates/qalaa-core/migrations`, named `NNNN_na
 **Never edit an applied migration.** The panel stores a checksum of each file it applied, and `sqlx` refuses to start when the checksum of an applied file changes. To change the schema, add a new file. Changes must keep the previous release working (add first, remove later).
 
 **Check it.** The test `every_migration_applies_to_an_empty_schema_and_twice_changes_nothing` applies every file to an empty schema. It needs a database: see "One-command Postgres for tests" above. Run a new migration inside `BEGIN ... ROLLBACK` on a copy of the data before it goes to a real panel.
+
+## Coverage
+
+CI runs a separate job, `coverage`, that nothing requires: it never blocks a merge. It prints the total line coverage of the workspace (without `qalaa-proxy`) in the job summary and keeps the HTML report as the artifact `coverage-html`. To get the same locally you need `cargo-llvm-cov` and the `llvm-tools-preview` component, and the test database from above:
+
+```bash
+cargo llvm-cov --workspace --exclude qalaa-proxy --html -- --include-ignored
+```
+
+The report is `target/llvm-cov/html/index.html`.
 ## Fuzzing
 
 The `fuzz/` directory is a separate `cargo-fuzz` crate with its own workspace, so

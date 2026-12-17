@@ -485,7 +485,7 @@ pub async fn firing_targets(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
 
 // ---- webhook ---------------------------------------------------------------
 
-const WEBHOOK_AAD: &[u8] = b"alert-webhook";
+pub(crate) const WEBHOOK_AAD: &[u8] = b"alert-webhook";
 
 #[derive(Debug, Clone)]
 pub struct WebhookView {
@@ -591,4 +591,43 @@ pub async fn get_webhook(
         secret: vault.open(&sealed, WEBHOOK_AAD)?,
         enabled: r.try_get("enabled")?,
     }))
+}
+
+/// The counts the metrics endpoint shows about the panel itself: deployments by status, alert
+/// deliveries by channel and result (from the words `alert_history.delivery` holds, for
+/// example `email:ok slack:failed`, plus the outgoing webhooks), and the age of the last
+/// successful backup.
+pub async fn panel_counts(pool: &PgPool) -> Result<super::prom::PanelCounts, sqlx::Error> {
+    let deployments: Vec<(String, i64)> =
+        sqlx::query_as("SELECT status, count(*) FROM deployments GROUP BY status")
+            .fetch_all(pool)
+            .await?;
+    let mut deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT split_part(p, ':', 1), split_part(p, ':', 2), count(*)
+         FROM alert_history, unnest(string_to_array(delivery, ' ')) AS p
+         WHERE delivery <> '' GROUP BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await?;
+    let hooks: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT status, count(*) FROM webhook_deliveries WHERE status <> 'pending' GROUP BY status",
+    )
+    .fetch_all(pool)
+    .await?;
+    deliveries.extend(
+        hooks
+            .into_iter()
+            .map(|(s, n)| ("outgoing".to_owned(), s, n)),
+    );
+    let backup_age_secs: Option<f64> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM (now() - max(finished_at)))::float8
+         FROM backups WHERE status = 'succeeded'",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(super::prom::PanelCounts {
+        deployments,
+        deliveries,
+        backup_age_secs,
+    })
 }

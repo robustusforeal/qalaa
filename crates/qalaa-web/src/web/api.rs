@@ -773,7 +773,68 @@ pub fn routes() -> Router<AppState> {
         .fallback(unknown)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(finish));
-    Router::new().nest("/api/v1", v1)
+    let metrics = Router::new()
+        .route("/metrics", get(metrics_get))
+        .layer(middleware::map_response(finish));
+    Router::new().nest("/api/v1", v1).merge(metrics)
+}
+
+/// Prometheus text. Same bearer-token check as `/api/v1`; it names every server and app, so
+/// a token limited to some apps is refused.
+async fn metrics_get(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    use qalaa_core::monitor::prom::{self, LatestSample, Names};
+    use qalaa_core::monitor::store as mstore;
+
+    let p = authenticate(&st, &headers, peer).await?;
+    allow(&st, &p, Action::ViewMonitoring, "metrics").await?;
+    if p.scope.is_limited() {
+        return Err(ApiError::FORBIDDEN);
+    }
+    let internal = |what: &str, e: sqlx::Error| {
+        tracing::error!("metrics: {what} failed: {e}");
+        ApiError::INTERNAL
+    };
+    let servers = store::list_server_records(&st.pool)
+        .await
+        .map_err(|e| internal("servers", e))?;
+    let app_list = apps::list_apps(&st.pool)
+        .await
+        .map_err(|e| internal("apps", e))?;
+    let latest = mstore::latest(&st.pool)
+        .await
+        .map_err(|e| internal("samples", e))?;
+    let counts = mstore::panel_counts(&st.pool)
+        .await
+        .map_err(|e| internal("counts", e))?;
+    let names = Names {
+        servers: servers.into_iter().map(|s| (s.id, s.name)).collect(),
+        apps: app_list
+            .into_iter()
+            .map(|a| (a.id, (a.name, a.server_id)))
+            .collect(),
+    };
+    let samples: Vec<LatestSample> = latest
+        .into_iter()
+        .map(|l| LatestSample {
+            target: l.target,
+            metric: l.metric,
+            value: l.value,
+            age_secs: l.age_secs,
+        })
+        .collect();
+    let body = prom::render(&samples, &names, &counts);
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        body,
+    )
+        .into_response())
 }
 
 #[cfg(test)]

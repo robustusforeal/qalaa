@@ -4,6 +4,7 @@
 #[cfg(feature = "db")]
 pub mod channels;
 pub mod parse;
+pub mod prom;
 pub mod rules;
 #[cfg(feature = "db")]
 pub mod store;

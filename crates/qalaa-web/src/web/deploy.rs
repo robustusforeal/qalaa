@@ -185,7 +185,13 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
     match apps::mark_running(&st.pool, job.dep).await {
         Ok(true) => {}
         other => {
-            tracing::error!("deployment {} could not start: {other:?}", job.dep);
+            tracing::error!(
+                app = %job.app.id,
+                deployment = %job.dep,
+                digest = job.digest.as_str(),
+                result = ?other,
+                "deployment could not start"
+            );
             return false;
         }
     }
@@ -211,7 +217,13 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
     match recorded {
         Ok(true) => {}
         // The row stays pending or running until the next start marks it interrupted.
-        other => tracing::error!("deployment {} could not be recorded: {other:?}", job.dep),
+        other => tracing::error!(
+            app = %job.app.id,
+            deployment = %job.dep,
+            digest = job.digest.as_str(),
+            result = ?other,
+            "deployment could not be recorded"
+        ),
     }
     let rollback = job.rollback_of.is_some();
     audit(
@@ -283,7 +295,7 @@ pub(super) async fn apply_routes(
 ) -> Result<String, (&'static str, String)> {
     let (applied, recorded) = apply_and_record(st, docker, app, server, container, false).await?;
     if let Err(e) = recorded {
-        tracing::error!("current container of app {app} not recorded: {e}");
+        tracing::error!(%app, %server, error = %e, "current container not recorded");
     }
     Ok(applied)
 }
@@ -390,7 +402,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
     let env = match apps::open_env(&st.vault, app.id, &app.env_enc) {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("cannot open the env of app {}: {e}", app.id);
+            tracing::error!(app = %app.id, deployment = %job.dep, error = %e, "cannot open the env");
             return (
                 false,
                 Recorded::failed("env_unreadable", "stored environment cannot be decrypted"),
@@ -400,7 +412,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
     let health = match health_store::get(&st.pool, app.id).await {
         Ok(Some(h)) => h,
         other => {
-            tracing::error!("health settings of app {} unreadable: {other:?}", app.id);
+            tracing::error!(app = %app.id, deployment = %job.dep, result = ?other, "health settings unreadable");
             return (
                 false,
                 Recorded::failed("invalid_config", "stored health settings are unreadable"),
@@ -410,7 +422,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
     let limits = match app_ops_store::get_limits(&st.pool, app.id).await {
         Ok(Some(l)) => l,
         other => {
-            tracing::error!("limits of app {} unreadable: {other:?}", app.id);
+            tracing::error!(app = %app.id, deployment = %job.dep, result = ?other, "resource limits unreadable");
             return (
                 false,
                 Recorded::failed("invalid_config", "stored resource limits are unreadable"),

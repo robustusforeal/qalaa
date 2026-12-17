@@ -7,9 +7,26 @@ mod server {
     use leptos::prelude::*;
     use qalaa_core::auth::crypto::SecretBox;
     use qalaa_core::demo;
-    use qalaa_core::secret::Secret;
+    use qalaa_core::logging::{self, LogFormat};
+    use qalaa_core::rotate;
+    use qalaa_core::secret::{Secret, SecretError};
     use qalaa_web::shell;
     use qalaa_web::web::{self, AppState, Config};
+
+    /// Logs to stdout through the redaction filter, as text or as one JSON object per line.
+    fn init_logging(format: LogFormat) {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        let builder = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(logging::stdout);
+        match format {
+            LogFormat::Text => builder
+                .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+                .init(),
+            LogFormat::Json => builder.json().init(),
+        }
+    }
 
     /// `qalaa-web demo-seed`: wipes the demo data and writes it again. Only when `QALAA_DEMO=1`
     /// and the database holds no user but the demo viewer, because it deletes what is there.
@@ -47,19 +64,117 @@ mod server {
         Ok(())
     }
 
+    /// The current key from the environment, with the keys of earlier rotations
+    /// (`QALAA_SECRET_KEY_OLD`) added so that backups sealed before a rotation still open.
+    fn load_vault() -> Result<SecretBox, Box<dyn std::error::Error>> {
+        // 32 random bytes, base64. From the environment or QALAA_SECRET_KEY_FILE, never argv.
+        let vault = SecretBox::from_secret(&Secret::load("QALAA_SECRET_KEY")?)?;
+        match Secret::load("QALAA_SECRET_KEY_OLD") {
+            Ok(old) => Ok(vault.with_retired(&old)?),
+            Err(SecretError::Missing(_)) => Ok(vault),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// One key from a file named on the command line: base64 of 32 bytes, newline trimmed.
+    fn key_from_file(path: &str) -> Result<(Secret, SecretBox), Box<dyn std::error::Error>> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read the key file '{path}': {e}"))?;
+        let key = Secret::new(raw.trim());
+        let boxed = SecretBox::from_secret(&key)
+            .map_err(|_| format!("'{path}' does not hold a key (base64 of 32 bytes)"))?;
+        Ok((key, boxed))
+    }
+
+    /// `qalaa-web rotate-key --old-file PATH --new-file PATH [--check]`: re-seals every
+    /// stored secret under the new key. With `--check` it only opens and counts. Prints counts,
+    /// never a value. Stop the panel first (docs/configuration.md).
+    async fn rotate_key(
+        old_file: &str,
+        new_file: &str,
+        check: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (old_key, old) = key_from_file(old_file)?;
+        let (new_key, new) = key_from_file(new_file)?;
+        if old_key.expose() == new_key.expose() {
+            return Err("the old and the new key file hold the same key".into());
+        }
+        let url = Secret::load("QALAA_DATABASE_URL")?;
+        let pool = qalaa_core::db::connect(&url).await?;
+        qalaa_core::db::migrate(&pool).await?;
+        let mode = if check {
+            rotate::Mode::Check
+        } else {
+            rotate::Mode::Rotate
+        };
+        let counts = rotate::rotate(&pool, &old, &new, mode, rotate::Scope::All)
+            .await
+            .map_err(|e| e.to_string())?;
+        for c in &counts {
+            println!(
+                "{:<40} old key: {:<6} new key already: {}",
+                c.name, c.rotated, c.current
+            );
+        }
+        let total: u64 = counts.iter().map(|c| c.rotated).sum();
+        if check {
+            println!(
+                "Check only, nothing was written. {total} value(s) are sealed with the old key."
+            );
+        } else {
+            println!(
+                "Done: {total} value(s) are sealed with the new key now, and the audit row key.rotate was written.\n\
+                 Start the panel with the new key as QALAA_SECRET_KEY and the old one in QALAA_SECRET_KEY_OLD\n\
+                 until the last backup made before today has expired."
+            );
+        }
+        Ok(())
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Cli {
         Run,
         PrintVersion,
         PrintHelp,
         Reset2fa(String),
+        RotateKey {
+            old_file: String,
+            new_file: String,
+            check: bool,
+        },
         Healthcheck,
         Unknown(String),
+    }
+
+    const ROTATE_USAGE: &str =
+        "rotate-key (usage: rotate-key --old-file PATH --new-file PATH [--check])";
+
+    /// The flags of `rotate-key`, in any order. Each may appear once.
+    fn parse_rotate(rest: &[String]) -> Cli {
+        let (mut old, mut new, mut check) = (None, None, false);
+        let mut it = rest.iter();
+        while let Some(flag) = it.next() {
+            match flag.as_str() {
+                "--old-file" if old.is_none() => old = it.next().cloned(),
+                "--new-file" if new.is_none() => new = it.next().cloned(),
+                "--check" if !check => check = true,
+                _ => return Cli::Unknown(ROTATE_USAGE.into()),
+            }
+        }
+        match (old, new) {
+            (Some(old_file), Some(new_file)) => Cli::RotateKey {
+                old_file,
+                new_file,
+                check,
+            },
+            _ => Cli::Unknown(ROTATE_USAGE.into()),
+        }
     }
 
     /// Reads the arguments. Pure, so it needs no environment and no database.
     pub(super) fn parse_args(args: &[String]) -> Cli {
         match args.first().map(String::as_str) {
+            Some("rotate-key") => parse_rotate(&args[1..]),
             Some("reset-2fa") => match args {
                 [_, flag, user] if flag.as_str() == "--user" => Cli::Reset2fa(user.clone()),
                 _ => Cli::Unknown("reset-2fa (usage: reset-2fa --user NAME)".into()),
@@ -79,12 +194,16 @@ Usage: qalaa-web [--version | --help]
        qalaa-web --healthcheck
        qalaa-web demo-seed
        qalaa-web reset-2fa --user NAME
+       qalaa-web rotate-key --old-file PATH --new-file PATH [--check]
 
 --healthcheck asks the running panel on QALAA_BIND for GET /healthz and exits 0 if it answers
 200, 1 otherwise. It needs no database or key. Use it as the container HEALTHCHECK.
 
 reset-2fa clears the second factor of a locked-out user and prints a one-time token for
 /recover. Run it on the panel host. See docs/install.md.
+
+rotate-key re-seals every stored secret under a new key. Stop the panel first. With --check it
+only opens every value and prints counts. See docs/configuration.md.
 
 Listens on QALAA_BIND (default 127.0.0.1:3000).
 
@@ -97,9 +216,15 @@ See docs/configuration.md for everything else.";
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut reset_user = None;
+        let mut rotation = None;
         match parse_args(&args) {
             Cli::Run => {}
             Cli::Reset2fa(user) => reset_user = Some(user),
+            Cli::RotateKey {
+                old_file,
+                new_file,
+                check,
+            } => rotation = Some((old_file, new_file, check)),
             Cli::PrintVersion => {
                 println!("qalaa-web {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -119,21 +244,18 @@ See docs/configuration.md for everything else.";
             }
             Cli::Unknown(a) => return Err(format!("unknown argument '{a}' (try --help)").into()),
         }
-        tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-            )
-            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-            .init();
+        init_logging(LogFormat::from_env()?);
 
         if let Some(user) = reset_user {
             return reset_2fa(&user).await;
         }
 
+        if let Some((old_file, new_file, check)) = rotation {
+            return rotate_key(&old_file, &new_file, check).await;
+        }
+
         let url = Secret::load("QALAA_DATABASE_URL")?;
-        // 32 random bytes, base64. From the environment or QALAA_SECRET_KEY_FILE, never argv.
-        let vault = SecretBox::from_secret(&Secret::load("QALAA_SECRET_KEY")?)?;
+        let vault = load_vault()?;
         let pool = qalaa_core::db::connect(&url).await?;
         qalaa_core::db::migrate(&pool).await?;
         web::load_appearance(&pool).await?;
@@ -242,6 +364,52 @@ mod tests {
             &["reset-2fa", "boss"],
             &["reset-2fa", "--user"],
             &["reset-2fa", "--user", "a", "b"],
+        ] {
+            assert!(matches!(parse_args(&args(bad)), Cli::Unknown(_)), "{bad:?}");
+        }
+        let rotate = |check| Cli::RotateKey {
+            old_file: "o".into(),
+            new_file: "n".into(),
+            check,
+        };
+        assert_eq!(
+            parse_args(&args(&["rotate-key", "--old-file", "o", "--new-file", "n"])),
+            rotate(false)
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "rotate-key",
+                "--check",
+                "--new-file",
+                "n",
+                "--old-file",
+                "o"
+            ])),
+            rotate(true)
+        );
+        for bad in [
+            &["rotate-key"][..],
+            &["rotate-key", "--old-file", "o"],
+            &["rotate-key", "--old-file", "o", "--new-file"],
+            &[
+                "rotate-key",
+                "--old-file",
+                "o",
+                "--new-file",
+                "n",
+                "--check",
+                "--check",
+            ],
+            &[
+                "rotate-key",
+                "--old-file",
+                "o",
+                "--old-file",
+                "p",
+                "--new-file",
+                "n",
+            ],
+            &["rotate-key", "--old-file", "o", "--new-file", "n", "extra"],
         ] {
             assert!(matches!(parse_args(&args(bad)), Cli::Unknown(_)), "{bad:?}");
         }

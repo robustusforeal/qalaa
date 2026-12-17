@@ -45,6 +45,7 @@ certificates ever come from another CA.
 The proxy's per-upstream status is not collected: the proxy does not keep one. A dead upstream
 shows up as a failing `app_health_ok`.
 
+The same samples are served to Prometheus at `GET /metrics` with a bearer API token. See [api.md](api.md#metrics-for-prometheus). The page lists server and app names, so keep the token private; a token limited to some apps cannot read it.
 ## Retention
 
 The `metrics` table has an index on `(target, at)`. Raw samples are kept 48 hours. Older ones
