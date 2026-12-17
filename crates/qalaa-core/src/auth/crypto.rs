@@ -115,18 +115,21 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    fn b64_key(byte: u8) -> Secret {
-        Secret::new(STANDARD.encode([byte; 32]))
+    fn fresh() -> [u8; 32] {
+        super::super::token::random_bytes::<32>().unwrap()
     }
 
     #[test]
     fn a_retired_key_opens_but_never_seals() {
-        let old = SecretBox::from_key_bytes(&[1; 32]).unwrap();
+        let (k_old, k_new) = (fresh(), fresh());
+        let old = SecretBox::from_key_bytes(&k_old).unwrap();
         let sealed_old = old.seal(b"before", b"a").unwrap();
-        let new = SecretBox::from_key_bytes(&[2; 32]).unwrap();
+        let new = SecretBox::from_key_bytes(&k_new).unwrap();
         assert!(new.open(&sealed_old, b"a").is_err());
 
-        let new = new.with_retired(&b64_key(1)).unwrap();
+        let new = new
+            .with_retired(&Secret::new(STANDARD.encode(k_old)))
+            .unwrap();
         assert_eq!(new.open(&sealed_old, b"a").unwrap(), b"before");
         // What the new box seals needs the new key: the old box cannot open it.
         let sealed_new = new.seal(b"after", b"a").unwrap();
@@ -136,30 +139,30 @@ mod tests {
 
     #[test]
     fn the_retired_list_takes_several_keys_and_refuses_a_bad_one() {
+        let (k1, k2, k3, current) = (fresh(), fresh(), fresh(), fresh());
         let list = Secret::new(format!(
             "{}, {}\n{}",
-            STANDARD.encode([3; 32]),
-            STANDARD.encode([4; 32]),
-            STANDARD.encode([5; 32])
+            STANDARD.encode(k1),
+            STANDARD.encode(k2),
+            STANDARD.encode(k3)
         ));
-        let boxed = SecretBox::from_key_bytes(&[9; 32])
+        let boxed = SecretBox::from_key_bytes(&current)
             .unwrap()
             .with_retired(&list)
             .unwrap();
-        let from_third = SecretBox::from_key_bytes(&[5; 32])
+        let from_third = SecretBox::from_key_bytes(&k3)
             .unwrap()
             .seal(b"x", b"")
             .unwrap();
         assert_eq!(boxed.open(&from_third, b"").unwrap(), b"x");
-        let short = STANDARD.encode([1; 16]);
+        let short = STANDARD.encode(super::super::token::random_bytes::<16>().unwrap());
         for bad in ["not base64!", short.as_str()] {
-            let r = SecretBox::from_key_bytes(&[9; 32])
+            let r = SecretBox::from_key_bytes(&current)
                 .unwrap()
                 .with_retired(&Secret::new(bad));
             assert!(r.is_err(), "{bad}");
         }
     }
-
     #[test]
     fn bad_key_length_is_refused() {
         assert!(

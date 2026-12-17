@@ -200,13 +200,15 @@ mod tests {
 
     #[test]
     fn a_token_is_masked_and_the_rest_stays() {
-        let out = redact(&format!("auth failed for {TOKEN} from 10.0.0.1"));
+        let line = format!("auth failed for {TOKEN} from 10.0.0.1");
+        let out = redact(&line);
         assert_eq!(out, "auth failed for qlk_[redacted] from 10.0.0.1");
     }
 
     #[test]
     fn a_signature_is_masked() {
-        let out = redact(&format!("bad signature {SIG}, ignoring"));
+        let line = format!("bad signature {SIG}, ignoring");
+        let out = redact(&line);
         assert_eq!(out, "bad signature sha256=[redacted], ignoring");
     }
 
@@ -224,7 +226,8 @@ mod tests {
 
     #[test]
     fn several_secrets_in_one_line_are_all_masked() {
-        let out = redact(&format!("{TOKEN} {SIG} https://u:p@h/x {TOKEN}"));
+        let line = format!("{TOKEN} {SIG} https://u:p@h/x {TOKEN}");
+        let out = redact(&line);
         assert_eq!(
             out,
             "qlk_[redacted] sha256=[redacted] https://[redacted]@h/x qlk_[redacted]"
@@ -251,7 +254,8 @@ mod tests {
 
     #[test]
     fn non_ascii_text_around_a_secret_survives() {
-        let out = redact(&format!("فشل {TOKEN} للمستخدم"));
+        let line = format!("فشل {TOKEN} للمستخدم");
+        let out = redact(&line);
         assert_eq!(out, "فشل qlk_[redacted] للمستخدم");
     }
 

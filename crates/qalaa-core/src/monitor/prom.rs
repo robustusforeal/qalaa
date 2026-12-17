@@ -367,8 +367,8 @@ mod tests {
         assert!(page.contains("qalaa_security_ok{server=\"main\"} 0\n"));
         assert!(page.contains("qalaa_job_ok{server=\"main\",app=\"web\"} 1\n"));
         // No domain, check name or job id is in the page.
-        for secret in ["example.com", "ssh", "ufw", "0000000007"] {
-            assert!(!page.contains(secret), "{secret}");
+        for word in ["example.com", "ssh", "ufw", "0000000007"] {
+            assert!(!page.contains(word), "{word}");
         }
     }
 
