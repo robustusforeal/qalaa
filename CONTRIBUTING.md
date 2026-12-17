@@ -42,7 +42,21 @@ cargo test --workspace -- --include-ignored
 
 ## What CI checks
 
-Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests and a secret scan. Run the commands above before you push.
+Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, `cargo deny` (licenses and sources) and a secret scan. The `Audit` workflow checks advisories separately. Run the commands above before you push.
+
+## Dependency checks
+
+Two jobs look at `Cargo.lock` and `Cargo.toml`. Neither needs anything installed on your machine.
+
+- **`deny` in the CI workflow** runs [`cargo deny`](https://github.com/EmbarkStudios/cargo-deny) with [`deny.toml`](deny.toml): every dependency must have a license on the allow list (Qalaa is AGPL-3.0-only, so permissive licenses and MPL-2.0 pass, strong copyleft does not) and must come from crates.io. Two versions of one crate only warn. To try it: `cargo install cargo-deny --locked` then `cargo deny check licenses bans sources`.
+- **The `Audit` workflow** runs `cargo audit --deny warnings` against the RustSec advisory database on every pull request and once a week. Any advisory fails it, unmaintained and unsound ones included.
+
+If a new dependency fails either job, first look for another crate. If none exists, the exception goes in the same pull request, with the reason next to it:
+
+- a license: an `exceptions` entry for that one crate in `deny.toml`;
+- an advisory: its id in `ignore` in `.cargo/audit.toml`, with a comment that says why it does not apply and when to remove it.
+
+A pull request that adds an exception without a reason is not merged.
 
 ## Rules for every change
 

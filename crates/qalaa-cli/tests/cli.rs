@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Every command against a small mock of the panel API on a local TCP port.
 
-use qalaa_cli::{CliError, Command, Config, Env, parse, run};
+use qalaa_cli::{CliError, Command, Config, Env, Store, parse, run};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -337,13 +337,20 @@ async fn login_saves_only_a_working_login_with_private_permissions() {
 
     let mut e = env(&bad, &c);
     e.dir = Some(dir.clone());
-    let cmd = Command::Login { url: None };
+    let cmd = Command::Login {
+        url: None,
+        store: Store::File,
+    };
     assert!(run(cmd, &e, FAST).await.is_err());
     assert!(!dir.join("credentials.json").exists());
 
     let mut e = env(&good, &c);
     e.dir = Some(dir.clone());
-    let out = run(Command::Login { url: None }, &e, FAST).await.unwrap();
+    let login = Command::Login {
+        url: None,
+        store: Store::File,
+    };
+    let out = run(login, &e, FAST).await.unwrap();
     assert!(!out.contains(&c));
     #[cfg(unix)]
     let file = dir.join("credentials.json");
@@ -386,6 +393,92 @@ async fn login_saves_only_a_working_login_with_private_permissions() {
             .unwrap_err();
         assert!(err.to_string().contains("other users"));
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn login_store_and_logout_are_parsed() {
+    let file = Command::Login {
+        url: None,
+        store: Store::File,
+    };
+    assert_eq!(parse(&args("login")).unwrap(), file);
+    assert_eq!(parse(&args("login --store file")).unwrap(), file);
+    assert_eq!(
+        parse(&args("login --store=keychain")).unwrap(),
+        Command::Login {
+            url: None,
+            store: Store::Keychain
+        }
+    );
+    assert!(parse(&args("login --store vault")).is_err());
+    assert!(parse(&args("login --store")).is_err());
+    assert_eq!(parse(&args("logout")).unwrap(), Command::Logout);
+    assert!(parse(&args("logout now")).is_err());
+}
+
+#[tokio::test]
+async fn a_login_file_from_an_older_version_still_works() {
+    let c = cred();
+    let dir = tmp_dir();
+    let good = mock(vec![("GET /api/v1/apps", vec![(200, APPS)])]).await;
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("credentials.json");
+    std::fs::write(
+        &file,
+        format!(r#"{{"url":"http://{}","token":"{c}"}}"#, good.addr),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let later = Env {
+        url: None,
+        token: None,
+        dir: Some(dir.clone()),
+    };
+    assert!(
+        run(Command::Apps { json: false }, &later, FAST)
+            .await
+            .is_ok()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Without the feature there is no keychain: the login falls back to the file, says so, and
+// `logout` removes it.
+#[cfg(not(feature = "keychain"))]
+#[tokio::test]
+async fn without_the_feature_a_keychain_login_uses_the_file_and_logout_removes_it() {
+    let c = cred();
+    let dir = tmp_dir();
+    let good = mock(vec![("GET /api/v1/apps", vec![(200, APPS)])]).await;
+    let mut e = env(&good, &c);
+    e.dir = Some(dir.clone());
+    let login = Command::Login {
+        url: None,
+        store: Store::Keychain,
+    };
+    let out = run(login, &e, FAST).await.unwrap();
+    assert!(!out.contains(&c));
+    assert!(out.contains("Saved in"), "{out}");
+    let later = Env {
+        url: None,
+        token: None,
+        dir: Some(dir.clone()),
+    };
+    assert!(
+        run(Command::Apps { json: false }, &later, FAST)
+            .await
+            .is_ok()
+    );
+    let out = run(Command::Logout, &later, FAST).await.unwrap();
+    assert!(!out.contains(&c));
+    assert!(!dir.join("credentials.json").exists());
+    let again = run(Command::Logout, &later, FAST).await.unwrap();
+    assert!(again.contains("No saved login"), "{again}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

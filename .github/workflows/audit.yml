@@ -1,0 +1,45 @@
+name: Audit
+
+# Checks Cargo.lock against the RustSec advisory database. Kept out of ci.yml so it never
+# slows the main check job, and so the weekly run does not repeat the whole test suite.
+on:
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Bump together with the cache key below.
+  CARGO_AUDIT_VERSION: 0.23.0
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Cache the cargo-audit binary
+        id: tool
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}
+
+      - name: Install cargo-audit (pinned)
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+
+      # Any advisory fails the job, warnings (unmaintained, unsound, yanked) included.
+      # The only way past a finding is an entry with a reason in .cargo/audit.toml.
+      - name: Audit Cargo.lock
+        run: cargo audit --deny warnings

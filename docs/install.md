@@ -56,7 +56,18 @@ The panel has its own SSH key. You do not create it by hand.
 2. Copy the command on that page and run it on the target server, as the SSH user you will use. It appends the panel's public key to `~/.ssh/authorized_keys`.
 3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. The server list shows the pinned fingerprint of each server.
 
-There is no rotate button yet. To replace the key, delete the key file on the panel host, open the key page again to create a new one, and authorize the new public key on every server.
+### Rotating the key
+
+The Owner can replace the key from the key page, without downtime:
+
+1. Open the key page and use **Create a new key**. The confirmation names how many servers use the current key. The new key is written next to the old one (`<key path>.next`); the old key keeps working.
+2. Run the command shown for the new key on every server.
+3. Press **Test the connection to each server**. Each server answers: accepted, key refused, host key refused or unreachable.
+4. Press **Switch to the new key**. The panel tests every server again and switches only if all accept the new key, then keeps the old key as `<key path>.previous`. If any server refuses, the old key stays active. The Owner can tick the override box to switch anyway; those servers are unreachable until the key is authorized on them.
+
+**Discard the new key** removes a waiting key. Every step needs the Owner and a recent re-authentication, and creating, testing, switching and discarding are written to the audit log (counts only, never the key).
+
+A key stored with a passphrase works too: see `QALAA_SSH_KEY_PASSPHRASE_FILE` in [configuration.md](configuration.md). A new key created while it is set is stored with the same passphrase.
 
 If you put a reverse proxy in front, add `QALAA_TRUST_PROXY=true` to the env file only when that proxy always sets `X-Forwarded-For`.
 

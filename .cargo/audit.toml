@@ -1,0 +1,21 @@
+# Read by `cargo audit` (CI workflow "Audit"). Every ignored advisory needs a reason and
+# a way out. See CONTRIBUTING.md, "Dependency checks". Only "unmaintained" notices are
+# ignored here; vulnerabilities stay denied.
+
+[advisories]
+ignore = [
+    # derivative 2.2.0: unmaintained notice. Pulled in by pingora-core and pingora-load-balancing (qalaa-proxy). Remove when pingora drops it.
+    "RUSTSEC-2024-0388",
+    # paste 1.0.15: unmaintained notice. Pulled in by the leptos crates (leptos, reactive_graph, tachys, either_of). Remove when leptos drops it.
+    "RUSTSEC-2024-0436",
+    # chrono: unmaintained notice. Pulled in by pingora-core (qalaa-proxy). Remove when pingora moves on.
+    "RUSTSEC-2026-0543",
+    # unsafe-libyaml: unmaintained notice. Pulled in by serde_yaml, itself used by pingora-core.
+    "RUSTSEC-2024-0449",
+    # zbus_names, zvariant, zvariant_derive: unmaintained notices. Pulled in by zbus through
+    # secret-service, a keyring backend that only the optional qalaa-cli `keychain` feature
+    # could use (it is in the lock file, not in default builds). Remove when keyring moves on.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
+]

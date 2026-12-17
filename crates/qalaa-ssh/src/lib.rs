@@ -8,6 +8,7 @@ mod build;
 mod buildcmd;
 mod cmd;
 mod dbcmd;
+mod keyload;
 mod logs;
 mod monitor;
 mod opscmd;
@@ -24,15 +25,19 @@ use qalaa_core::deploy::{ContainerSpec, HealthTarget};
 use qalaa_core::runtime::{Health, Runtime, RuntimeError};
 use russh::ChannelMsg;
 use russh::client::{self, Handler};
-use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
+use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 
 pub use adopt::{InspectError, Inspected};
 pub use cmd::{LOG_TAIL_DEFAULT, LOG_TAIL_MAX, parse_tail, valid_container};
 pub use dbcmd::{DbRun, StartError};
+pub use keyload::{KEY_NEEDS_PASSPHRASE, KEY_WRONG_PASSPHRASE};
 pub use logs::LogText;
 pub use monitor::Discovered;
 pub use opscmd::{JobResult, REMOVE_CHUNK, StepResult};
-pub use panelkey::{DEFAULT_PANEL_KEY, PanelKey, ensure_panel_key};
+pub use panelkey::{
+    DEFAULT_PANEL_KEY, PanelKey, create_staged_key, discard_staged_key, ensure_panel_key,
+    previous_path, staged_path, staged_public_line, switch_to_staged_key,
+};
 pub use pin::{HostKeyError, verify_pin};
 pub use target::is_forbidden_target;
 pub use tty::TtyIn;
@@ -45,6 +50,10 @@ pub struct SshTarget {
     pub user: String,
     pub pinned_fingerprint: String,
 }
+
+/// The text of the error a server gives when it does not accept the key. Callers compare
+/// against it to tell a refused key from an unreachable host.
+pub const AUTH_REJECTED: &str = "authentication rejected";
 
 /// Private key location. The passphrase, if any, is read from a file, never argv.
 #[derive(Debug, Clone)]
@@ -200,12 +209,7 @@ impl SshDocker {
     ) -> Result<(client::Handle<PinnedHandler>, russh::Channel<client::Msg>), RuntimeError> {
         // The one place every command, log stream and terminal dials from.
         qalaa_core::egress::check().map_err(|m| RuntimeError::Connection(m.into()))?;
-        let passphrase = match &self.keys.passphrase_file {
-            Some(p) => Some(read_trimmed(p)?),
-            None => None,
-        };
-        let key = load_secret_key(&self.keys.private_key, passphrase.as_deref())
-            .map_err(|e| RuntimeError::Connection(format!("private key: {e}")))?;
+        let key = keyload::load_private_key(&self.keys)?;
 
         let config = Arc::new(client::Config {
             inactivity_timeout: Some(limit),
@@ -227,7 +231,7 @@ impl SshDocker {
             .await
             .map_err(|e| RuntimeError::Connection(e.to_string()))?;
         if !auth.success() {
-            return Err(RuntimeError::Connection("authentication rejected".into()));
+            return Err(RuntimeError::Connection(AUTH_REJECTED.into()));
         }
 
         let channel = session

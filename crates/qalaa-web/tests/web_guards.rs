@@ -175,6 +175,10 @@ async fn viewer_gets_403_on_every_write() {
         (format!("/servers/{id}/builder"), "on=1".to_owned()),
         ("/registries".to_owned(), "host=ghcr.io".to_owned()),
         (format!("/registries/{id}/delete"), String::new()),
+        ("/servers/key/new".to_owned(), "confirm=yes".to_owned()),
+        ("/servers/key/test".to_owned(), String::new()),
+        ("/servers/key/switch".to_owned(), "force=yes".to_owned()),
+        ("/servers/key/discard".to_owned(), String::new()),
     ];
     for (path, body) in writes {
         assert_eq!(
@@ -196,6 +200,22 @@ async fn viewer_gets_403_on_every_write() {
                 Request::get(path).body(Body::empty()).unwrap()
             )
             .await,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_the_owner_may_rotate_the_panel_key() {
+    for path in [
+        "/servers/key/new",
+        "/servers/key/test",
+        "/servers/key/switch",
+        "/servers/key/discard",
+    ] {
+        assert_eq!(
+            status(as_role(Role::Admin), post(path, "confirm=yes")).await,
             StatusCode::FORBIDDEN,
             "{path}"
         );

@@ -30,7 +30,32 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 enum Status {
     Online(String),
     HostKeyRefused,
+    KeyNeedsPassphrase,
+    KeyWrongPassphrase,
     Unreachable,
+}
+
+/// The file with the passphrase of the SSH keys (`QALAA_SSH_KEY_PASSPHRASE_FILE`), set once
+/// at start. A global because `docker_of` is called from every worker and page, and the
+/// passphrase belongs to the panel, not to one server.
+static PASSPHRASE_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(super) fn set_passphrase_file(path: Option<&std::path::Path>) {
+    if let Some(p) = path {
+        let _ = PASSPHRASE_FILE.set(p.to_path_buf());
+    }
+}
+
+pub(super) fn passphrase_file() -> Option<PathBuf> {
+    PASSPHRASE_FILE.get().cloned()
+}
+
+/// The key file at `private_key`, with the passphrase file when one is configured.
+pub(super) fn key_files(private_key: PathBuf) -> KeyFiles {
+    KeyFiles {
+        private_key,
+        passphrase_file: passphrase_file(),
+    }
 }
 
 /// The pinned SSH connection for a stored server.
@@ -42,10 +67,7 @@ pub fn docker_of(rec: &ServerRecord) -> SshDocker {
             user: rec.ssh_user.clone(),
             pinned_fingerprint: rec.host_key_fingerprint.clone(),
         },
-        KeyFiles {
-            private_key: PathBuf::from(&rec.ssh_key_path),
-            passphrase_file: None,
-        },
+        key_files(PathBuf::from(&rec.ssh_key_path)),
     )
 }
 
@@ -54,6 +76,14 @@ async fn check_status(rec: ServerRecord) -> Status {
     match tokio::time::timeout(STATUS_TIMEOUT, docker.engine_version()).await {
         Ok(Ok(v)) => Status::Online(v),
         Ok(Err(RuntimeError::HostKey(_))) => Status::HostKeyRefused,
+        Ok(Err(RuntimeError::Connection(m))) if m.starts_with(qalaa_ssh::KEY_NEEDS_PASSPHRASE) => {
+            tracing::warn!("status check for {}: {m}", rec.name);
+            Status::KeyNeedsPassphrase
+        }
+        Ok(Err(RuntimeError::Connection(m))) if m.starts_with(qalaa_ssh::KEY_WRONG_PASSPHRASE) => {
+            tracing::warn!("status check for {}: {m}", rec.name);
+            Status::KeyWrongPassphrase
+        }
         Ok(Err(e)) => {
             tracing::warn!("status check failed for {}: {e}", rec.name);
             Status::Unreachable
@@ -66,6 +96,8 @@ fn status_cell(l: Locale, s: &Status) -> String {
     match s {
         Status::Online(v) => format!("{} ({})", esc(&t(l, "servers.status.online")), esc(v)),
         Status::HostKeyRefused => esc(&t(l, "servers.status.hostkey")),
+        Status::KeyNeedsPassphrase => esc(&t(l, "servers.status.key_passphrase_missing")),
+        Status::KeyWrongPassphrase => esc(&t(l, "servers.status.key_passphrase_wrong")),
         Status::Unreachable => esc(&t(l, "servers.status.unreachable")),
     }
 }
@@ -427,6 +459,8 @@ pub async fn confirm_post(
             "",
         );
     }
+    // Not while a key rotation tests or switches: that list must not change under it.
+    let _rotation = st.key_rotation.lock().await;
     match store::add_server(&st.pool, &rec).await {
         Ok(true) => {
             audit(&st, who(a), actions::SERVER_ADD, &resource, Outcome::Success, serde_json::json!({ "host": rec.host, "port": rec.port, "fingerprint": rec.host_key_fingerprint })).await;
@@ -672,6 +706,7 @@ pub async fn edit_confirm_post(
             Some(&f),
         );
     }
+    let _rotation = st.key_rotation.lock().await;
     let saved = store::update_server_target(
         &st.pool,
         &old,
@@ -749,8 +784,14 @@ pub async fn key_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) 
         )
         .await;
     }
+    // Rotation is the Owner's: the same role that may restore backups.
+    let rotation = if policy::allowed(a.info.role, Action::RestoreBackups) {
+        super::key_rotate::section_for(&st, &cx).await
+    } else {
+        String::new()
+    };
     let body = format!(
-        "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><pre dir=\"ltr\"><code>{}</code></pre><p><a href=\"/servers/new\">{}</a></p>",
+        "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><pre dir=\"ltr\"><code>{}</code></pre><p><a href=\"/servers/new\">{}</a></p>{rotation}",
         esc(&t(l, "servers.key_intro")),
         esc(&key.public_line),
         esc(&t(l, "servers.key_command")),

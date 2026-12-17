@@ -70,7 +70,8 @@ pub fn safe_next(next: &str) -> &str {
     let ok = (next.starts_with("/terminal")
         || next.starts_with("/backups/files/")
         || (next.starts_with("/servers/") && next.ends_with("/recover"))
-        || next == "/users")
+        || next == "/users"
+        || next == "/servers/key")
         && next.len() <= 300
         && !next.contains("//")
         && !next.contains("..")
@@ -907,6 +908,7 @@ mod tests {
             "/terminal-sessions".to_owned(),
             format!("/terminal-sessions/{id}"),
             format!("/servers/{id}/recover"),
+            "/servers/key".to_owned(),
         ];
         for n in &ok {
             assert_eq!(safe_next(n), n);
