@@ -36,9 +36,24 @@ fn request_host(req: &RequestHeader) -> String {
         .get("host")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
-        .or_else(|| req.uri.host().map(str::to_owned))
+        .or_else(|| target_authority(req.raw_path()))
         .unwrap_or_default();
     normalize_host(&raw)
+}
+
+/// The authority of an absolute-form request target (`http://user@host:port/path`) with
+/// the userinfo removed. Pingora keeps that authority in the raw target only, not in the
+/// parsed `Uri`. Anything that is not `http://` or `https://` gives `None`.
+fn target_authority(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let rest = ["http://", "https://"].into_iter().find_map(|scheme| {
+        text.get(..scheme.len())
+            .filter(|head| head.eq_ignore_ascii_case(scheme))
+            .map(|_| &text[scheme.len()..])
+    })?;
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 async fn respond(
@@ -373,4 +388,77 @@ pub fn run(
     server.add_service(http);
     server.add_service(https);
     server.run_forever()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(target: &[u8], host: Option<&str>) -> RequestHeader {
+        let mut req = RequestHeader::build("GET", target, None).unwrap();
+        if let Some(h) = host {
+            req.insert_header("Host", h).unwrap();
+        }
+        req
+    }
+
+    #[test]
+    fn host_header_is_used() {
+        assert_eq!(
+            request_host(&request(b"/", Some("app.example.com"))),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn host_header_port_is_dropped() {
+        assert_eq!(
+            request_host(&request(b"/", Some("app.example.com:8443"))),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn host_header_is_lower_cased() {
+        assert_eq!(
+            request_host(&request(b"/", Some("App.Example.COM"))),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn absolute_uri_is_used_when_there_is_no_host_header() {
+        assert_eq!(
+            request_host(&request(b"https://Api.Example.com:9000/x", None)),
+            "api.example.com"
+        );
+    }
+
+    #[test]
+    fn target_authority_drops_userinfo_and_stops_at_the_path_end() {
+        assert_eq!(
+            request_host(&request(b"http://user:pw@Shop.Example.com?x=1", None)),
+            "shop.example.com"
+        );
+        assert_eq!(
+            request_host(&request(b"http://a.example.com/p@q", None)),
+            "a.example.com"
+        );
+    }
+
+    #[test]
+    fn host_header_wins_over_the_uri_authority() {
+        assert_eq!(
+            request_host(&request(
+                b"https://other.example.com/",
+                Some("app.example.com")
+            )),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn neither_host_nor_authority_gives_an_empty_string() {
+        assert_eq!(request_host(&request(b"/", None)), "");
+    }
 }

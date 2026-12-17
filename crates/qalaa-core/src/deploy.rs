@@ -186,6 +186,10 @@ fn valid_env_key(k: &str) -> bool {
 
 /// Parses `KEY=value` lines. Blank lines and `#` comments are skipped. A value may hold
 /// anything except a line break or a NUL, because the env file is one entry per line.
+///
+/// Not shell syntax: the text after the first `=` is kept verbatim, so quotes stay in the
+/// value (`A="x y"` gives `"x y"` with its quotes), a leading `export ` is refused (the key
+/// would hold a space) and a repeated key is refused.
 pub fn parse_env(text: &str) -> Result<Vec<(String, String)>, &'static str> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
@@ -237,6 +241,56 @@ mod tests {
     use crate::i18n::{AR_JSON, EN_JSON, parse};
 
     const GOOD: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn env(text: &str) -> Result<Vec<(String, String)>, &'static str> {
+        parse_env(text)
+    }
+
+    fn pair(k: &str, v: &str) -> (String, String) {
+        (k.to_owned(), v.to_owned())
+    }
+
+    #[test]
+    fn parse_env_keeps_quotes_in_the_value() {
+        assert_eq!(env("A=\"a b\""), Ok(vec![pair("A", "\"a b\"")]));
+        assert_eq!(env("A='x'"), Ok(vec![pair("A", "'x'")]));
+    }
+
+    #[test]
+    fn parse_env_refuses_a_leading_export() {
+        assert_eq!(env("export A=1"), Err("apps.invalid.env"));
+    }
+
+    #[test]
+    fn parse_env_splits_on_the_first_equals_only() {
+        assert_eq!(env("A=b=c=="), Ok(vec![pair("A", "b=c==")]));
+    }
+
+    #[test]
+    fn parse_env_allows_an_empty_value() {
+        assert_eq!(env("A="), Ok(vec![pair("A", "")]));
+    }
+
+    #[test]
+    fn parse_env_refuses_a_duplicate_key() {
+        assert_eq!(env("A=1\nA=2"), Err("apps.invalid.env"));
+    }
+
+    #[test]
+    fn parse_env_accepts_crlf_line_ends() {
+        assert_eq!(
+            env("A=1\r\nB=2\r\n"),
+            Ok(vec![pair("A", "1"), pair("B", "2")])
+        );
+    }
+
+    #[test]
+    fn parse_env_value_limit_is_4096_bytes() {
+        let ok = format!("A={}", "x".repeat(4096));
+        let too_long = format!("A={}", "x".repeat(4097));
+        assert!(env(&ok).is_ok());
+        assert_eq!(env(&too_long), Err("apps.invalid.env"));
+    }
 
     #[test]
     fn digest_accepts_only_sha256_and_64_lowercase_hex() {

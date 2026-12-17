@@ -39,5 +39,9 @@ totp-rs = { version = "6.0.0", features = ["otpauth"], optional = true }
 # through rustls and sqlx; no hand-written cryptography.
 ring = { version = "0.17.14", optional = true }
 
+[dev-dependencies]
+# Property tests for the cron, CIDR and backup stream code.
+proptest = { version = "1", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true

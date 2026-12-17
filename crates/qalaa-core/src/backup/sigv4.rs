@@ -191,6 +191,31 @@ mod tests {
         assert_eq!(amz_date(-1), "19691231T235959Z");
     }
 
+    #[test]
+    fn civil_gives_literal_dates_across_leap_days() {
+        for (days, want) in [
+            (0, (1970, 1, 1)),
+            (11_016, (2000, 2, 29)),
+            (47_540, (2100, 2, 28)),
+            (47_541, (2100, 3, 1)),
+            (20_088, (2024, 12, 31)),
+            (20_089, (2025, 1, 1)),
+            (-1, (1969, 12, 31)),
+        ] {
+            assert_eq!(civil(days), want, "{days}");
+        }
+    }
+
+    #[test]
+    fn day_stamp_flips_exactly_at_utc_midnight() {
+        assert_eq!(day_stamp(1_735_689_599), "20241231");
+        assert_eq!(day_stamp(1_735_689_600), "20250101");
+        assert_eq!(day_stamp(951_782_400), "20000229");
+        assert_eq!(day_stamp(951_782_399), "20000228");
+        assert_eq!(day_stamp(4_107_456_000), "21000228");
+        assert_eq!(day_stamp(4_107_542_400), "21000301");
+    }
+
     fn random_secret() -> String {
         let mut k = [0u8; 24];
         getrandom::fill(&mut k).unwrap();

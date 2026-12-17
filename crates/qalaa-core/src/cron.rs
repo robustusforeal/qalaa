@@ -374,3 +374,95 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// One field as text plus the set of values it must allow (bit n is value n), built
+    /// without the parser so the two can disagree.
+    fn field_spec(lo: u32, hi: u32) -> impl Strategy<Value = (String, u64)> {
+        let bits = |from: u32, to: u32, step: u32| {
+            (from..=to)
+                .step_by(step as usize)
+                .fold(0u64, |acc, v| acc | (1u64 << v))
+        };
+        let item = (0..5u8, lo..=hi, lo..=hi, 1..=hi).prop_map(move |(kind, x, y, s)| {
+            let (a, b) = (x.min(y), x.max(y));
+            match kind {
+                0 => ("*".to_owned(), bits(lo, hi, 1)),
+                1 => (x.to_string(), 1u64 << x),
+                2 => (format!("{a}-{b}"), bits(a, b, 1)),
+                3 => (format!("*/{s}"), bits(lo, hi, s)),
+                _ => (format!("{a}-{b}/{s}"), bits(a, b, s)),
+            }
+        });
+        // Two items at most keep the whole expression under the 100 byte limit.
+        prop::collection::vec(item, 1..=2).prop_map(|items| {
+            let text = items
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            (text, items.iter().fold(0u64, |acc, (_, b)| acc | b))
+        })
+    }
+
+    fn has(bits: u64, n: u32) -> bool {
+        bits & (1u64 << n) != 0
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn next_after_is_later_aligned_and_matches_every_field(
+            fields in (
+                field_spec(0, 59),
+                field_spec(0, 23),
+                field_spec(1, 31),
+                field_spec(1, 12),
+                field_spec(0, 7),
+            ),
+            after in 0i64..4_102_444_800,
+        ) {
+            let (min, hour, dom, month, dow) = fields;
+            let text = format!("{} {} {} {} {}", min.0, hour.0, dom.0, month.0, dow.0);
+            let cron = Cron::parse(&text).unwrap();
+            // Some expressions (the 31st of February) never run; then there is nothing to check.
+            if let Some(at) = cron.next_after(after) {
+                prop_assert!(at > after);
+                prop_assert_eq!(at % 60, 0);
+                let day = at.div_euclid(86_400);
+                let secs = at.rem_euclid(86_400);
+                let (_, m, d) = civil_from_days(day);
+                // Sunday is 0 and 7 alike.
+                let wd = u32::try_from((day + 4).rem_euclid(7)).unwrap();
+                let dow_bits = (dow.1 | (dow.1 >> 7)) & 0x7f;
+                prop_assert!(has(min.1, u32::try_from(secs % 3600 / 60).unwrap()));
+                prop_assert!(has(hour.1, u32::try_from(secs / 3600).unwrap()));
+                prop_assert!(has(month.1, m));
+                let (dom_ok, dow_ok) = (has(dom.1, d), has(dow_bits, wd));
+                let day_ok = match (dom.0 == "*", dow.0 == "*") {
+                    (true, true) => true,
+                    (true, false) => dow_ok,
+                    (false, true) => dom_ok,
+                    (false, false) => dom_ok || dow_ok,
+                };
+                prop_assert!(day_ok);
+            }
+        }
+
+        #[test]
+        fn parse_never_panics_on_arbitrary_text(text in ".*") {
+            let _ = Cron::parse(&text);
+        }
+
+        #[test]
+        fn parse_never_panics_on_cron_like_text(text in "[0-9*,/ -]{0,60}") {
+            let _ = Cron::parse(&text);
+        }
+    }
+}

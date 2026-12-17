@@ -115,7 +115,7 @@
   "apps.field.digest": "Image digest (sha256: followed by 64 hex characters)",
   "apps.field.port": "Internal port of the app",
   "apps.field.health": "Health check path",
-  "apps.field.env": "Environment variables, one KEY=value per line. Values are stored encrypted and are never shown again.",
+  "apps.field.env": "Environment variables, one KEY=value per line. Quotes are kept as part of the value, and a line that starts with `export ` is refused. Values are stored encrypted and are never shown again.",
   "apps.detail.history": "Deploy history",
   "apps.detail.no_history": "No deploys yet",
   "apps.invalid.name": "The app name is not valid. Use lowercase letters, digits and hyphens, and start with a letter.",

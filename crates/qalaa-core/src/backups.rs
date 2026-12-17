@@ -1203,6 +1203,65 @@ pub async fn prune_audit(pool: &PgPool, keep_days: i32) -> Result<i64, sqlx::Err
 mod tests {
     use super::*;
 
+    const KEY_TIME: i64 = 1_735_689_600; // 2025-01-01T00:00:00Z
+
+    fn key_ids() -> (Uuid, Uuid) {
+        (
+            Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+            Uuid::from_u128(0xfedc_ba98_7654_3210_fedc_ba98_7654_3210),
+        )
+    }
+
+    fn key_text_is_safe(key: &str) -> bool {
+        !key.contains("..")
+            && !key.contains("//")
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '.'))
+    }
+
+    #[test]
+    fn backup_object_key_is_pinned() {
+        let (target, backup) = key_ids();
+        let key = backup_object_key(target, backup, KEY_TIME);
+        assert_eq!(
+            key,
+            "backups/01234567-89ab-cdef-0123-456789abcdef/20250101-fedcba98-7654-3210-fedc-ba9876543210.qbk"
+        );
+        assert!(key_text_is_safe(&key));
+    }
+
+    #[test]
+    fn backup_context_is_pinned_and_differs_per_backup() {
+        let (_, backup) = key_ids();
+        let mut want = b"backup:".to_vec();
+        want.extend_from_slice(&[
+            0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
+            0x32, 0x10,
+        ]);
+        assert_eq!(backup_context(backup), want);
+        assert_ne!(
+            backup_context(Uuid::from_u128(1)),
+            backup_context(Uuid::from_u128(2))
+        );
+    }
+
+    #[test]
+    fn audit_object_key_is_pinned() {
+        let key = audit_object_key(5, 9, KEY_TIME);
+        assert_eq!(key, "audit/20250101-5-9.jsonl.gz.qbk");
+        assert!(key_text_is_safe(&key));
+    }
+
+    #[test]
+    fn audit_context_is_pinned_and_differs_per_range() {
+        let mut want = b"audit-export:".to_vec();
+        want.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2]);
+        assert_eq!(audit_context(1, 2), want);
+        assert_ne!(audit_context(1, 2), audit_context(1, 3));
+        assert_ne!(audit_context(1, 2), audit_context(2, 2));
+    }
+
     fn input() -> TargetInput {
         TargetInput {
             app_id: Uuid::nil(),

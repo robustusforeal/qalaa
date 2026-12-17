@@ -1011,3 +1011,131 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cidr_props {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn a4(n: u32) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(n))
+    }
+
+    fn a6(n: u128) -> IpAddr {
+        IpAddr::V6(Ipv6Addr::from(n))
+    }
+
+    fn mask4(prefix: u8) -> u32 {
+        if prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - u32::from(prefix))
+        }
+    }
+
+    fn mask6(prefix: u8) -> u128 {
+        if prefix == 0 {
+            0
+        } else {
+            u128::MAX << (128 - u32::from(prefix))
+        }
+    }
+
+    fn block4(ip: u32, prefix: u8) -> Cidr {
+        Cidr::parse(&format!("{}/{prefix}", Ipv4Addr::from(ip))).unwrap()
+    }
+
+    fn block6(ip: u128, prefix: u8) -> Cidr {
+        Cidr::parse(&format!("{}/{prefix}", Ipv6Addr::from(ip))).unwrap()
+    }
+
+    /// `contains` reads an address of the `::ffff:a.b.c.d` form as the IPv4 address, so a
+    /// block or probe in that range is a different case from the plain IPv6 ones below.
+    fn is_plain_v6(n: u128) -> bool {
+        a6(n).to_canonical().is_ipv6()
+    }
+
+    fn any_cidr() -> impl Strategy<Value = Cidr> {
+        prop_oneof![
+            (any::<u32>(), 0u8..=32).prop_map(|(ip, p)| block4(ip, p)),
+            (any::<u128>(), 0u8..=128).prop_map(|(ip, p)| block6(ip, p)),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn v4_block_holds_its_ends_and_not_the_neighbours(ip in any::<u32>(), prefix in 0u8..=32) {
+            let net = ip & mask4(prefix);
+            let last = net | !mask4(prefix);
+            let block = block4(ip, prefix);
+            prop_assert!(block.contains(a4(ip)));
+            prop_assert!(block.contains(a4(net)));
+            prop_assert!(block.contains(a4(last)));
+            if net > 0 {
+                prop_assert!(!block.contains(a4(net - 1)));
+            }
+            if last < u32::MAX {
+                prop_assert!(!block.contains(a4(last + 1)));
+            }
+            prop_assert_eq!(String::from(block), format!("{}/{prefix}", Ipv4Addr::from(net)));
+        }
+
+        #[test]
+        fn v6_block_holds_its_ends_and_not_the_neighbours(ip in any::<u128>(), prefix in 0u8..=128) {
+            let net = ip & mask6(prefix);
+            let last = net | !mask6(prefix);
+            prop_assume!(is_plain_v6(ip) && is_plain_v6(net) && is_plain_v6(last));
+            let block = block6(ip, prefix);
+            prop_assert!(block.contains(a6(ip)));
+            prop_assert!(block.contains(a6(net)));
+            prop_assert!(block.contains(a6(last)));
+            if net > 0 {
+                prop_assert!(!block.contains(a6(net - 1)));
+            }
+            if last < u128::MAX {
+                prop_assert!(!block.contains(a6(last + 1)));
+            }
+            prop_assert_eq!(String::from(block), format!("{}/{prefix}", Ipv6Addr::from(net)));
+        }
+
+        #[test]
+        fn a_block_never_matches_the_other_family(
+            ip4 in any::<u32>(),
+            ip6 in any::<u128>(),
+            p4 in 0u8..=32,
+            p6 in 0u8..=128,
+        ) {
+            prop_assume!(is_plain_v6(ip6));
+            prop_assert!(!block4(ip4, p4).contains(a6(ip6)));
+            prop_assert!(!block6(ip6, p6).contains(a4(ip4)));
+        }
+
+        #[test]
+        fn mask_never_panics_and_keeps_the_family(
+            ip4 in any::<u32>(),
+            ip6 in any::<u128>(),
+            p4 in 0u8..=32,
+            p6 in 0u8..=128,
+        ) {
+            prop_assert_eq!(mask(a4(ip4), p4), a4(ip4 & mask4(p4)));
+            prop_assert_eq!(mask(a6(ip6), p6), a6(ip6 & mask6(p6)));
+        }
+
+        #[test]
+        fn a_list_survives_text_and_back(list in prop::collection::vec(any_cidr(), 0..8)) {
+            prop_assert_eq!(parse_cidr_list(&cidr_list_text(&list)), Ok(list));
+        }
+    }
+
+    #[test]
+    fn mask_handles_the_shortest_and_longest_prefix() {
+        let (v4, v6) = (0xc0a8_0102_u32, (0x2001_0db8_u128 << 96) | 1);
+        assert_eq!(mask(a4(v4), 0), a4(0));
+        assert_eq!(mask(a4(v4), 32), a4(v4));
+        assert_eq!(mask(a6(v6), 0), a6(0));
+        assert_eq!(mask(a6(v6), 128), a6(v6));
+    }
+}

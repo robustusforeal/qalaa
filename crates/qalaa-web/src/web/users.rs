@@ -873,3 +873,28 @@ pub async fn accept_post(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_can_grant_admin_and_viewer_only() {
+        assert_eq!(invitable("admin"), Some(Role::Admin));
+        assert_eq!(invitable("viewer"), Some(Role::Viewer));
+    }
+
+    #[test]
+    fn invite_can_never_grant_owner() {
+        assert_eq!(invitable("owner"), None);
+        assert_eq!(invitable("OWNER"), None);
+        assert_eq!(invitable("Owner"), None);
+    }
+
+    #[test]
+    fn invite_refuses_blank_and_unknown_roles() {
+        for raw in ["", " ", " admin", "admin ", "Admin", "root", "superuser"] {
+            assert_eq!(invitable(raw), None, "{raw:?}");
+        }
+    }
+}

@@ -16,7 +16,9 @@ parser is our own and reads only the documented JSON shapes below. Open **Apps**
 The input is limited to 1 MiB and 200 entries. The preview hands the plan to the apply step as a
 sealed field (AES-GCM with `QALAA_SECRET_KEY`, bound to your user, valid for 15 minutes), so the
 apply step trusts only what the preview computed and the page never echoes the file back.
-Env values are sealed into the app exactly like values typed in the panel.
+Env values are sealed into the app exactly like values typed in the panel. The text is not shell
+syntax: everything after the first `=` is kept as typed, so quotes stay part of the value, and a
+line that starts with `export ` is refused.
 
 ## Repeating an import
 

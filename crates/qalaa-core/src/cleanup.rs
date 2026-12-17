@@ -540,6 +540,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tag_ok_length_bounds() {
+        assert!(!tag_ok(""));
+        assert!(tag_ok(&"a".repeat(128)));
+        assert!(!tag_ok(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn tag_ok_leading_character() {
+        assert!(!tag_ok(".x"));
+        assert!(!tag_ok("-x"));
+        assert!(tag_ok("_x"));
+        assert!(tag_ok("0x"));
+    }
+
+    #[test]
+    fn tag_ok_accepts_real_tags() {
+        assert!(tag_ok("latest"));
+        assert!(tag_ok("v1.2.3-rc.1"));
+        assert!(tag_ok("a_b-c.d"));
+    }
+
+    #[test]
+    fn tag_ok_refuses_each_unsafe_character() {
+        for bad in [
+            "a:b", "a/b", "a b", "a\"b", "a'b", "a\nb", "a\tb", "a$b", "é",
+        ] {
+            assert!(!tag_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn normalize_repo_strips_docker_hub_prefixes() {
+        assert_eq!(normalize_repo("docker.io/library/nginx"), "nginx");
+        assert_eq!(normalize_repo("index.docker.io/library/nginx"), "nginx");
+        assert_eq!(normalize_repo("docker.io/acme/web"), "acme/web");
+        assert_eq!(normalize_repo("library/a/b"), "library/a/b");
+        assert_eq!(normalize_repo("ghcr.io/acme/web"), "ghcr.io/acme/web");
+    }
+
     fn d(c: char) -> String {
         format!("sha256:{}", c.to_string().repeat(64))
     }

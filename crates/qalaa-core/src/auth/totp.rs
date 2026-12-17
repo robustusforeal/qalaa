@@ -130,6 +130,54 @@ mod tests {
         assert!(url.contains("issuer=Qalaa"));
     }
 
+    fn decode_base32(text: &str) -> Vec<u8> {
+        let mut bits = 0u32;
+        let mut have = 0;
+        let mut out = Vec::new();
+        for c in text.bytes() {
+            let v = BASE32.iter().position(|&a| a == c).expect("alphabet") as u32;
+            bits = (bits << 5) | v;
+            have += 5;
+            if have >= 8 {
+                have -= 8;
+                out.push((bits >> have) as u8);
+                bits &= (1 << have) - 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn secret_base32_matches_rfc4648_vectors_without_padding() {
+        for (raw, want) in [
+            (&b"f"[..], "MY"),
+            (b"fo", "MZXQ"),
+            (b"foo", "MZXW6"),
+            (b"foob", "MZXW6YQ"),
+            (b"fooba", "MZXW6YTB"),
+            (b"foobar", "MZXW6YTBOI"),
+        ] {
+            assert_eq!(secret_base32(raw), want);
+        }
+    }
+
+    #[test]
+    fn secret_base32_of_twenty_bytes_is_upper_case_and_decodes_back() {
+        let text = secret_base32(SECRET);
+        assert_eq!(text, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        assert!(!text.contains('='));
+        assert_eq!(text, text.to_uppercase());
+        assert_eq!(decode_base32(&text), SECRET);
+        let fresh = new_secret().unwrap();
+        assert_eq!(decode_base32(&secret_base32(&fresh)), fresh);
+    }
+
+    #[test]
+    fn otpauth_url_carries_the_shown_secret_text() {
+        let url = otpauth_url(SECRET, "alice").unwrap();
+        assert!(url.contains(&format!("secret={}", secret_base32(SECRET))));
+    }
+
     #[test]
     fn ten_distinct_recovery_codes_hash_normalized() {
         let codes = new_recovery_codes().unwrap();
