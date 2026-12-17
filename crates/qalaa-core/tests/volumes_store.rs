@@ -132,6 +132,30 @@ async fn the_same_docker_volume_cannot_belong_to_two_apps() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_managed_database_row_is_not_an_app_for_volumes_or_delete() {
+    let pool = pool().await;
+    let (app, server) = new_app(&pool, &[]).await;
+    assert!(!volumes_store::is_database(&pool, app).await.unwrap());
+    sqlx::query(
+        "INSERT INTO managed_databases (app_id, engine, container) VALUES ($1, 'postgres', 'qalaa-db-t')",
+    )
+    .bind(app)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(volumes_store::is_database(&pool, app).await.unwrap());
+    assert_eq!(
+        volumes_store::add(&pool, app, "data", "/data")
+            .await
+            .unwrap(),
+        AddOutcome::NoApp
+    );
+    assert!(!volumes_store::delete_app(&pool, app, None).await.unwrap());
+    drop_server(&pool, server).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn deleting_the_app_removes_its_volume_rows() {
     let pool = pool().await;
     let (app, server) = new_app(&pool, &[]).await;

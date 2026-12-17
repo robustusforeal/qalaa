@@ -314,6 +314,15 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(AppRecord, Vec<Volum
             return Err(internal(cx.locale));
         }
     };
+    // A managed database is deleted from the Databases page, not here.
+    match volumes_store::is_database(&st.pool, id).await {
+        Ok(false) => {}
+        Ok(true) => return Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("database check failed: {e}");
+            return Err(internal(cx.locale));
+        }
+    }
     match volumes_store::list(&st.pool, id).await {
         Ok(rows) => Ok((app, rows)),
         Err(e) => {

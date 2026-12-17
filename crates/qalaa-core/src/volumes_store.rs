@@ -42,6 +42,14 @@ pub async fn list(pool: &PgPool, app: Uuid) -> Result<Vec<VolumeRow>, sqlx::Erro
         .collect()
 }
 
+/// True when the `apps` row is the backing row of a managed database.
+pub async fn is_database(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM managed_databases WHERE app_id = $1)")
+        .bind(app)
+        .fetch_one(pool)
+        .await
+}
+
 /// The mounts a deploy of this app gets.
 pub async fn mounts(pool: &PgPool, app: Uuid) -> Result<Vec<Mount>, sqlx::Error> {
     Ok(list(pool, app)
@@ -62,10 +70,14 @@ pub async fn add(
     path: &str,
 ) -> Result<AddOutcome, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let Some(row) = sqlx::query("SELECT name FROM apps WHERE id = $1 FOR UPDATE")
-        .bind(app)
-        .fetch_optional(&mut *tx)
-        .await?
+    // A managed database's backing row is not an app: it has its own volume and delete flow.
+    let Some(row) = sqlx::query(
+        "SELECT name FROM apps WHERE id = $1
+         AND NOT EXISTS (SELECT 1 FROM managed_databases WHERE app_id = $1) FOR UPDATE",
+    )
+    .bind(app)
+    .fetch_optional(&mut *tx)
+    .await?
     else {
         return Ok(AddOutcome::NoApp);
     };
@@ -137,6 +149,7 @@ pub async fn delete_app(
 ) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query(
         "DELETE FROM apps WHERE id = $1 AND current_container IS NOT DISTINCT FROM $2
+         AND NOT EXISTS (SELECT 1 FROM managed_databases WHERE app_id = $1)
          AND NOT EXISTS (SELECT 1 FROM deployments
                          WHERE app_id = $1 AND status IN ('pending', 'running'))",
     )
