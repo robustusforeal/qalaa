@@ -304,7 +304,7 @@ mod props {
     const CTX: &[u8] = b"props";
 
     fn key() -> SecretBox {
-        SecretBox::from_key_bytes(&[7u8; 32]).unwrap()
+        SecretBox::from_key_bytes(&crate::auth::token::random_bytes::<32>().unwrap()).unwrap()
     }
 
     /// A payload that depends only on its length and a seed, so a failure shrinks to a

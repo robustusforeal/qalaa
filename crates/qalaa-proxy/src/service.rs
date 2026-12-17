@@ -36,9 +36,24 @@ fn request_host(req: &RequestHeader) -> String {
         .get("host")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
-        .or_else(|| req.uri.host().map(str::to_owned))
+        .or_else(|| target_authority(req.raw_path()))
         .unwrap_or_default();
     normalize_host(&raw)
+}
+
+/// The authority of an absolute-form request target (`http://user@host:port/path`) with
+/// the userinfo removed. Pingora keeps that authority in the raw target only, not in the
+/// parsed `Uri`. Anything that is not `http://` or `https://` gives `None`.
+fn target_authority(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let rest = ["http://", "https://"].into_iter().find_map(|scheme| {
+        text.get(..scheme.len())
+            .filter(|head| head.eq_ignore_ascii_case(scheme))
+            .map(|_| &text[scheme.len()..])
+    })?;
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 async fn respond(
@@ -416,6 +431,18 @@ mod tests {
         assert_eq!(
             request_host(&request(b"https://Api.Example.com:9000/x", None)),
             "api.example.com"
+        );
+    }
+
+    #[test]
+    fn target_authority_drops_userinfo_and_stops_at_the_path_end() {
+        assert_eq!(
+            request_host(&request(b"http://user:pw@Shop.Example.com?x=1", None)),
+            "shop.example.com"
+        );
+        assert_eq!(
+            request_host(&request(b"http://a.example.com/p@q", None)),
+            "a.example.com"
         );
     }
 
