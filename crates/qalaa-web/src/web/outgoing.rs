@@ -262,7 +262,7 @@ fn deliveries_block(l: Locale, cx: &Ctx, rows: &[DeliveryRow]) -> String {
         return format!("<p>{}</p>", esc(&t(l, "hooks.history.empty")));
     }
     let mut out = format!(
-        "<table><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr>",
+        "<table><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr>",
         esc(&t(l, "hooks.col.time")),
         esc(&t(l, "hooks.col.address")),
         esc(&t(l, "hooks.col.event")),
@@ -311,7 +311,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error: Option<&str>
         }
     };
     let body = format!(
-        "{}<p>{}</p><h3>{}</h3>{}<h3>{}</h3>{}<h3>{}</h3>{}",
+        "{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}",
         error.map(|k| alert(l, k)).unwrap_or_default(),
         esc(&t(l, "hooks.intro")),
         esc(&t(l, "hooks.list")),

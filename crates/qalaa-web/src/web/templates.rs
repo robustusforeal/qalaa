@@ -61,13 +61,13 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         })
         .collect();
     let head = format!(
-        "<tr><th>{}</th><th></th><th>{}</th><th></th></tr>",
+        "<tr><th scope=\"col\">{}</th><th scope=\"col\"></th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr>",
         esc(&t(l, "apps.col.name")),
         esc(&t(l, "templates.image")),
     );
     let body = format!(
         "<p>{}</p><table><thead>{head}</thead><tbody>{rows}</tbody></table>\
-         <h3>{}</h3><p>{}</p><table><thead>{head}</thead><tbody>{db_rows}</tbody></table>",
+         <h2>{}</h2><p>{}</p><table><thead>{head}</thead><tbody>{db_rows}</tbody></table>",
         esc(&t(l, "templates.intro")),
         esc(&t(l, "templates.databases")),
         esc(&t(l, "templates.databases_note")),

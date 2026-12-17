@@ -32,7 +32,7 @@ use super::actions;
 use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{alert, empty_state, esc, field, form, page, redirect, submit};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -87,12 +87,20 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         .iter()
         .map(|d| row(&cx, d, can_manage, can_backup))
         .collect();
-    let body = if list.is_empty() {
-        format!("<p>{}</p>{add}", esc(&t(l, "databases.empty")))
+    let body = if list.is_empty() && can_manage {
+        empty_state(
+            l,
+            "databases.empty_title",
+            "databases.empty",
+            "/databases/new",
+            "databases.add",
+        )
+    } else if list.is_empty() {
+        format!("<p>{}</p>", esc(&t(l, "databases.empty")))
     } else {
         format!(
-            "<p>{}</p><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th>\
-             <th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>{add}",
+            "<p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>\
+             <th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>{add}",
             esc(&t(l, "databases.intro")),
             esc(&t(l, "apps.col.name")),
             esc(&t(l, "databases.field.engine")),

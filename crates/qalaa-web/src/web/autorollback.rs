@@ -45,7 +45,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(w) => w,
         Err(e) => {
             tracing::error!("auto rollback settings of app {} unavailable: {e}", app.id);
-            return format!("<h3>{title}</h3>{}", alert(l, "error.internal"));
+            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
         }
     };
     let intro = esc(&t(l, "autorollback.intro"));
@@ -55,7 +55,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         } else {
             t(l, "autorollback.state.off")
         };
-        return format!("<h3>{title}</h3><p>{intro}</p><p>{}</p>", esc(&state));
+        return format!("<h2>{title}</h2><p>{intro}</p><p>{}</p>", esc(&state));
     }
     let inner = format!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}> {}</label></p>{}{}{}",
@@ -80,7 +80,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         submit(l, "autorollback.save"),
     );
     format!(
-        "<h3>{title}</h3><p>{intro}</p>{}",
+        "<h2>{title}</h2><p>{intro}</p>{}",
         form(&format!("/apps/{}/auto-rollback", app.id), &cx.csrf, &inner)
     )
 }

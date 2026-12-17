@@ -185,7 +185,7 @@ fn head(l: Locale, v: View) -> String {
             // A second click on the active column flips it.
             let link = href(*s, on && !v.desc, 1);
             format!(
-                "<th{aria}><a href=\"{link}\">{}{mark}</a></th>",
+                "<th scope=\"col\"{aria}><a href=\"{link}\">{}{mark}</a></th>",
                 text(l, key)
             )
         })
@@ -232,7 +232,7 @@ pub fn render(l: Locale, mut rows: Vec<ServerRow>, v: View, now: i64) -> String 
         .map(|r| row_html(l, r, now))
         .collect();
     format!(
-        "<section class=\"srv-table\"><h3>{}</h3><table>{}<tbody>{body}</tbody></table>{}</section>",
+        "<section class=\"srv-table\"><h2>{}</h2><table>{}<tbody>{body}</tbody></table>{}</section>",
         text(l, "home.srv.title"),
         head(l, v),
         pager(l, v, p)
@@ -348,6 +348,20 @@ mod tests {
         let html = render(Locale::En, vec![row("a")], q.view(), 1);
         assert!(html.contains("href=\"/home?sort=backup&amp;dir=desc\""));
         assert!(html.contains("href=\"/home?sort=load\""));
+    }
+
+    #[test]
+    fn every_header_cell_is_a_column_header_and_sorting_keeps_aria_sort() {
+        let q = TableQuery {
+            sort: Some("load".into()),
+            dir: Some("desc".into()),
+            page: None,
+        };
+        let html = render(Locale::En, vec![row("a")], q.view(), 1);
+        assert_eq!(html.matches("<th ").count(), 6);
+        assert_eq!(html.matches("<th scope=\"col\"").count(), 6);
+        assert!(!html.contains("<th>"));
+        assert!(html.contains("<th scope=\"col\" aria-sort=\"descending\"><a href="));
     }
 
     #[test]

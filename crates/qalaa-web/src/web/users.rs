@@ -27,7 +27,7 @@ use super::common::{
     audit, authorize, forbidden, internal, nav, not_found, start_session, who, with_cookies,
 };
 use super::ctx::{Authed, Ctx};
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{alert, err_if, esc, field_err, form, page, redirect, required_note, submit};
 use super::state::AppState;
 
 fn role_select(l: Locale, name: &str, current: Option<Role>) -> String {
@@ -136,8 +136,8 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         ),
     );
     let body = format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
-         <h3>{}</h3><p>{}</p>{invite}",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>\
+         <h2>{}</h2><p>{}</p>{invite}",
         esc(&t(l, "login.username")),
         esc(&t(l, "users.col.email")),
         esc(&t(l, "users.col.role")),
@@ -307,7 +307,7 @@ pub async fn apps_get(
         esc(&t(l, "users.apps_save")),
     );
     let body = format!(
-        "<h3>{}: {}</h3>{}",
+        "<h2>{}: {}</h2>{}",
         esc(&t(l, "users.apps_title")),
         esc(&user.username),
         form(&format!("/users/{id}/apps"), &cx.csrf, &inner)
@@ -722,32 +722,36 @@ pub struct AcceptForm {
 fn accept_page(cx: &Ctx, token: &str, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "<p>{}</p>{}{}{}{}{}",
+        "<p>{}</p>{}{}{}{}{}{}",
         esc(&t(l, "invite.intro")),
+        required_note(l),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        field(
+        field_err(
             l,
             "login.username",
             "username",
             "text",
             "",
-            "required autocomplete=\"username\""
+            "required autocomplete=\"username\"",
+            err_if(error_key, &["username.invalid", "username.taken"])
         ),
-        field(
+        field_err(
             l,
             "login.password",
             "password",
             "password",
             "",
-            "required autocomplete=\"new-password\""
+            "required autocomplete=\"new-password\"",
+            err_if(error_key, &["password.policy"])
         ),
-        field(
+        field_err(
             l,
             "password.confirm",
             "confirm",
             "password",
             "",
-            "required autocomplete=\"new-password\""
+            "required autocomplete=\"new-password\"",
+            err_if(error_key, &["password.mismatch"])
         ),
         submit(l, "invite.submit"),
     );

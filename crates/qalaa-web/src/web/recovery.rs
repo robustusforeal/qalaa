@@ -88,7 +88,7 @@ fn past_list(l: Locale, past: &[Recovery]) -> String {
             )
         })
         .collect();
-    format!("<h3>{}</h3><ul>{items}</ul>", esc(&t(l, "recover.past")))
+    format!("<h2>{}</h2><ul>{items}</ul>", esc(&t(l, "recover.past")))
 }
 
 fn form_page(
@@ -267,7 +267,7 @@ fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
         }
     }
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "recover.col.app")),
         esc(&t(l, "recover.col.data")),
         esc(&t(l, "recover.col.what")),
@@ -499,7 +499,7 @@ fn step_rows(l: Locale, steps: &[Step]) -> String {
             }
             app = Some(s.app_id);
             out.push_str(&format!(
-                "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+                "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>",
                 esc(&s.app_name),
                 esc(&t(l, "recover.col.step")),
                 esc(&t(l, "apps.col.status")),

@@ -57,7 +57,7 @@ fn df_table(l: Locale, inv: &Inventory) -> String {
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead>\
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "cleanup.col.kind")),
         esc(&t(l, "cleanup.col.total")),
@@ -78,7 +78,7 @@ fn plan_text(l: Locale, inv: &Inventory, plan: &Analysis) -> String {
         )
     };
     format!(
-        "<h3>{}</h3><ul><li>{}: {} ({})</li><li>{}: {}</li><li>{}: {}</li></ul>\
+        "<h2>{}</h2><ul><li>{}: {} ({})</li><li>{}: {}</li><li>{}: {}</li></ul>\
          <p>{}</p><p>{} {volumes}</p>",
         esc(&t(l, "cleanup.plan.title")),
         esc(&t(l, "cleanup.plan.images")),
@@ -125,7 +125,7 @@ fn run_rows(l: Locale, runs: &[RunRow]) -> String {
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead>\
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "apps.col.time")),
         esc(&t(l, "jobs.col.trigger")),
@@ -170,7 +170,7 @@ fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
         )
     });
     format!(
-        "<h3>{}</h3><p>{}</p>{next}{}",
+        "<h2>{}</h2><p>{}</p>{next}{}",
         esc(&t(l, "cleanup.schedule.title")),
         esc(&t(l, "cleanup.schedule.intro")),
         form(
@@ -262,7 +262,7 @@ pub async fn get(
         Err(_) => None,
     };
     let mut body = format!(
-        "<h3>{}: {}</h3><p>{}</p>",
+        "<h2>{}: {}</h2><p>{}</p>",
         esc(&t(l, "cleanup.title")),
         esc(&server.name),
         esc(&t(l, "cleanup.intro"))
@@ -320,7 +320,7 @@ pub async fn get(
         }
     };
     body.push_str(&format!(
-        "<h3>{}</h3>{runs}",
+        "<h2>{}</h2>{runs}",
         esc(&t(l, "cleanup.runs.title"))
     ));
     page(l, StatusCode::OK, "cleanup.title", &nav(&cx), &body)

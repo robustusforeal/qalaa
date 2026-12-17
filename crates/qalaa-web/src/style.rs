@@ -46,9 +46,18 @@ font:1rem/1.6 system-ui,-apple-system,'Segoe UI','Noto Sans Arabic','Noto Naskh 
 main{max-inline-size:62rem;margin-inline:auto;padding:calc(1.5rem*var(--d)) 1rem 2rem}\
 header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;\
 gap:.5rem 1rem;padding-block-end:calc(.75rem*var(--d));border-block-end:1px solid var(--border)}\
-h1{margin:0;font-size:1.25rem;font-weight:700;color:var(--accent)}\
-h2{font-size:1.6rem;line-height:1.3;margin-block:1.5rem 1rem}\
-h3{font-size:1.15rem;margin-block:1.5rem .5rem}\
+.brand{margin:0;font-size:1.25rem;font-weight:700;color:var(--accent)}\
+h1{font-size:1.6rem;line-height:1.3;margin-block:1.5rem 1rem}\
+h2,h3{font-size:1.15rem;margin-block:1.5rem .5rem}\
+.skip{position:absolute;inset-inline-start:.5rem;inset-block-start:-6rem;z-index:10;\
+padding:.75rem 1rem;background:var(--surface);color:var(--text);border:2px solid var(--focus);\
+border-radius:var(--r)}\
+.skip:focus{inset-block-start:.5rem}\
+.req{color:var(--danger)}\
+.ferr{display:block}\
+.empty{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);\
+padding:.25rem 1rem 0}\
+.empty h2{margin-block:.75rem .25rem}\
 p{margin-block:calc(.75rem*var(--d))}\
 a{color:var(--link)}\
 nav{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem}\
@@ -95,9 +104,14 @@ background:var(--surface);border:1px solid var(--border);border-radius:var(--r);
 #q-list a{display:block;padding:.5rem .75rem;color:var(--text);text-decoration:none;border-radius:var(--r)}\
 #q-list a:hover,#q-list a[aria-selected=true]{background:var(--bg);text-decoration:underline}\
 #q-list .qh{padding:.5rem .75rem .1rem;font-size:.8rem;font-weight:600;color:var(--muted)}\
+#q-list .qe{padding:.5rem .75rem;color:var(--muted)}\
+.qn{font-weight:600}\
+.qd{display:block;font-size:.85rem}\
+mark{background:transparent;color:inherit;text-decoration:underline;text-underline-offset:.2em}\
+.nw{white-space:nowrap}\
 .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem;margin-block:1rem}\
 .card{background:var(--surface);border:1px solid var(--border);border-radius:.5rem;padding:1rem}\
-.card h3{margin:0;font-size:.9rem;font-weight:600}\
+.card h2{margin:0;font-size:.9rem;font-weight:600}\
 .card .big{margin:.25rem 0;font-size:1.75rem;font-weight:700}\
 .card .sub{margin:0;min-block-size:1.25rem;font-size:.85rem}\
 .attn{list-style:none;margin:0;padding:0}\

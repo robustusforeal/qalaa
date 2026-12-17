@@ -149,6 +149,25 @@ fn limited() -> Response {
     r
 }
 
+/// `text` escaped, with the first match of `q` (ASCII case ignored) in `<mark>`. Lower-casing
+/// ASCII keeps every byte position, so the cut points are real character boundaries.
+fn marked(text: &str, q: &str) -> String {
+    let at = if q.is_empty() {
+        None
+    } else {
+        text.to_ascii_lowercase().find(&q.to_ascii_lowercase())
+    };
+    match at {
+        Some(i) => format!(
+            "{}<mark>{}</mark>{}",
+            esc(&text[..i]),
+            esc(&text[i..i + q.len()]),
+            esc(&text[i + q.len()..])
+        ),
+        None => esc(text),
+    }
+}
+
 fn results_html(l: Locale, q: &str, items: &[Item]) -> String {
     let mut body = format!(
         "<form method=\"get\" action=\"/search\" role=\"search\"><p><label>{label}<br>\
@@ -172,18 +191,18 @@ fn results_html(l: Locale, q: &str, items: &[Item]) -> String {
             if !last.is_empty() {
                 body.push_str("</ul>");
             }
-            body.push_str(&format!("<h3>{}</h3><ul>", esc(&t(l, it.group))));
+            body.push_str(&format!("<h2>{}</h2><ul>", esc(&t(l, it.group))));
             last = it.group;
         }
         let detail = if it.detail.is_empty() {
             String::new()
         } else {
-            format!(" <span class=\"muted\">{}</span>", esc(&it.detail))
+            format!("<span class=\"muted qd\">{}</span>", esc(&it.detail))
         };
         body.push_str(&format!(
-            "<li><a href=\"{}\">{}</a>{detail}</li>",
+            "<li><a href=\"{}\"><span class=\"qn\">{}</span></a>{detail}</li>",
             esc(&it.href),
-            esc(&it.label)
+            marked(&it.label, q)
         ));
     }
     body.push_str("</ul>");
@@ -346,5 +365,34 @@ mod tests {
         let h = results_html(Locale::En, "\"><script>", &it);
         assert!(!h.contains("<script>") && !h.contains("<b>x"));
         assert!(h.contains("&lt;b&gt;x&lt;/b&gt;") && h.contains("a&amp;b"));
+    }
+
+    #[test]
+    fn a_row_has_the_name_with_the_match_marked_and_the_detail_on_its_own_line() {
+        let it = vec![item(
+            "search.group.servers",
+            "fra-db-1".into(),
+            "fra-db-1.demo.invalid".into(),
+            "/servers/1/containers".into(),
+        )];
+        let h = results_html(Locale::En, "DB", &it);
+        assert!(
+            h.contains("<span class=\"qn\">fra-<mark>db</mark>-1</span></a>"),
+            "{h}"
+        );
+        assert!(h.contains("<span class=\"muted qd\">fra-db-1.demo.invalid</span>"));
+    }
+
+    #[test]
+    fn no_hits_say_nothing_found_and_a_hostile_match_stays_escaped() {
+        let h = results_html(Locale::En, "zzz", &[]);
+        assert!(h.contains("<p>Nothing found.</p>"));
+        assert_eq!(marked("a<b>c", "<b>"), "a<mark>&lt;b&gt;</mark>c");
+        assert_eq!(marked("abc", "x"), "abc");
+        assert_eq!(marked("abc", ""), "abc");
+        assert_eq!(
+            marked("\u{0627}\u{0628}c", "C"),
+            "\u{0627}\u{0628}<mark>c</mark>"
+        );
     }
 }

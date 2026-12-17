@@ -114,10 +114,10 @@ fn one_chart(l: Locale, name_key: &str, series: &[Point], range: Range, now: i64
     let title = esc(&t(l, name_key));
     let points: Vec<(i64, f64)> = series.iter().map(|p| (p.at, p.avg)).collect();
     let Some((avg, max)) = summarize(series) else {
-        return format!("<h3>{title}</h3><p>{}</p>", esc(&t(l, "usage.nodata")));
+        return format!("<h2>{title}</h2><p>{}</p>", esc(&t(l, "usage.nodata")));
     };
     format!(
-        "<h3>{title}</h3>{}<p>{}: {avg:.1}% &nbsp; {}: {max:.1}%</p>",
+        "<h2>{title}</h2>{}<p>{}: {avg:.1}% &nbsp; {}: {max:.1}%</p>",
         chart(&points, range, now - range.secs(), now, &t(l, name_key)),
         esc(&t(l, "usage.avg")),
         esc(&t(l, "usage.max")),
@@ -194,7 +194,7 @@ fn pct(v: Option<f64>) -> String {
 
 fn server_table(l: Locale, name: &str, rows: Vec<Row>) -> String {
     let mut out = format!(
-        "<section><h3>{}</h3><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>",
+        "<section><h2>{}</h2><table><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr>",
         esc(name),
         esc(&t(l, "monitoring.col.name")),
         esc(&t(l, "usage.cpu")),

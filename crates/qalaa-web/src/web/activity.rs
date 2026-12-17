@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
 use super::ctx::Ctx;
-use super::html::{esc, page};
+use super::html::{empty_state, esc, page};
 use super::state::AppState;
 
 const PAGE_ROWS: i64 = 200;
@@ -78,7 +78,14 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter) -> String {
         esc(&t(l, "activity.export"))
     );
     if rows.is_empty() {
-        return format!("{head}<p>{}</p>", esc(&t(l, "activity.empty")));
+        let none = empty_state(
+            l,
+            "activity.empty_title",
+            "activity.empty",
+            "/activity",
+            "activity.empty_action",
+        );
+        return format!("{head}{none}");
     }
     let body: String = rows
         .iter()
@@ -102,7 +109,7 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter) -> String {
         _ => String::new(),
     };
     format!(
-        "{head}<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>{more}",
+        "{head}<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{body}</tbody></table>{more}",
         esc(&t(l, "activity.col.time")),
         esc(&t(l, "activity.col.actor")),
         esc(&t(l, "activity.col.action")),
@@ -215,6 +222,14 @@ mod tests {
         );
         assert!(html.contains("/activity.csv?outcome=failure&from=2026-12-01"));
         assert!(html.contains("No activity yet."));
+    }
+
+    #[test]
+    fn every_header_cell_is_a_column_header() {
+        let html = render(Locale::En, &[row("success")], &Filter::default());
+        assert_eq!(html.matches("<th ").count(), 5);
+        assert_eq!(html.matches("<th scope=\"col\">").count(), 5);
+        assert!(!html.contains("<th>"));
     }
 
     /// Built at run time: a bare lower-case dotted literal in this crate is read as a

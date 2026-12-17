@@ -726,7 +726,7 @@ pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<C
             "monitoring.col.actions",
         ]
         .iter()
-        .map(|k| format!("<th>{}</th>", esc(&t(l, k))))
+        .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
         .collect();
         body.push_str(&format!("<table><tr>{heads}</tr>"));
         for r in &rows {

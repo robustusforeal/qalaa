@@ -21,7 +21,10 @@
       return list.querySelectorAll("a");
     }
     function close() {
+      // Any answer still in flight is stale once the list is closed.
+      seq++;
       list.hidden = true;
+      list.textContent = "";
       active = -1;
     }
     function mark(i) {
@@ -38,7 +41,23 @@
     function safe(href) {
       return typeof href === "string" && href.charAt(0) === "/" && href.charAt(1) !== "/";
     }
-    function show(items) {
+    // The label as text with the matched part in <mark>, built with DOM calls only.
+    function marked(text, q) {
+      var span = document.createElement("span");
+      span.className = "qn";
+      var at = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+      if (at < 0 || text.toLowerCase().length !== text.length) {
+        span.textContent = text;
+        return span;
+      }
+      var m = document.createElement("mark");
+      m.textContent = text.slice(at, at + q.length);
+      span.appendChild(document.createTextNode(text.slice(0, at)));
+      span.appendChild(m);
+      span.appendChild(document.createTextNode(text.slice(at + q.length)));
+      return span;
+    }
+    function show(items, q) {
       list.textContent = "";
       active = -1;
       var group = null;
@@ -60,17 +79,25 @@
         var a = document.createElement("a");
         a.setAttribute("role", "option");
         a.href = it.href;
-        a.textContent = it.label;
+        a.appendChild(marked(it.label, q));
         if (it.detail) {
           var d = document.createElement("span");
-          d.className = "muted";
-          d.textContent = " " + it.detail;
+          d.className = "muted qd";
+          d.textContent = it.detail;
           a.appendChild(d);
         }
         li.appendChild(a);
         list.appendChild(li);
       }
-      list.hidden = list.children.length === 0;
+      if (list.children.length === 0) {
+        // The same sentence the results page uses, handed over by the page.
+        var e = document.createElement("li");
+        e.className = "qe";
+        e.setAttribute("role", "presentation");
+        e.textContent = box.getAttribute("data-empty") || "";
+        list.appendChild(e);
+      }
+      list.hidden = false;
     }
     function fetchNow() {
       var q = box.value.trim();
@@ -84,20 +111,30 @@
         headers: { Accept: "application/json" },
       })
         .then(function (r) {
-          return r.ok ? r.json() : [];
+          return r.ok ? r.json() : null;
         })
         .then(function (items) {
-          if (mine === seq && Array.isArray(items)) {
-            show(items);
+          if (mine !== seq) {
+            return;
+          }
+          // A refused or failed answer says nothing: drop the old rows, do not say "nothing found".
+          if (Array.isArray(items)) {
+            show(items, q);
+          } else {
+            close();
           }
         })
         .catch(function () {
           // the form still works without the live list
+          if (mine === seq) {
+            close();
+          }
         });
     }
 
     box.addEventListener("input", function () {
       clearTimeout(timer);
+      seq++;
       timer = setTimeout(fetchNow, 180);
     });
     box.addEventListener("keydown", function (e) {

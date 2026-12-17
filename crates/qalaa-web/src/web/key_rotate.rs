@@ -188,7 +188,7 @@ pub(super) fn section(cx: &Ctx, servers: usize, staged: Option<&str>) -> String 
         return out;
     };
     out.push_str(&format!(
-        "<h3>{}</h3><p>{}</p><p><code dir=\"ltr\">{}</code></p><pre dir=\"ltr\"><code>{}</code></pre>",
+        "<h2>{}</h2><p>{}</p><p><code dir=\"ltr\">{}</code></p><pre dir=\"ltr\"><code>{}</code></pre>",
         esc(&t(l, "servers.key_rotate.staged_title")),
         esc(&t(l, "servers.key_rotate.staged_intro")),
         esc(line),

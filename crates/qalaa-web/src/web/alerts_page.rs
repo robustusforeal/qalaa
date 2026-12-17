@@ -40,7 +40,7 @@ pub(super) fn shown_address(url: &str) -> String {
 fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> String {
     let k = kind.as_str();
     let current = views.iter().find(|v| v.kind == kind);
-    let mut out = format!("<h4>{}</h4>", esc(&t(l, &format!("channel.kind.{k}"))));
+    let mut out = format!("<h3>{}</h3>", esc(&t(l, &format!("channel.kind.{k}"))));
     let (secret_key, chat) = (
         if kind.is_token() {
             "channel.secret.token"
@@ -122,7 +122,7 @@ async fn channels_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
         tracing::error!("alert channels not read: {e}");
     })?;
     let mut out = format!(
-        "<h3>{}</h3><p>{}</p>",
+        "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "channel.title")),
         esc(&t(l, "channel.intro"))
     );
@@ -150,7 +150,7 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
         + &esc(&t(l, "webhook.enabled"))
         + "</label></p>";
     let mut out = format!(
-        "<h3>{}</h3><p>{}</p>",
+        "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "webhook.title")),
         esc(&t(l, "webhook.intro")),
     );

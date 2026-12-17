@@ -32,8 +32,10 @@ fn search_box(locale: Locale) -> String {
     format!(
         "<form method=\"get\" action=\"/search\" role=\"search\" class=\"srch\">\
          <input type=\"search\" id=\"q-box\" name=\"q\" maxlength=\"64\" autocomplete=\"off\" \
-         aria-label=\"{label}\" placeholder=\"{ph}\"></form><script src=\"/search.js\"></script>",
+         aria-label=\"{label}\" data-empty=\"{empty}\" placeholder=\"{ph}\"></form>\
+         <script src=\"/search.js\"></script>",
         ph = esc(&t(locale, "search.placeholder")),
+        empty = esc(&t(locale, "search.empty")),
     )
 }
 
@@ -74,13 +76,15 @@ pub fn page_html(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"{theme}{density}><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
-         <title>{title} - {app}</title><style>{css}</style></head><body>{open}{side}<main>\
-         <header><div><h1>{app}</h1></div>{bar}</header><h2>{title}</h2>{body}\
+         <title>{title} - {app}</title><style>{css}</style></head><body>\
+         <a class=\"skip\" href=\"#main\">{skip}</a>{open}{side}<main id=\"main\" tabindex=\"-1\">\
+         <header><div class=\"brand\">{app}</div>{bar}</header><h1>{title}</h1>{body}\
          <footer>{footer}</footer></main>{close}</body></html>",
         lang = locale.code(),
         dir = locale.dir(),
         title = esc(&t(locale, title_key)),
         css = crate::style::stylesheet(ap),
+        skip = esc(&t(locale, "a11y.skip")),
         footer = esc(&t(locale, "footer.status")),
     )
 }
@@ -132,6 +136,33 @@ pub fn hidden(name: &str, value: &str) -> String {
     )
 }
 
+/// The label text. A field that carries `required` also gets a star for the eyes (hidden from
+/// assistive tools) and the word for them (visually hidden), so the state is not only an attribute.
+fn label_text(locale: Locale, label_key: &str, extra: &str) -> String {
+    let mut s = esc(&t(locale, label_key));
+    if extra.split_whitespace().any(|w| w == "required") {
+        s.push_str(&format!(
+            "<span class=\"req\" aria-hidden=\"true\"> *</span><span class=\"sr\"> {}</span>",
+            esc(&t(locale, "form.required"))
+        ));
+    }
+    s
+}
+
+/// The one line above a form that has required fields.
+pub fn required_note(locale: Locale) -> String {
+    format!(
+        "<p class=\"muted\">{}</p>",
+        esc(&t(locale, "form.required_note"))
+    )
+}
+
+/// The summary error key, when it is one of `keys`: the field that owns that error passes
+/// the result to `field_err`.
+pub fn err_if<'a>(key: Option<&'a str>, keys: &[&str]) -> Option<&'a str> {
+    key.filter(|k| keys.contains(k))
+}
+
 /// One labelled input. `kind` is a fixed literal chosen by the caller.
 pub fn field(
     locale: Locale,
@@ -141,18 +172,65 @@ pub fn field(
     value: &str,
     extra: &str,
 ) -> String {
+    field_err(locale, label_key, name, kind, value, extra, None)
+}
+
+/// Like `field`, and when `err_key` is given the input is marked invalid and points at a
+/// message beside it, whose id is `{name}-err`.
+pub fn field_err(
+    locale: Locale,
+    label_key: &str,
+    name: &str,
+    kind: &str,
+    value: &str,
+    extra: &str,
+    err_key: Option<&str>,
+) -> String {
+    let (attrs, msg) = match err_key {
+        Some(k) => {
+            let id = format!("{}-err", esc(name));
+            (
+                format!(" aria-invalid=\"true\" aria-describedby=\"{id}\""),
+                format!(
+                    "<span id=\"{id}\" class=\"err ferr\">{}</span>",
+                    esc(&t(locale, k))
+                ),
+            )
+        }
+        None => (String::new(), String::new()),
+    };
     format!(
-        "<p><label>{label}<br><input type=\"{kind}\" name=\"{name}\" value=\"{value}\" {extra}></label></p>",
-        label = esc(&t(locale, label_key)),
+        "<p><label>{label}<br><input type=\"{kind}\" name=\"{name}\" value=\"{value}\" {extra}{attrs}></label>{msg}</p>",
+        label = label_text(locale, label_key, extra),
         value = esc(value),
+        name = esc(name),
     )
 }
 
 pub fn textarea(locale: Locale, label_key: &str, name: &str, value: &str, extra: &str) -> String {
     format!(
         "<p><label>{label}<br><textarea name=\"{name}\" rows=\"6\" cols=\"60\" {extra}>{value}</textarea></label></p>",
-        label = esc(&t(locale, label_key)),
+        label = label_text(locale, label_key, extra),
         value = esc(value),
+        name = esc(name),
+    )
+}
+
+/// An empty list page: a short heading, one sentence and the link that fills the page.
+/// `href` is a fixed path chosen by the caller.
+pub fn empty_state(
+    locale: Locale,
+    title_key: &str,
+    text_key: &str,
+    href: &str,
+    action_key: &str,
+) -> String {
+    format!(
+        "<section class=\"empty\"><h2>{}</h2><p>{}</p><p><a href=\"{}\">{}</a></p></section>",
+        esc(&t(locale, title_key)),
+        esc(&t(locale, text_key)),
+        esc(href),
+        esc(&t(locale, action_key)),
     )
 }
 
@@ -191,7 +269,7 @@ mod tests {
         assert!(h.contains("--accent:#c2410c;"));
         assert!(h.contains("data-theme=\"dark\""));
         assert!(h.contains("data-density=\"compact\""));
-        assert!(h.contains("<h1>My &lt;b&gt;panel&lt;/b&gt;</h1>"));
+        assert!(h.contains("<div class=\"brand\">My &lt;b&gt;panel&lt;/b&gt;</div>"));
         assert!(!h.contains("<b>panel"));
         let d = page_html(&Appearance::default(), Locale::Ar, "error.title", "", "");
         assert!(!d.contains(" data-theme=\"") && !d.contains(" data-density=\""));
@@ -206,9 +284,99 @@ mod tests {
         assert!(h.contains(
             "<div class=\"shell\"><script src=\"/sidebar.js\"></script><nav class=\"side\""
         ));
-        assert!(h.contains("</main></div>") && !h.contains("</h1></div><nav"));
+        assert!(h.contains("</main></div>") && !h.contains("</div></div><nav"));
         let bar = page_html(&ap, Locale::En, "error.title", "<nav>x</nav>", "");
         assert!(bar.contains("</div><nav>x</nav></header>") && !bar.contains("sidebar.js"));
+    }
+
+    #[test]
+    fn the_page_title_is_the_only_h1_and_a_skip_link_leads_to_main() {
+        let ap = Appearance::default();
+        for locale in [Locale::En, Locale::Ar] {
+            let h = page_html(&ap, locale, "error.title", "", "<h2>part</h2>");
+            assert_eq!(h.matches("<h1").count(), 1, "one h1");
+            let title = esc(&t(locale, "error.title"));
+            assert!(h.contains(&format!("<h1>{title}</h1>")));
+            assert!(h.contains("<main id=\"main\" tabindex=\"-1\">"));
+            let skip = format!(
+                "<a class=\"skip\" href=\"#main\">{}</a>",
+                t(locale, "a11y.skip")
+            );
+            assert!(h.contains(&skip), "the skip link is missing");
+            let first_link = h.find("<a ").unwrap_or(usize::MAX);
+            assert_eq!(h.find(&skip), Some(first_link), "the skip link comes first");
+        }
+    }
+
+    #[test]
+    fn a_required_field_shows_the_marker_and_an_optional_one_does_not() {
+        let req = field(
+            Locale::En,
+            "login.username",
+            "username",
+            "text",
+            "",
+            "required",
+        );
+        assert!(req.contains("<span class=\"req\" aria-hidden=\"true\"> *</span>"));
+        assert!(req.contains("<span class=\"sr\"> required</span>"));
+        let opt = field(
+            Locale::En,
+            "login.username",
+            "username",
+            "text",
+            "",
+            "maxlength=\"9\"",
+        );
+        assert!(!opt.contains("req") && !opt.contains("class=\"sr\""));
+        let aria = field(
+            Locale::En,
+            "login.username",
+            "username",
+            "text",
+            "",
+            "aria-required=\"true\"",
+        );
+        assert!(!aria.contains("class=\"req\""));
+        let area = textarea(Locale::Ar, "login.username", "n", "", "required");
+        assert!(area.contains("class=\"req\"") && area.contains("class=\"sr\""));
+        assert!(required_note(Locale::En).contains("* required"));
+    }
+
+    #[test]
+    fn a_field_in_error_points_at_its_message() {
+        let h = field_err(
+            Locale::En,
+            "login.password",
+            "p<w",
+            "password",
+            "",
+            "required",
+            Some("login.error"),
+        );
+        assert!(h.contains("aria-invalid=\"true\" aria-describedby=\"p&lt;w-err\""));
+        assert!(h.contains("<span id=\"p&lt;w-err\" class=\"err ferr\">"));
+        assert!(!h.contains("p<w"), "the name stays escaped");
+        let ok = field_err(Locale::En, "login.password", "pw", "password", "", "", None);
+        assert!(!ok.contains("aria-"));
+        assert_eq!(
+            ok,
+            field(Locale::En, "login.password", "pw", "password", "", "")
+        );
+    }
+
+    #[test]
+    fn an_empty_state_has_a_heading_a_sentence_and_a_link() {
+        let h = empty_state(
+            Locale::En,
+            "servers.empty_title",
+            "servers.empty",
+            "/servers/new",
+            "servers.add",
+        );
+        assert!(h.starts_with("<section class=\"empty\"><h2>"));
+        assert!(h.contains("<p>No servers yet</p>"));
+        assert!(h.contains("<a href=\"/servers/new\">Add a server</a>"));
     }
 
     #[test]

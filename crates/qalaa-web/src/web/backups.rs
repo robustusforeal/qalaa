@@ -155,7 +155,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
         esc(&t(l, "backups.audit.title"))
     ));
 
-    body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.targets"))));
+    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.targets"))));
     if targets.is_empty() {
         body.push_str(&format!("<p>{}</p>", esc(&t(l, "backups.targets.empty"))));
     } else {
@@ -189,7 +189,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             })
             .collect();
         body.push_str(&format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>",
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "backups.col.app")),
             esc(&t(l, "backups.col.name")),
             esc(&t(l, "backups.col.kind")),
@@ -203,14 +203,14 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
         body.push_str(&target_form(l, &cx.csrf, &apps, &servers));
     }
 
-    body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.list"))));
+    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.list"))));
     let postgres: Vec<Uuid> = targets
         .iter()
         .filter(|tg| matches!(tg.kind, Kind::Postgres | Kind::Volume))
         .map(|tg| tg.id)
         .collect();
     body.push_str(&backups_table(v, &recent, &postgres));
-    body.push_str(&format!("<h3>{}</h3>", esc(&t(l, "backups.drills"))));
+    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills));
     page(l, status, "backups.title", &nav(cx), &body)
 }
@@ -265,7 +265,7 @@ fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid]) -> String 
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{body}</tbody></table>",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "backups.col.time")),
         esc(&t(l, "backups.col.target")),
         esc(&t(l, "backups.col.status")),
@@ -299,7 +299,7 @@ fn drills_table(l: Locale, rows: &[DrillRow]) -> String {
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "backups.col.time")),
         esc(&t(l, "backups.col.target")),
         esc(&t(l, "backups.col.status")),
@@ -455,7 +455,7 @@ fn target_form(
     ].concat()
         + &submit(l, "backups.add");
     format!(
-        "<h3>{}</h3><p>{}</p>{}",
+        "<h2>{}</h2><p>{}</p>{}",
         esc(&t(l, "backups.add")),
         esc(&t(l, "backups.add.hint")),
         form("/backups/targets", csrf, &inner)
@@ -1148,7 +1148,7 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             })
             .collect();
         body.push_str(&format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "backups.col.time")),
             esc(&t(l, "backups.audit.col.ids")),
             esc(&t(l, "backups.audit.col.rows")),

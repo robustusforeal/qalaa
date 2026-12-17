@@ -68,7 +68,7 @@ fn row(cells: &[String]) -> String {
 fn head(l: Locale, keys: &[&str]) -> String {
     let inner: String = keys
         .iter()
-        .map(|k| format!("<th>{}</th>", esc(&t(l, k))))
+        .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
         .collect();
     format!("<tr>{inner}</tr>")
 }
@@ -126,10 +126,10 @@ fn server_section(
         let v = series
             .get(&(target.clone(), metric.to_owned()))
             .map_or(&[][..], Vec::as_slice);
-        sparkline(v, 100.0, &t(l, &format!("metric.{metric}")))
+        sparkline(l, v, 100.0, &t(l, &format!("metric.{metric}")))
     };
     let mut out = format!(
-        "<section><h3>{} <small>({})</small></h3><table>{}",
+        "<section><h2>{} <small>({})</small></h2><table>{}",
         esc(&s.name),
         server_status(l, m, &target),
         head(
@@ -205,7 +205,7 @@ fn server_section(
     let containers = names_in_latest_round(m, &prefix);
     if !containers.is_empty() {
         out.push_str(&format!(
-            "<h4>{}</h4><table>{}",
+            "<h3>{}</h3><table>{}",
             esc(&t(l, "monitoring.containers")),
             head(
                 l,
@@ -239,7 +239,7 @@ fn server_section(
     let mine: Vec<&AppRecord> = apps.iter().filter(|a| a.server_id == s.id).collect();
     if !mine.is_empty() {
         out.push_str(&format!(
-            "<h4>{}</h4><table>{}",
+            "<h3>{}</h3><table>{}",
             esc(&t(l, "monitoring.apps")),
             head(l, &["monitoring.col.name", "monitoring.col.health"])
         ));
@@ -427,7 +427,7 @@ fn rule_form_html(
         submit(l, "monitoring.form.add"),
     );
     format!(
-        "<h3>{}</h3>{}",
+        "<h2>{}</h2>{}",
         esc(&t(l, "monitoring.form.title")),
         form("/monitoring/rules", &cx.csrf, &inner)
     )

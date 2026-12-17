@@ -95,7 +95,7 @@ fn form_page(
         return page(l, status, "move.title", &nav(cx), &body);
     }
     body.push_str(&format!(
-        "<h3>{}</h3>{}",
+        "<h2>{}</h2>{}",
         esc(&t(l, "move.data")),
         data_lines(l, plan)
     ));

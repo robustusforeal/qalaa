@@ -22,7 +22,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
+use super::html::{alert, empty_state, esc, field, form, hidden, page, redirect, submit};
 use super::state::AppState;
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -185,12 +185,12 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             String::new()
         };
         rows.push_str(&format!(
-            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover}{edit} {remove}</td></tr>",
+            "<tr><td class=\"nw\">{}{badge}</td><td class=\"mono nw\">{}</td><td class=\"mono nw\">{}</td><td>{}</td>{}<td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover}{edit} {remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,
             status_cell(l, &status),
-            esc(&rec.host_key_fingerprint),
+            fingerprint_cell(&rec.host_key_fingerprint),
             rec.id,
             esc(&t(l, "servers.containers")),
             rec.id,
@@ -207,19 +207,52 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     } else {
         String::new()
     };
-    let body = if records.is_empty() {
-        format!("<p>{}</p>{add}", esc(&t(l, "servers.empty")))
-    } else {
-        format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>{add}",
-            esc(&t(l, "servers.col.name")),
-            esc(&t(l, "servers.col.host")),
-            esc(&t(l, "servers.col.port")),
-            esc(&t(l, "servers.col.status")),
-            esc(&t(l, "servers.col.fingerprint")),
+    let body = if records.is_empty() && can_manage {
+        empty_state(
+            l,
+            "servers.empty_title",
+            "servers.empty",
+            "/servers/new",
+            "servers.add",
         )
+    } else if records.is_empty() {
+        format!("<p>{}</p>", esc(&t(l, "servers.empty")))
+    } else {
+        format!("<table>{}<tbody>{rows}</tbody></table>{add}", table_head(l))
     };
     page(l, StatusCode::OK, "servers.title", &nav(&cx), &body)
+}
+
+/// The pinned key as a short prefix, with the whole value in the tooltip. The edit page shows it whole.
+fn fingerprint_cell(fp: &str) -> String {
+    let short = super::apps::short(fp);
+    let dots = if short.len() < fp.len() {
+        "\u{2026}"
+    } else {
+        ""
+    };
+    format!(
+        "<td class=\"mono nw\" title=\"{}\">{}{dots}</td>",
+        esc(fp),
+        esc(short)
+    )
+}
+
+/// Every header cell has a label, the last column included.
+fn table_head(l: Locale) -> String {
+    let cols = [
+        "servers.col.name",
+        "servers.col.host",
+        "servers.col.port",
+        "servers.col.status",
+        "servers.col.fingerprint",
+        "servers.col.actions",
+    ];
+    let th: String = cols
+        .iter()
+        .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
+        .collect();
+    format!("<thead><tr>{th}</tr></thead>")
 }
 
 // ---- add -------------------------------------------------------------------
@@ -522,8 +555,10 @@ fn edit_form(
     let port = v.map_or_else(|| old.port.to_string(), |f| f.port.clone());
     let user = v.map_or(old.ssh_user.as_str(), |f| f.user.as_str());
     let inner = format!(
-        "<p>{}</p>{}{}{}{}{}",
+        "<p>{}</p><p>{} <code class=\"mono\" dir=\"ltr\">{}</code></p>{}{}{}{}{}",
         esc(&t(l, "servers.edit.intro")),
+        esc(&t(l, "servers.edit.current_key")),
+        esc(&old.host_key_fingerprint),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field(
             l,
@@ -552,7 +587,7 @@ fn edit_form(
         submit(l, "servers.connect"),
     );
     let body = format!(
-        "<h3>{}: {}</h3>{}",
+        "<h2>{}: {}</h2>{}",
         esc(&t(l, "servers.edit.title")),
         esc(&old.name),
         form(&format!("/servers/{}/edit", old.id), &cx.csrf, &inner),
@@ -897,6 +932,27 @@ mod tests {
             user: user.into(),
             key_path: "/etc/qalaa/keys/prod".into(),
             fingerprint: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_fingerprint_cell_is_short_with_the_whole_value_in_the_tooltip() {
+        let fp = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        let cell = fingerprint_cell(fp);
+        assert!(cell.contains(&format!("title=\"{fp}\"")));
+        assert!(cell.contains(">SHA256:abcdefghijkl\u{2026}</td>"), "{cell}");
+        assert!(!cell.contains(&format!(">{fp}<")));
+        let tiny = fingerprint_cell("SHA256:old");
+        assert!(tiny.contains(">SHA256:old</td>") && !tiny.contains('\u{2026}'));
+    }
+
+    #[test]
+    fn every_header_cell_has_a_label_and_is_a_column_header() {
+        for locale in [Locale::En, Locale::Ar] {
+            let h = table_head(locale);
+            assert_eq!(h.matches("<th scope=\"col\">").count(), 6);
+            assert!(!h.contains("<th scope=\"col\"></th>"), "{h}");
+            assert!(h.contains(&esc(&t(locale, "servers.col.actions"))));
         }
     }
 

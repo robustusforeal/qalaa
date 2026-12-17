@@ -258,11 +258,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, me: &Authed) -> S
         (Ok(p), Ok(w)) => (p, w),
         (Err(e), _) | (_, Err(e)) => {
             tracing::error!("deploy rules of app {} unavailable: {e}", app.id);
-            return format!("<h3>{title}</h3>{}", alert(l, "error.internal"));
+            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
         }
     };
     let can_manage = policy::allowed(me.info.role, Action::ManageApps);
-    let mut out = format!("<h3>{title}</h3><p>{}</p>", esc(&t(l, "gate.intro")));
+    let mut out = format!("<h2>{title}</h2><p>{}</p>", esc(&t(l, "gate.intro")));
     if deploy_gate::frozen(&policy, now_secs()) {
         out.push_str(&alert(l, "gate.frozen_now"));
     }

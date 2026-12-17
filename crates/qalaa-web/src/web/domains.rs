@@ -873,7 +873,7 @@ fn domain_rows(
         })
         .collect();
     format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "domains.col.host")),
         esc(&t(l, "domains.col.verified")),
         esc(&t(l, "domains.col.cert")),
@@ -925,7 +925,12 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
     } else {
         String::new()
     };
-    let row = |k: &str, v: String| format!("<tr><th>{}</th><td>{v}</td></tr>", esc(&t(l, k)));
+    let row = |k: &str, v: String| {
+        format!(
+            "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
+            esc(&t(l, k))
+        )
+    };
     let applied = view
         .applied
         .as_ref()
@@ -944,7 +949,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         String::new()
     };
     format!(
-        "<h3>{}</h3>{table}{add}<h3>{}</h3><table>{}{}{}</table>{apply}",
+        "<h2>{}</h2>{table}{add}<h2>{}</h2><table>{}{}{}</table>{apply}",
         esc(&t(l, "domains.title")),
         esc(&t(l, "proxy.title")),
         row("proxy.version", esc(&applied)),

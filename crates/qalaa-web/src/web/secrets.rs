@@ -41,7 +41,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(env) => env.into_iter().map(|(k, _)| k).collect(),
         Err(e) => {
             tracing::error!("cannot open the env of app {}: {e}", app.id);
-            return format!("<h3>{title}</h3>{}", alert(l, "secrets.error"));
+            return format!("<h2>{title}</h2>{}", alert(l, "secrets.error"));
         }
     };
     let changed = app_env::changed_at(&st.pool, app.id)
@@ -74,7 +74,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         format!("<p>{}</p>", esc(&t(l, "secrets.empty")))
     } else {
         format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead>\
+            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
              <tbody>{rows}</tbody></table>",
             esc(&t(l, "secrets.col.name")),
             esc(&t(l, "secrets.col.state")),
@@ -111,7 +111,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         String::new()
     };
     format!(
-        "<h3>{title}</h3><p>{} {}</p>{list}{add}",
+        "<h2>{title}</h2><p>{} {}</p>{list}{add}",
         esc(&t(l, "secrets.intro")),
         esc(&t(l, "secrets.next_deploy")),
     )
@@ -167,7 +167,7 @@ fn paste_form(l: Locale, csrf: &str, app: Uuid) -> String {
         submit(l, "secrets.paste.preview"),
     );
     format!(
-        "<h4>{}</h4><p>{}</p>{}",
+        "<h3>{}</h3><p>{}</p>{}",
         esc(&t(l, "secrets.paste.title")),
         esc(&t(l, "secrets.paste.intro")),
         form(&format!("/apps/{app}/secrets/paste"), csrf, &inner),
@@ -268,7 +268,7 @@ fn preview_body(
         submit(l, "secrets.paste.confirm"),
     );
     format!(
-        "<h3>{}</h3><p>{}</p><table><thead><tr><th>{}</th><th>{}</th></tr></thead>\
+        "<h2>{}</h2><p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
          <tbody>{rows}</tbody></table>{}<p><a href=\"/apps/{id}\">{}</a></p>",
         esc(&t(l, "secrets.paste.title")),
         esc(&t(l, "secrets.paste.preview_note")),

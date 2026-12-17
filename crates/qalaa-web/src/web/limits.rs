@@ -63,7 +63,7 @@ fn usage_rows(l: Locale, limits: &Limits, mem: Option<f64>, cpu: Option<f64>) ->
         esc(&t(l, "limits.usage.cpu_value").replace("{pct}", &format!("{v:.1}")))
     });
     format!(
-        "<tr><th>{}</th><td>{mem_text}</td></tr><tr><th>{}</th><td>{cpu_text}</td></tr>",
+        "<tr><th scope=\"row\">{}</th><td>{mem_text}</td></tr><tr><th scope=\"row\">{}</th><td>{cpu_text}</td></tr>",
         esc(&t(l, "limits.usage.memory")),
         esc(&t(l, "limits.usage.cpu")),
     )
@@ -76,7 +76,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(Some(v)) => v,
         other => {
             tracing::error!("limits of app {} unavailable: {other:?}", app.id);
-            return format!("<h3>{title}</h3>{}", alert(l, "error.internal"));
+            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
         }
     };
     let (mem, cpu) = match (&app.current_container, mstore::latest(&st.pool).await) {
@@ -101,8 +101,8 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         }
     };
     let rows = format!(
-        "<table><tr><th>{}</th><td class=\"mono\" dir=\"ltr\">{}</td></tr>\
-         <tr><th>{}</th><td class=\"mono\" dir=\"ltr\">{}</td></tr>{}</table>",
+        "<table><tr><th scope=\"row\">{}</th><td class=\"mono\" dir=\"ltr\">{}</td></tr>\
+         <tr><th scope=\"row\">{}</th><td class=\"mono\" dir=\"ltr\">{}</td></tr>{}</table>",
         esc(&t(l, "limits.memory")),
         shown(&limits.memory),
         esc(&t(l, "limits.cpus")),
@@ -135,7 +135,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
     } else {
         String::new()
     };
-    format!("<h3>{title}</h3><p>{intro}</p>{rows}{edit}")
+    format!("<h2>{title}</h2><p>{intro}</p>{rows}{edit}")
 }
 
 pub async fn set_post(
