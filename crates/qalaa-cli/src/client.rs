@@ -30,6 +30,12 @@ impl Client {
         self.send(req).await.map(|(_, v)| v)
     }
 
+    /// A GET with query parameters, which reqwest percent-encodes.
+    pub async fn get_with(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, CliError> {
+        let req = self.http.get(format!("{}{path}", self.base)).query(query);
+        self.send(req).await.map(|(_, v)| v)
+    }
+
     /// Returns the status too: deploy answers 200 for a replay and 202 for a new run.
     pub async fn post(
         &self,

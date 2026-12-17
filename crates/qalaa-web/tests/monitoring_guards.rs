@@ -129,6 +129,21 @@ async fn only_the_owner_gets_past_the_terminal_pages() {
 }
 
 #[tokio::test]
+async fn only_the_owner_gets_past_the_recording_delete() {
+    let path = format!("/terminal-sessions/{}/delete", Uuid::new_v4());
+    for role in [Role::Admin, Role::Viewer] {
+        assert_eq!(
+            status(as_role(role), post(&path, "csrf=t")).await,
+            StatusCode::FORBIDDEN,
+            "{role:?}"
+        );
+    }
+    // The Owner passes the role gate and then meets the database, which is not there.
+    let s = status(as_role(Role::Owner), post(&path, "csrf=t")).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
 async fn the_websocket_upgrade_is_owner_only_and_checks_the_origin() {
     let id = Uuid::new_v4();
     let good = ws_path(id);

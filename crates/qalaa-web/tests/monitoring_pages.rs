@@ -485,6 +485,165 @@ async fn the_terminal_pages_wait_for_a_confirmation_and_then_open() {
     f.cleanup().await;
 }
 
+impl Fixture {
+    /// The Owner's router with the mailer on, pointing at a port nobody listens on.
+    fn mail_router(&self) -> axum::Router {
+        let cx = Ctx {
+            locale: Locale::En,
+            csrf: "t".into(),
+            ip: "203.0.113.9".into(),
+            side: Default::default(),
+            session: Some(Authed {
+                id_hash: self.id_hash,
+                info: SessionInfo {
+                    user_id: self.user,
+                    username: "someone".into(),
+                    role: Role::Owner,
+                    stage: Stage::Full,
+                    csrf_token: "t".into(),
+                    totp_enrolled: true,
+                    scope: Default::default(),
+                },
+            }),
+        };
+        let alerts = qalaa_web::web::Alerts::configure(
+            Some("smtp://127.0.0.1:1"),
+            Some("ops@example.com"),
+            None,
+            None,
+        )
+        .unwrap();
+        let st = AppState::new(
+            self.pool.clone(),
+            SecretBox::from_key_bytes(&random_key()).unwrap(),
+            Config::default(),
+        )
+        .with_alerts(alerts);
+        routes().layer(Extension(cx)).with_state(st)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_invite_email_field_shows_only_with_smtp_and_a_failed_send_keeps_the_invite() {
+    let f = setup().await;
+    // No SMTP settings: no email field.
+    let (_, html) = f.get(Role::Owner, "/users").await;
+    assert!(!html.contains("name=\"email\""));
+
+    let get = |r: axum::Router, req: Request<Body>| async move {
+        let resp = r.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let (_, html) = get(
+        f.mail_router(),
+        Request::get("/users").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert!(html.contains("name=\"email\""));
+
+    let post = |body: &'static str| {
+        Request::post("/users/invite")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::HOST, "panel.example")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    // A header-injection attempt is refused and no invite is made.
+    let (s, _) = get(
+        f.mail_router(),
+        post("role=viewer&email=a%40b.com%0D%0ABcc%3A%20x%40y.com"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    // A send that fails still shows the link and a reference, and audits the failure.
+    let (s, html) = get(f.mail_router(), post("role=viewer&email=new%40example.com")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("/invite/") && html.contains("Reference:"));
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'invite.mail_failed' AND actor_id = $1
+           AND detail::text NOT LIKE '%/invite/%'",
+    )
+    .bind(f.user.to_string())
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    f.cleanup().await;
+}
+
+async fn has_recording(pool: &PgPool, id: Uuid) -> bool {
+    qalaa_core::terminal::get(pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .has_recording
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn deleting_a_recording_needs_a_confirmation_and_keeps_the_session_row() {
+    let f = setup().await;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO terminal_sessions (id, user_id, username, server_name, container, ip,
+                                        ended_at, end_reason, recording_enc)
+         VALUES ($1, $2, 'zed', 'srv', 'c1', 'x', now(), 'client_closed', $3)",
+    )
+    .bind(id)
+    .bind(f.user)
+    .bind(vec![1u8, 2, 3])
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let path = format!("/terminal-sessions/{id}/delete");
+
+    // Not the Owner: refused. Not confirmed: the confirmation form, nothing deleted.
+    let (s, _, _) = f.post(Role::Admin, &path, "csrf=t").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, html, _) = f.post(Role::Owner, &path, "csrf=t").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("action=\"/terminal/reauth\""));
+    assert!(has_recording(&f.pool, id).await);
+
+    assert!(store::mark_reauth(&f.pool, &f.id_hash).await.unwrap());
+    let (s, _, loc) = f.post(Role::Owner, &path, "csrf=t").await;
+    assert_eq!(
+        (s, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/terminal-sessions"))
+    );
+    assert!(!has_recording(&f.pool, id).await);
+    let row = qalaa_core::terminal::get(&f.pool, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.recording_deleted && row.username == "zed");
+    let (_, html) = f.get(Role::Owner, "/terminal-sessions").await;
+    assert!(html.contains("recording deleted"));
+
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'terminal.recording_delete'
+           AND outcome = 'success' AND resource = $1",
+    )
+    .bind(format!("terminal-session:{id}"))
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 1, "the delete is audited");
+    // A second delete finds nothing.
+    let (s, _, _) = f.post(Role::Owner, &path, "csrf=t").await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    sqlx::query("DELETE FROM terminal_sessions WHERE id = $1")
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn a_wrong_password_does_not_confirm_and_a_return_address_outside_the_area_is_ignored() {

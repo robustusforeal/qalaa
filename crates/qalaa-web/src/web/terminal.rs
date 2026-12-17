@@ -730,11 +730,23 @@ pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<C
         body.push_str(&format!("<table><tr>{heads}</tr>"));
         for r in &rows {
             let replay = if r.has_recording {
+                // A recording that is still being written cannot be deleted yet.
+                let delete = if r.ended_at.is_some() {
+                    form(
+                        &format!("/terminal-sessions/{}/delete", r.id),
+                        &cx.csrf,
+                        &submit(l, "terminal.recording.delete"),
+                    )
+                } else {
+                    String::new()
+                };
                 format!(
-                    "<a href=\"/terminal-sessions/{}\">{}</a>",
+                    "<a href=\"/terminal-sessions/{}\">{}</a>{delete}",
                     r.id,
                     esc(&t(l, "terminal.replay"))
                 )
+            } else if r.recording_deleted {
+                esc(&t(l, "terminal.recording.deleted"))
             } else {
                 "-".to_owned()
             };
@@ -793,6 +805,50 @@ pub async fn replay_get(
         failed = esc(&t(l, "terminal.replay.failed")),
     );
     with_terminal_csp(page(l, StatusCode::OK, "terminal.replay", &nav(&cx), &body))
+}
+
+/// Deletes one recording and keeps the session row. Owner only, with the same recent
+/// confirmation as opening a recording. The audit row says who and which session, never
+/// what was recorded.
+pub async fn recording_delete_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let a = match gate(&st, &cx, "/terminal-sessions").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let resource = format!("terminal-session:{id}");
+    match terminal::delete_recording(&st.pool, id).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::TERMINAL_RECORDING_DELETE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({}),
+            )
+            .await;
+            redirect("/terminal-sessions")
+        }
+        // No such session, still live, no recording, or already deleted.
+        Ok(false) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("terminal recording {id} not deleted: {e}");
+            audit(
+                &st,
+                who(a),
+                actions::TERMINAL_RECORDING_DELETE,
+                &resource,
+                Outcome::Failure,
+                serde_json::json!({}),
+            )
+            .await;
+            internal(cx.locale)
+        }
+    }
 }
 
 pub async fn cast_get(

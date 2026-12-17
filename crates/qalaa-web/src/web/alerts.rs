@@ -195,6 +195,41 @@ pub fn compose_rule_alert(a: &RuleAlertText, public_url: Option<&str>) -> Mail {
     }
 }
 
+/// One plain address, never `Name <address>`: quotes, brackets, spaces, commas and control
+/// characters are refused, so a value cannot add a recipient or a header line.
+pub fn parse_recipient(raw: &str) -> Option<Mailbox> {
+    let raw = raw.trim();
+    let plain = !raw.is_empty()
+        && raw.len() <= 254
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"<>\"(),;:\\[]".contains(c));
+    if !plain {
+        return None;
+    }
+    raw.parse::<lettre::Address>()
+        .ok()
+        .map(|a| Mailbox::new(None, a))
+}
+
+/// The invite mail, Arabic then English. It holds the link and its expiry (UTC text), never a
+/// password. The caller keeps it out of every log and audit row.
+pub fn compose_invite(link: &str, expires_utc: &str) -> Mail {
+    let section = |l: Locale| {
+        format!(
+            "{}\n{}: {link}\n{}: {expires_utc}\n",
+            t(l, "mail.invite.intro"),
+            t(l, "mail.invite.link"),
+            t(l, "mail.invite.expires"),
+        )
+    };
+    let key = "mail.subject.invite";
+    Mail {
+        subject: format!("[Qalaa] {} / {}", t(Locale::En, key), t(Locale::Ar, key)),
+        body: format!("{}\n-----\n{}", section(Locale::Ar), section(Locale::En)),
+    }
+}
+
 struct Smtp {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
@@ -331,13 +366,23 @@ impl Alerts {
     }
 
     pub async fn send(&self, mail: &Mail) -> Result<(), String> {
+        let smtp = self.smtp.as_ref().ok_or("alerts are off")?;
+        self.deliver(&smtp.to, mail).await
+    }
+
+    /// Sends to one address only, not to the alert recipients. For the invite mail.
+    pub async fn send_to(&self, to: &Mailbox, mail: &Mail) -> Result<(), String> {
+        self.deliver(std::slice::from_ref(to), mail).await
+    }
+
+    async fn deliver(&self, recipients: &[Mailbox], mail: &Mail) -> Result<(), String> {
         qalaa_core::egress::check().map_err(str::to_owned)?;
         let smtp = self.smtp.as_ref().ok_or("alerts are off")?;
         let mut b = Message::builder()
             .from(smtp.from.clone())
             .subject(mail.subject.clone())
             .header(ContentType::TEXT_PLAIN);
-        for to in &smtp.to {
+        for to in recipients {
             b = b.to(to.clone());
         }
         let msg = b.body(mail.body.clone()).map_err(|e| e.to_string())?;
@@ -474,6 +519,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_address_is_a_recipient() {
+        let ok = parse_recipient("  new.user+qalaa@example.com ").unwrap();
+        assert_eq!(ok.email.to_string(), "new.user+qalaa@example.com");
+        assert!(ok.name.is_none());
+        for bad in [
+            "",
+            "   ",
+            "no-at-sign",
+            "a@b.com, c@d.com",
+            "a@b.com;c@d.com",
+            "Name <a@b.com>",
+            "\"x\" <a@b.com>",
+            "a@b.com\r\nBcc: evil@example.com",
+            "a@b.com\nSubject: x",
+            "a b@example.com",
+            "a@exam\u{e9}ple.com",
+        ] {
+            assert!(parse_recipient(bad).is_none(), "{bad:?}");
+        }
+        let long = format!("{}@example.com", "a".repeat(260));
+        assert!(parse_recipient(&long).is_none());
+    }
+
+    #[test]
+    fn the_invite_mail_holds_the_link_and_the_expiry_only() {
+        let m = compose_invite(
+            "https://panel.example.com/invite/TOKEN123",
+            "2026-12-20 10:00",
+        );
+        let all = format!("{}\n{}", m.subject, m.body);
+        assert!(all.contains("https://panel.example.com/invite/TOKEN123"));
+        assert!(all.contains("2026-12-20 10:00"));
+        assert!(m.subject.starts_with("[Qalaa] ") && m.subject.contains(" / "));
+        assert!(!all.to_lowercase().contains("password"));
+    }
+
+    #[tokio::test]
+    async fn an_invite_is_not_sent_when_alerts_are_off() {
+        let to = parse_recipient("a@example.com").unwrap();
+        let m = compose_invite("l", "e");
+        assert!(Alerts::disabled().send_to(&to, &m).await.is_err());
+    }
+
+    #[test]
     fn without_smtp_settings_nothing_is_prepared() {
         let off = Alerts::disabled();
         assert!(!off.enabled());
@@ -596,6 +685,10 @@ mod tests {
             "mail.field.code",
             "mail.field.error",
             "mail.field.link",
+            "mail.subject.invite",
+            "mail.invite.intro",
+            "mail.invite.link",
+            "mail.invite.expires",
         ] {
             assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
         }

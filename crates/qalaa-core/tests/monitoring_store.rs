@@ -592,6 +592,125 @@ async fn a_terminal_session_is_recorded_sealed_and_listed() {
         .unwrap();
 }
 
+/// An ended session with a stored recording, `ended_days_ago` days old.
+async fn recorded_session(pool: &PgPool, vault: &SecretBox, ended_days_ago: i32) -> Uuid {
+    let (_, server) = new_app(pool, &[]).await;
+    let id = Uuid::new_v4();
+    terminal::begin(
+        pool,
+        &NewSession {
+            id,
+            user_id: owner_free_user(pool).await,
+            username: "carol",
+            server_id: server,
+            server_name: "s",
+            container: "c1",
+            ip: "x",
+        },
+    )
+    .await
+    .unwrap();
+    let mut rec = Recorder::new(80, 24, now(), "t");
+    rec.event(0.1, Stream::Out, b"$ ");
+    let sealed = rec.seal(vault, id).unwrap();
+    let last = Progress {
+        sealed: &sealed,
+        bytes_in: 0,
+        bytes_out: 2,
+        truncated: false,
+    };
+    terminal::finish(pool, id, "client_closed", Some(&last))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE terminal_sessions SET ended_at = now() - make_interval(days => $2) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(ended_days_ago)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore = "needs QALAA_TEST_DATABASE_URL"]
+async fn a_deleted_recording_is_gone_and_the_session_row_stays() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = pool().await;
+    let vault = random_vault();
+    let id = recorded_session(&pool, &vault, 0).await;
+    assert!(
+        terminal::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .has_recording
+    );
+
+    assert!(terminal::delete_recording(&pool, id).await.unwrap());
+    let row = terminal::get(&pool, id).await.unwrap().unwrap();
+    assert!(!row.has_recording && row.recording_deleted, "{row:?}");
+    assert_eq!(row.username, "carol", "the session row stays");
+    assert!(
+        terminal::sealed_recording(&pool, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Deleting twice, or an unknown session, changes nothing.
+    assert!(!terminal::delete_recording(&pool, id).await.unwrap());
+    assert!(
+        !terminal::delete_recording(&pool, Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs QALAA_TEST_DATABASE_URL"]
+async fn a_live_session_keeps_its_recording_when_a_delete_is_asked_for() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = pool().await;
+    let vault = random_vault();
+    let id = recorded_session(&pool, &vault, 0).await;
+    sqlx::query("UPDATE terminal_sessions SET ended_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!terminal::delete_recording(&pool, id).await.unwrap());
+    assert!(
+        terminal::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .has_recording
+    );
+    // Close it again so no open session is left behind.
+    terminal::finish(&pool, id, "client_closed", None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs QALAA_TEST_DATABASE_URL"]
+async fn an_expired_recording_is_gone_and_the_session_row_stays() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = pool().await;
+    let vault = random_vault();
+    let old = recorded_session(&pool, &vault, 40).await;
+    let fresh = recorded_session(&pool, &vault, 2).await;
+
+    let gone = terminal::expire_recordings(&pool, 30).await.unwrap();
+    assert!(gone >= 1);
+    let old_row = terminal::get(&pool, old).await.unwrap().unwrap();
+    assert!(!old_row.has_recording && old_row.recording_deleted);
+    assert_eq!(old_row.username, "carol", "the session row stays");
+    let fresh_row = terminal::get(&pool, fresh).await.unwrap().unwrap();
+    assert!(fresh_row.has_recording && !fresh_row.recording_deleted);
+}
+
 #[tokio::test]
 #[ignore = "needs QALAA_TEST_DATABASE_URL"]
 async fn sessions_left_open_by_a_stop_are_closed_as_interrupted() {

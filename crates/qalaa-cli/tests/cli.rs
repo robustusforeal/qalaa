@@ -427,7 +427,152 @@ async fn bad_digest_and_ids_are_refused_before_any_request() {
         .await
         .unwrap_err();
     assert_eq!(e.exit_code(), 2);
-    let e = go(&m, &c, &format!("status ../x{}", "")).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2);
     assert!(m.seen.lock().unwrap().is_empty());
+    // A value that is not an id shape is only ever sent as an encoded query value.
+    let e = go(&m, &c, "status ../x").await.unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    let seen = m.seen.lock().unwrap().len();
+    assert_eq!(seen, 1, "one name lookup, no id request");
+}
+
+const WEB_ID: &str = "0b0e0000-0000-4000-8000-000000000001";
+
+fn app_row(id: &str, name: &str) -> String {
+    format!(r#"{{"id":"{id}","name":"{name}","status":"none"}}"#)
+}
+
+#[tokio::test]
+async fn status_accepts_an_app_name() {
+    let c = cred();
+    let list = format!(r#"{{"apps":[{}]}}"#, app_row(WEB_ID, "my-app"));
+    let app = format!(r#"{{"id":"{WEB_ID}","name":"my-app","status":"none","deployments":[]}}"#);
+    let by_id = format!("GET /api/v1/apps/{WEB_ID}");
+    let m = mock(vec![
+        ("GET /api/v1/apps?name=my-app", vec![(200, list.as_str())]),
+        (by_id.as_str(), vec![(200, app.as_str())]),
+        // "my-app" also has the shape of an id: it is asked for first, and is unknown.
+        ("GET /api/v1/apps/my-app", vec![(404, NOT_FOUND)]),
+    ])
+    .await;
+    let out = go(&m, &c, "status my-app").await.unwrap();
+    assert!(out.contains("my-app") && out.contains(WEB_ID), "{out}");
+}
+
+const NOT_FOUND: &str = r#"{"error":{"code":"not_found","message":"Not found."}}"#;
+
+#[tokio::test]
+async fn an_id_is_one_request_for_status() {
+    let c = cred();
+    let app = format!(r#"{{"id":"{WEB_ID}","name":"web","status":"none","deployments":[]}}"#);
+    let by_id = format!("GET /api/v1/apps/{WEB_ID}");
+    let m = mock(vec![(by_id.as_str(), vec![(200, app.as_str())])]).await;
+    go(&m, &c, &format!("status {WEB_ID}")).await.unwrap();
+    assert_eq!(m.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_name_and_a_duplicate_name_fail_with_exit_1() {
+    let c = cred();
+    let none = r#"{"apps":[]}"#;
+    let two = format!(
+        r#"{{"apps":[{},{}]}}"#,
+        app_row(WEB_ID, "twin"),
+        app_row("0b0e0000-0000-4000-8000-000000000002", "twin")
+    );
+    // A server that ignores the filter: only the exact name counts.
+    let all = format!(
+        r#"{{"apps":[{}, {}]}}"#,
+        app_row(WEB_ID, "twin-2"),
+        app_row("0b0e0000-0000-4000-8000-000000000002", "other")
+    );
+    let m = mock(vec![
+        ("GET /api/v1/apps?name=ghost", vec![(200, none)]),
+        ("GET /api/v1/apps?name=twin", vec![(200, two.as_str())]),
+        ("GET /api/v1/apps?name=twin-2x", vec![(200, all.as_str())]),
+    ])
+    .await;
+    let e = go(&m, &c, "status ghost").await.unwrap_err();
+    assert!(e.to_string().contains("no app is named 'ghost'"), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    let e = go(&m, &c, "status twin").await.unwrap_err();
+    assert!(e.to_string().contains("more than one"), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    let e = go(&m, &c, "status twin-2x").await.unwrap_err();
+    assert!(
+        e.to_string().contains("no app is named"),
+        "partial match: {e}"
+    );
+}
+
+#[tokio::test]
+async fn deploy_by_name_posts_to_the_resolved_id() {
+    let c = cred();
+    let list = format!(r#"{{"apps":[{}]}}"#, app_row(WEB_ID, "my app"));
+    let post = format!("POST /api/v1/apps/{WEB_ID}/deploy");
+    let m = mock(vec![
+        ("GET /api/v1/apps?name=my+app", vec![(200, list.as_str())]),
+        (post.as_str(), vec![(202, r#"{"deployment":{"id":"d-9"}}"#)]),
+    ])
+    .await;
+    let cmd = Command::Deploy {
+        app: "my app".into(),
+        digest: DIGEST.into(),
+        key: None,
+        wait: None,
+    };
+    assert_eq!(run(cmd, &env(&m, &c), FAST).await.unwrap(), "d-9\n");
+}
+
+#[tokio::test]
+async fn wait_survives_one_failed_poll_and_gives_up_after_three() {
+    let c = cred();
+    let ok = r#"{"deployment":{"id":"d-9","status":"succeeded"}}"#;
+    let boom = r#"{"error":{"code":"internal","message":"x"}}"#;
+    let start = (
+        "POST /api/v1/apps/app-1/deploy",
+        vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+    );
+    let line = format!("deploy app-1 --digest {DIGEST} --wait");
+
+    let m = mock(vec![
+        start.clone(),
+        (
+            "GET /api/v1/apps/app-1/deployments/d-9",
+            vec![(500, boom), (503, boom), (200, ok)],
+        ),
+    ])
+    .await;
+    assert_eq!(go(&m, &c, &line).await.unwrap(), "d-9\n");
+
+    let m = mock(vec![
+        start,
+        (
+            "GET /api/v1/apps/app-1/deployments/d-9",
+            vec![(500, boom), (502, boom), (503, boom), (200, ok)],
+        ),
+    ])
+    .await;
+    let e = go(&m, &c, &line).await.unwrap_err();
+    assert!(e.to_string().contains("503"), "the last error: {e}");
+    assert_eq!(e.exit_code(), 1);
+}
+
+#[tokio::test]
+async fn wait_never_retries_a_4xx_answer() {
+    let c = cred();
+    let gone = r#"{"error":{"code":"not_found","message":"Not found."}}"#;
+    let m = mock(vec![
+        (
+            "POST /api/v1/apps/app-1/deploy",
+            vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+        ),
+        ("GET /api/v1/apps/app-1/deployments/d-9", vec![(404, gone)]),
+    ])
+    .await;
+    let e = go(&m, &c, &format!("deploy app-1 --digest {DIGEST} --wait"))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("404"), "{e}");
+    // The deploy and exactly one poll.
+    assert_eq!(m.seen.lock().unwrap().len(), 2);
 }

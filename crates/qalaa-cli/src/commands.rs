@@ -40,14 +40,15 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
             deployment,
             json,
         } => {
-            let app = id(&app)?;
-            let v = match &deployment {
-                Some(d) => {
+            let (app, found) = resolve_app(&client, &app).await?;
+            let v = match (&deployment, found) {
+                (Some(d), _) => {
                     client
                         .get(&format!("/apps/{app}/deployments/{}", id(d)?))
                         .await?
                 }
-                None => client.get(&format!("/apps/{app}")).await?,
+                (None, Some(v)) => v,
+                (None, None) => client.get(&format!("/apps/{app}")).await?,
             };
             if json {
                 return Ok(format!("{v}\n"));
@@ -64,11 +65,9 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
             wait,
         } => {
             check_digest(&digest)?;
-            let path = format!("/apps/{}", id(&app)?);
             let body = json!({ "digest": digest });
-            let (status, v) = client
-                .post(&format!("{path}/deploy"), &body, key.as_deref())
-                .await?;
+            let (path, status, v) =
+                post_to_app(&client, &app, "deploy", &body, key.as_deref()).await?;
             started(&client, &path, status, &v, wait, poll).await
         }
         Command::Rollback {
@@ -77,11 +76,10 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
             key,
             wait,
         } => {
-            let path = format!("/apps/{}", id(&app)?);
-            let body = json!({ "deployment": id(&deployment)? });
-            let (status, v) = client
-                .post(&format!("{path}/rollback"), &body, key.as_deref())
-                .await?;
+            let dep = id(&deployment)?;
+            let body = json!({ "deployment": dep });
+            let (path, status, v) =
+                post_to_app(&client, &app, "rollback", &body, key.as_deref()).await?;
             started(&client, &path, status, &v, wait, poll).await
         }
         Command::Help | Command::Login { .. } => Ok(String::new()),
@@ -115,6 +113,19 @@ async fn started(
     Ok(format!("{dep}\n"))
 }
 
+/// Failures in a row (transport error or 5xx) that end a `--wait`.
+const MAX_POLL_FAILURES: u32 = 3;
+
+/// Only a short outage is worth a retry: no answer, or the server broke. A 4xx means something
+/// (401 wrong token, 404 unknown deployment), so it ends the wait at once.
+fn is_transient(e: &CliError) -> bool {
+    match e {
+        CliError::Network(_) => true,
+        CliError::Api { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
 async fn wait_for(
     client: &Client,
     path: &str,
@@ -122,15 +133,27 @@ async fn wait_for(
     poll: Duration,
 ) -> Result<(), CliError> {
     let start = Instant::now();
+    let mut failures = 0;
     loop {
-        let v = client.get(path).await?;
-        match v["deployment"]["status"].as_str().unwrap_or("unknown") {
-            "succeeded" => return Ok(()),
-            "failed" => {
-                let code = v["deployment"]["error_code"].as_str().unwrap_or("unknown");
-                return Err(CliError::Failed(format!("the deployment failed ({code})")));
+        match client.get(path).await {
+            Ok(v) => {
+                failures = 0;
+                match v["deployment"]["status"].as_str().unwrap_or("unknown") {
+                    "succeeded" => return Ok(()),
+                    "failed" => {
+                        let code = v["deployment"]["error_code"].as_str().unwrap_or("unknown");
+                        return Err(CliError::Failed(format!("the deployment failed ({code})")));
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
+            Err(e) if is_transient(&e) => {
+                failures += 1;
+                if failures >= MAX_POLL_FAILURES {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
         }
         if start.elapsed() >= timeout {
             return Err(CliError::Failed(
@@ -178,6 +201,77 @@ fn read_token() -> Result<String, CliError> {
         .read_to_string(&mut buf)
         .map_err(|_| CliError::Config("cannot read the token from stdin".into()))?;
     Ok(buf.lines().next().unwrap_or("").trim().to_string())
+}
+
+/// Longest app name the lookup sends.
+const MAX_NAME: usize = 200;
+
+/// The id of the one app with exactly this name, `None` when there is none. No partial match.
+async fn lookup_name(client: &Client, name: &str) -> Result<Option<String>, CliError> {
+    if name.is_empty() || name.len() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(CliError::Usage(format!("'{name}' is not a valid app name")));
+    }
+    let v = client.get_with("/apps", &[("name", name)]).await?;
+    let rows = v["apps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // The name is compared again here, so a server that ignores the filter cannot mislead.
+    let mut found = rows
+        .iter()
+        .filter(|a| a["name"].as_str() == Some(name))
+        .filter_map(|a| a["id"].as_str());
+    match (found.next(), found.next()) {
+        (Some(one), None) => Ok(Some(id(one)?.to_string())),
+        (None, _) => Ok(None),
+        (Some(_), Some(_)) => Err(CliError::Failed(format!(
+            "more than one app is named '{name}': use the id"
+        ))),
+    }
+}
+
+fn no_such_app(name: &str) -> CliError {
+    CliError::Failed(format!("no app is named '{name}'"))
+}
+
+/// An app id or an exact app name, as the id, for `status`. A value shaped like an id is
+/// asked for as an id first (that answer is returned too, so an id costs one request); only
+/// a 404, or a value that cannot be an id, falls back to the name lookup.
+async fn resolve_app(client: &Client, given: &str) -> Result<(String, Option<Value>), CliError> {
+    if id(given).is_ok() {
+        match client.get(&format!("/apps/{given}")).await {
+            Ok(v) => return Ok((given.to_string(), Some(v))),
+            Err(CliError::Api { status: 404, .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let found = lookup_name(client, given).await?;
+    found.map(|i| (i, None)).ok_or_else(|| no_such_app(given))
+}
+
+/// POSTs `action` to the app and returns its path, the status and the answer. An id is one
+/// request. Only when that answers 404 (nothing was done) or the value is not an id shape is
+/// the name looked up, and the post is then made once to the app found. When no app has that
+/// name the first 404 is the answer, as it names what was really missing.
+async fn post_to_app(
+    client: &Client,
+    given: &str,
+    action: &str,
+    body: &Value,
+    key: Option<&str>,
+) -> Result<(String, u16, Value), CliError> {
+    let mut first = None;
+    if id(given).is_ok() {
+        let path = format!("/apps/{given}");
+        match client.post(&format!("{path}/{action}"), body, key).await {
+            Ok((status, v)) => return Ok((path, status, v)),
+            Err(e @ CliError::Api { status: 404, .. }) => first = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    let Some(found) = lookup_name(client, given).await? else {
+        return Err(first.unwrap_or_else(|| no_such_app(given)));
+    };
+    let path = format!("/apps/{found}");
+    let (status, v) = client.post(&format!("{path}/{action}"), body, key).await?;
+    Ok((path, status, v))
 }
 
 /// Ids go into a URL path: letters, digits and dashes only.

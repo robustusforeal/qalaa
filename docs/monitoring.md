@@ -196,8 +196,9 @@ the browser through a WebSocket.
   database every 10 seconds, so a crash loses seconds. A recording stops growing at 8 MiB and
   says so. A session the panel did not close (a restart) is marked `interrupted`.
 - **Audit.** `terminal.reauth`, `terminal.start` (who, server, container, address),
-  `terminal.end` (duration, reason, bytes) and `terminal.replay` (each time a recording is
-  opened).
+  `terminal.end` (duration, reason, bytes), `terminal.replay` (each time a recording is
+  opened), `terminal.recording_delete` (an Owner deleted one) and `terminal.recordings_expire`
+  (the retention cleanup, with the count).
 - **Replay.** *Recorded sessions* lists them. A replay plays the output in the same page, and
   the `.cast` file can be downloaded for the asciinema player. Opening a recording needs a
   recent confirmation too.
@@ -222,7 +223,7 @@ tails, database clients and one-off commands do. The terminal pages carry their 
 - The size is fixed at 100 by 30 at the start. The server accepts a resize message, the page
   does not send one yet.
 - A recording sealed with the panel key is readable only while that key exists, like backups.
-- Recordings are kept until you remove them from the database. There is no retention yet.
+- A recording may hold typed secrets, so it should not live forever. The Owner can delete one recording from *Recorded sessions* (the same confirmation as opening it; a session that is still open cannot be deleted from). Setting `QALAA_RECORDING_RETENTION_DAYS` (1 to 3650, see [configuration.md](configuration.md)) makes the panel delete the recordings of sessions that ended longer ago than that. Without the setting recordings are kept until an Owner deletes them. Either way the session row stays (who, where, when, bytes) and the list says "recording deleted". The cleanup runs hourly with the other retention jobs and leaves one `terminal.recordings_expire` audit row when it deletes something.
 
 ## Public status page
 
