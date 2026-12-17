@@ -733,7 +733,7 @@ fn accept_page(cx: &Ctx, token: &str, status: StatusCode, error_key: Option<&str
             "text",
             "",
             "required autocomplete=\"username\"",
-            err_if(error_key, &["username.invalid"])
+            err_if(error_key, &["username.invalid", "username.taken"])
         ),
         field_err(
             l,

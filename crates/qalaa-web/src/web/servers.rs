@@ -223,8 +223,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     page(l, StatusCode::OK, "servers.title", &nav(&cx), &body)
 }
 
-/// The pinned key as a short prefix, with the whole value in the tooltip. The edit page
-/// shows the full value too.
+/// The pinned key as a short prefix, with the whole value in the tooltip. The edit page shows it whole.
 fn fingerprint_cell(fp: &str) -> String {
     let short = super::apps::short(fp);
     let dots = if short.len() < fp.len() {
@@ -556,8 +555,10 @@ fn edit_form(
     let port = v.map_or_else(|| old.port.to_string(), |f| f.port.clone());
     let user = v.map_or(old.ssh_user.as_str(), |f| f.user.as_str());
     let inner = format!(
-        "<p>{}</p>{}{}{}{}{}",
+        "<p>{}</p><p>{} <code class=\"mono\" dir=\"ltr\">{}</code></p>{}{}{}{}{}",
         esc(&t(l, "servers.edit.intro")),
+        esc(&t(l, "servers.edit.current_key")),
+        esc(&old.host_key_fingerprint),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field(
             l,

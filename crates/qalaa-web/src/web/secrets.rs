@@ -167,7 +167,7 @@ fn paste_form(l: Locale, csrf: &str, app: Uuid) -> String {
         submit(l, "secrets.paste.preview"),
     );
     format!(
-        "<h4>{}</h4><p>{}</p>{}",
+        "<h3>{}</h3><p>{}</p>{}",
         esc(&t(l, "secrets.paste.title")),
         esc(&t(l, "secrets.paste.intro")),
         form(&format!("/apps/{app}/secrets/paste"), csrf, &inner),

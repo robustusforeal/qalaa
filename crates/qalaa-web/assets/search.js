@@ -21,7 +21,10 @@
       return list.querySelectorAll("a");
     }
     function close() {
+      // Any answer still in flight is stale once the list is closed.
+      seq++;
       list.hidden = true;
+      list.textContent = "";
       active = -1;
     }
     function mark(i) {
@@ -111,18 +114,27 @@
           return r.ok ? r.json() : null;
         })
         .then(function (items) {
-          // A refused or failed answer says nothing, so it must not read as "nothing found".
-          if (mine === seq && Array.isArray(items)) {
+          if (mine !== seq) {
+            return;
+          }
+          // A refused or failed answer says nothing: drop the old rows, do not say "nothing found".
+          if (Array.isArray(items)) {
             show(items, q);
+          } else {
+            close();
           }
         })
         .catch(function () {
           // the form still works without the live list
+          if (mine === seq) {
+            close();
+          }
         });
     }
 
     box.addEventListener("input", function () {
       clearTimeout(timer);
+      seq++;
       timer = setTimeout(fetchNow, 180);
     });
     box.addEventListener("keydown", function (e) {

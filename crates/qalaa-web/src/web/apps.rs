@@ -63,7 +63,8 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             );
         }
     };
-    let add = if policy::allowed(a.info.role, Action::ManageApps) {
+    let can_add = policy::allowed(a.info.role, Action::ManageApps);
+    let add = if can_add {
         format!(
             "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a> | <a href=\"/apps/import\">{}</a></p>",
             esc(&t(l, "apps.add")),
@@ -92,7 +93,11 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         })
         .collect();
     let body = if list.is_empty() {
-        let first = empty_state(l, "apps.empty_title", "apps.empty", "/apps/new", "apps.add");
+        let first = if can_add {
+            empty_state(l, "apps.empty_title", "apps.empty", "/apps/new", "apps.add")
+        } else {
+            format!("<p>{}</p>", esc(&t(l, "apps.empty")))
+        };
         format!("{first}{add}")
     } else {
         format!(

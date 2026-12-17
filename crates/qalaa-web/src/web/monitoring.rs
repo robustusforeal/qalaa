@@ -205,7 +205,7 @@ fn server_section(
     let containers = names_in_latest_round(m, &prefix);
     if !containers.is_empty() {
         out.push_str(&format!(
-            "<h4>{}</h4><table>{}",
+            "<h3>{}</h3><table>{}",
             esc(&t(l, "monitoring.containers")),
             head(
                 l,
@@ -239,7 +239,7 @@ fn server_section(
     let mine: Vec<&AppRecord> = apps.iter().filter(|a| a.server_id == s.id).collect();
     if !mine.is_empty() {
         out.push_str(&format!(
-            "<h4>{}</h4><table>{}",
+            "<h3>{}</h3><table>{}",
             esc(&t(l, "monitoring.apps")),
             head(l, &["monitoring.col.name", "monitoring.col.health"])
         ));

@@ -53,7 +53,6 @@ h2,h3{font-size:1.15rem;margin-block:1.5rem .5rem}\
 padding:.75rem 1rem;background:var(--surface);color:var(--text);border:2px solid var(--focus);\
 border-radius:var(--r)}\
 .skip:focus{inset-block-start:.5rem}\
-main:focus{outline:none}\
 .req{color:var(--danger)}\
 .ferr{display:block}\
 .empty{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);\

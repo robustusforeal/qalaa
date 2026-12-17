@@ -40,7 +40,7 @@ pub(super) fn shown_address(url: &str) -> String {
 fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> String {
     let k = kind.as_str();
     let current = views.iter().find(|v| v.kind == kind);
-    let mut out = format!("<h4>{}</h4>", esc(&t(l, &format!("channel.kind.{k}"))));
+    let mut out = format!("<h3>{}</h3>", esc(&t(l, &format!("channel.kind.{k}"))));
     let (secret_key, chat) = (
         if kind.is_token() {
             "channel.secret.token"
