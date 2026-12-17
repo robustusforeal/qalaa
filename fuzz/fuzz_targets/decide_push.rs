@@ -3,6 +3,15 @@
 use libfuzzer_sys::fuzz_target;
 use qalaa_core::build::{decide_push, Branch, PushDecision};
 
+// The fields production reads. Other fields are skipped without checking their escapes,
+// so a strict `Value` parse would reject bodies that production rightly accepts.
+#[derive(serde::Deserialize)]
+struct Fields {
+    #[serde(rename = "ref")]
+    git_ref: String,
+    after: String,
+}
+
 fn is_full_lower_hex(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -22,9 +31,8 @@ fuzz_target!(|data: &[u8]| {
             continue;
         };
         assert!(is_full_lower_hex(sha.as_str()));
-        let body: serde_json::Value =
-            serde_json::from_slice(data).expect("a Build body is valid JSON");
-        assert_eq!(body["ref"], format!("refs/heads/{branch}"));
-        assert_eq!(body["after"], sha.as_str());
+        let body: Fields = serde_json::from_slice(data).expect("a Build body holds both fields");
+        assert_eq!(body.git_ref, format!("refs/heads/{branch}"));
+        assert_eq!(body.after, sha.as_str());
     }
 });
