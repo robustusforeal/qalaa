@@ -92,6 +92,131 @@ async fn cross_origin_post_is_rejected_before_anything_else() {
     assert_eq!(status(app(state()), req).await, StatusCode::FORBIDDEN);
 }
 
+/// The POST routes that sit outside the CSRF middleware, each with the reason. This is the
+/// only place such a route may be listed.
+const CSRF_EXEMPT: &[(&str, &str)] = &[(
+    "/hooks/git/{app}",
+    "a git host sends no cookie; the handler checks the HMAC signature itself",
+)];
+
+/// Every path that `fn <func>` of `web/mod.rs` registers with a POST handler. Axum cannot
+/// list its routes, so they are read from the source: a new POST route is found without
+/// anyone having to remember this test.
+fn post_paths(func: &str) -> Vec<String> {
+    const SRC: &str = include_str!("../src/web/mod.rs");
+    let head = format!("pub fn {func}() -> Router<AppState> {{");
+    let start = SRC
+        .find(&head)
+        .unwrap_or_else(|| panic!("{func} not found"));
+    let body = &SRC[start..];
+    let body = &body[..body.find("\n}").expect("end of the function")];
+    let mut out = Vec::new();
+    for (at, _) in body.match_indices(".route(") {
+        let open = at + ".route".len();
+        let mut depth = 0usize;
+        let end = body[open..]
+            .char_indices()
+            .find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(open + i);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            })
+            .expect("closing parenthesis of a route");
+        let call = &body[open..=end];
+        let (_, rest) = call.split_once('"').expect("route path");
+        let (path, handlers) = rest.split_once('"').expect("route path end");
+        let is_post = handlers
+            .match_indices("post(")
+            .any(|(i, _)| !handlers[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if is_post {
+            out.push(path.to_owned());
+        }
+    }
+    out
+}
+
+/// `/apps/{id}/deploy` to `/apps/x/deploy`.
+fn concrete(path: &str) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for c in path.chars() {
+        match c {
+            '{' => {
+                skipping = true;
+                out.push('x');
+            }
+            '}' => skipping = false,
+            _ if !skipping => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
+    let paths = post_paths("routes");
+    assert!(
+        paths.len() > 50 && paths.iter().any(|p| p == "/login"),
+        "the route reader found {} POST routes",
+        paths.len()
+    );
+    let router = app(state());
+    let form = |path: &str| {
+        Request::post(concrete(path))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+    };
+    let mut leaks = Vec::new();
+    for path in &paths {
+        let requests = [
+            ("no token", form(path).body(Body::from("a=b")).unwrap()),
+            (
+                "wrong token",
+                form(path)
+                    .header(header::COOKIE, "qalaa_csrf=right-token")
+                    .body(Body::from("csrf=wrong-token"))
+                    .unwrap(),
+            ),
+            (
+                "cross-origin",
+                form(path)
+                    .header(header::HOST, "panel.example")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::COOKIE, "qalaa_csrf=tok")
+                    .body(Body::from("csrf=tok"))
+                    .unwrap(),
+            ),
+        ];
+        for (case, req) in requests {
+            let got = status(router.clone(), req).await;
+            if got != StatusCode::FORBIDDEN {
+                leaks.push(format!("{path} ({case}) answered {got}"));
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "POST routes without CSRF: {leaks:#?}");
+}
+
+#[test]
+fn only_the_documented_post_routes_skip_the_csrf_middleware() {
+    let outside = post_paths("hook_routes");
+    let documented: Vec<&str> = CSRF_EXEMPT.iter().map(|(p, _)| *p).collect();
+    assert_eq!(
+        outside.iter().map(String::as_str).collect::<Vec<_>>(),
+        documented,
+        "a POST route outside the CSRF middleware must be listed in CSRF_EXEMPT with a reason"
+    );
+    assert!(CSRF_EXEMPT.iter().all(|(_, why)| !why.is_empty()));
+}
+
 #[tokio::test]
 async fn anonymous_visitor_is_sent_to_login() {
     let resp = app(state())

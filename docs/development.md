@@ -51,6 +51,33 @@ Run the full workspace test suite (excluding `qalaa-proxy`, which builds on Linu
 cargo test --workspace --exclude qalaa-proxy -- --include-ignored
 ```
 
+## Fuzzing
+
+The `fuzz/` directory is a separate `cargo-fuzz` crate with its own workspace, so
+`cargo test --workspace` never builds it. It needs a nightly toolchain:
+
+```bash
+cargo install cargo-fuzz
+cargo +nightly fuzz list
+```
+
+| Target | What it checks |
+|--------|----------------|
+| `import_parse` | `import::parse` on arbitrary text never panics |
+| `decide_push` | a `Build` decision holds a full lowercase commit id, and only for its own branch |
+| `docker_output` | the Docker output parsers never panic and only return ids and names the removal commands accept |
+| `route_config` | `RouteConfig::parse` never panics, and `render` then `parse` gives the same routes |
+
+Seed inputs are in `fuzz/seeds/<target>/`. Copy them into the corpus and run a target:
+
+```bash
+mkdir -p fuzz/corpus/route_config && cp fuzz/seeds/route_config/* fuzz/corpus/route_config/
+cargo +nightly fuzz run route_config -- -max_total_time=600
+```
+
+A crash is saved under `fuzz/artifacts/<target>/`. CI builds every target and runs each for
+one minute (`fuzz` job in `.github/workflows/ci.yml`).
+
 ## Cleanup
 
 Stop and remove the local test container when finished:

@@ -2,7 +2,7 @@
 
 Qalaa is configured with environment variables only. There is no config file. Everything else (servers, apps, backup targets, alert rules, the alert webhook) is set in the panel and stored in the database, with secrets sealed by `QALAA_SECRET_KEY`.
 
-This list was built by reading every `std::env::var` in `crates/`. If you add a variable in code, add it here in the same change.
+This list was built by reading every `std::env::var` in `crates/`. If you add a variable in code, add it here in the same change: the `env_docs` test in `qalaa-core` fails when a `QALAA_` variable that the code reads is missing from this page.
 
 ## Panel (`qalaa-web`)
 
@@ -48,10 +48,21 @@ The proxy runs on a managed server, normally from the container image, and takes
 | `QALAA_PROXY_DIR` | no | `/var/lib/qalaa-proxy` | Volume directory that holds `routes.json`, the certificates and the ACME account. Mount it as a volume. |
 | `QALAA_PROXY_HTTP` | no | `0.0.0.0:80` | HTTP listener (redirects, ACME HTTP-01 challenges and the health route). |
 | `QALAA_PROXY_HTTPS` | no | `0.0.0.0:443` | HTTPS listener. The port in this value is also used for redirects. |
+| `QALAA_PROXY_UPGRADE` | no | none | Set to `1` by `scripts/proxy-update.sh` for a zero-downtime update: the new proxy takes over the listening sockets from the running one. One-shot, and only honored while `upgrade.pending` exists in `QALAA_PROXY_DIR`. Do not set it by hand. |
 | `QALAA_ACME_EMAIL` | no | none | Contact address for the ACME account. |
 | `QALAA_ACME_DIRECTORY` | no | Let's Encrypt production | ACME directory URL. Use the Let's Encrypt staging directory while testing. |
 | `QALAA_ACME_TOS_AGREED` | no | `false` | Must be `1` or `true` to accept the certificate authority's subscriber agreement. Without it no certificate is requested. |
 | `RUST_LOG` | no | errors only | Log filter. The proxy logs only errors unless you set this, for example `info`. |
+
+## Command line client (`qalaa`)
+
+The client reads three variables. See [cli.md](cli.md).
+
+| Variable | Required | Default | Meaning |
+|----------|----------|---------|---------|
+| `QALAA_URL` | no | none | The panel address, for example `https://panel.example.com`. |
+| `QALAA_TOKEN` | no | none | An API token (`qlk_...`). It wins over a saved login. |
+| `QALAA_CONFIG_DIR` | no | the user config folder | Where `credentials.json` is kept. |
 
 ## Tests only
 

@@ -71,9 +71,15 @@ impl Cidr {
             Some((ip, p)) => (ip, Some(p)),
             None => (s, None),
         };
-        let addr: IpAddr = ip.parse().map_err(|_| BAD)?;
+        let mut addr: IpAddr = ip.parse().map_err(|_| BAD)?;
         let max = if addr.is_ipv4() { 32 } else { 128 };
-        let prefix = match prefix {
+        // A mapped block is stored as the plain v4 block, because `contains` turns every
+        // client into v4 first. Below /96 it spans more than v4 can say, so it is refused.
+        let mapped = match addr {
+            IpAddr::V6(a) => a.to_ipv4_mapped(),
+            IpAddr::V4(_) => None,
+        };
+        let mut prefix = match prefix {
             None => max,
             Some(p) if !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) => {
                 p.parse::<u8>().map_err(|_| BAD)?
@@ -82,6 +88,10 @@ impl Cidr {
         };
         if prefix > max {
             return Err(BAD);
+        }
+        if let Some(v4) = mapped {
+            prefix = prefix.checked_sub(96).ok_or(BAD)?;
+            addr = IpAddr::V4(v4);
         }
         Ok(Self {
             addr: mask(addr, prefix),
@@ -801,6 +811,23 @@ mod tests {
         ] {
             assert_eq!(Cidr::parse(bad), Err("access.invalid.cidr"), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_mapped_block_becomes_the_plain_v4_block() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let block = Cidr::parse("::ffff:10.0.0.0/104").unwrap();
+        assert_eq!(String::from(block), "10.0.0.0/8");
+        assert!(block.contains(ip("10.1.2.3")) && block.contains(ip("::ffff:10.1.2.3")));
+        assert!(!block.contains(ip("11.0.0.1")));
+        let one = Cidr::parse("::ffff:203.0.113.7").unwrap();
+        assert_eq!(String::from(one), "203.0.113.7/32");
+        assert!(one.contains(ip("203.0.113.7")));
+        // Below /96 the block spans more than IPv4 can express.
+        assert_eq!(
+            Cidr::parse("::ffff:10.0.0.0/80"),
+            Err("access.invalid.cidr")
+        );
     }
 
     #[test]

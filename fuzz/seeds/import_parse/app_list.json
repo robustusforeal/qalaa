@@ -1,0 +1,10 @@
+[
+  {"uuid":"a1","name":"Web Shop","docker_registry_image_name":"ghcr.io/acme/web",
+   "docker_registry_image_tag":"1.4","ports_exposes":"3000,3001","health_check_path":"/healthz",
+   "environment_variables":[
+     {"key":"APP_MODE","value":"prod"},
+     {"key":"PREVIEW_ONLY","value":"x","is_preview":true},
+     {"key":"bad name","value":"y"}]},
+  {"uuid":"a2","name":"From Git","git_repository":"acme/site","build_pack":"nixpacks"},
+  {"uuid":"a3","name":"Odd Port","docker_registry_image_name":"nginx","ports_exposes":"99999"}
+]

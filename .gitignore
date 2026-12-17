@@ -19,3 +19,9 @@ id_rsa*
 .vscode/
 .DS_Store
 Thumbs.db
+
+# fuzzing (own workspace, see docs/development.md)
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/Cargo.lock
