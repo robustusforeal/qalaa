@@ -92,7 +92,8 @@ pub async fn git_post(
     };
     // The host (GitHub, Gitea, GitLab) is read from the headers by one fixed rule, and the
     // credential of that host alone is checked. A request with none is a bad signature.
-    let incoming = identify(|n| header(&headers, n));
+    // Presence and readability are kept apart: an unreadable credential still decides.
+    let incoming = identify(|n| headers.get(n).map(|v| v.to_str().ok()));
     let Some(incoming) = incoming.filter(|i| i.verified(secret.expose().as_bytes(), &body)) else {
         audit(
             &st,

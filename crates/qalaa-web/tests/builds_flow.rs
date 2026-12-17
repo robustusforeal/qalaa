@@ -174,6 +174,45 @@ impl Fixture {
             .status()
     }
 
+    /// Posts a delivery with exactly the given headers, whatever the host.
+    async fn hook_with(&self, pairs: &[(&str, String)], body: &str) -> StatusCode {
+        let mut req = Request::post(format!("/hooks/git/{}", self.name))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in pairs {
+            req = req.header(*k, v.as_str());
+        }
+        let router = hook_routes().with_state(self.st.clone());
+        router
+            .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    /// Gitea sends the bare hex of the HMAC, with no "sha256=" prefix.
+    fn gitea_headers(
+        &self,
+        event: &str,
+        delivery: &str,
+        body: &str,
+    ) -> Vec<(&'static str, String)> {
+        let full = signature_header(self.secret.as_bytes(), body.as_bytes());
+        let bare = full.strip_prefix("sha256=").unwrap().to_owned();
+        vec![
+            ("x-gitea-event", event.to_owned()),
+            ("x-gitea-delivery", delivery.to_owned()),
+            ("x-gitea-signature", bare),
+        ]
+    }
+
+    fn gitlab_headers(&self, event: &str, uuid: &str, token: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("x-gitlab-event", event.to_owned()),
+            ("x-gitlab-event-uuid", uuid.to_owned()),
+            ("x-gitlab-token", token.to_owned()),
+        ]
+    }
+
     async fn build_count(&self) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM builds WHERE app_id = $1")
             .bind(self.app)
@@ -212,6 +251,94 @@ async fn a_signed_push_to_the_branch_queues_one_build_and_a_replay_queues_none()
         "a new delivery id is a new build"
     );
     assert_eq!(f.build_count().await, 2);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_gitea_push_queues_one_build_and_a_replay_queues_none() {
+    let f = setup().await;
+    f.configure("main").await;
+    let body = push("main", SHA);
+    let id = Uuid::new_v4().to_string();
+
+    let h = f.gitea_headers("push", &id, &body);
+    assert_eq!(f.hook_with(&h, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(f.build_count().await, 1);
+    assert_eq!(f.hook_with(&h, &body).await, StatusCode::OK, "replay");
+    assert_eq!(f.build_count().await, 1);
+
+    // A signature for another body, or none at all, queues nothing.
+    let other = f.gitea_headers(
+        "push",
+        &Uuid::new_v4().to_string(),
+        &push("main", &"b".repeat(40)),
+    );
+    assert_eq!(f.hook_with(&other, &body).await, StatusCode::UNAUTHORIZED);
+    let mut bare_prefix = f.gitea_headers("push", &Uuid::new_v4().to_string(), &body);
+    bare_prefix[2].1 = signature_header(f.secret.as_bytes(), body.as_bytes());
+    assert_eq!(
+        f.hook_with(&bare_prefix, &body).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(f.build_count().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_gitlab_push_queues_one_build_and_a_replay_queues_none() {
+    let f = setup().await;
+    f.configure("main").await;
+    let body = push("main", SHA);
+    let id = Uuid::new_v4().to_string();
+
+    let h = f.gitlab_headers("Push Hook", &id, &f.secret);
+    assert_eq!(f.hook_with(&h, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(f.build_count().await, 1);
+    assert_eq!(f.hook_with(&h, &body).await, StatusCode::OK, "replay");
+    assert_eq!(f.build_count().await, 1);
+
+    // Other events are answered without a build.
+    let tag = f.gitlab_headers("Tag Push Hook", &Uuid::new_v4().to_string(), &f.secret);
+    assert_eq!(f.hook_with(&tag, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(f.build_count().await, 1);
+
+    let wrong = f.gitlab_headers("Push Hook", &Uuid::new_v4().to_string(), &random_text());
+    assert_eq!(f.hook_with(&wrong, &body).await, StatusCode::UNAUTHORIZED);
+    let none = vec![("x-gitlab-event", "Push Hook".to_owned())];
+    assert_eq!(f.hook_with(&none, &body).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(f.build_count().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_first_credential_header_decides_even_when_a_later_one_is_valid() {
+    let f = setup().await;
+    f.configure("main").await;
+    let body = push("main", SHA);
+    // A wrong GitHub signature beside a correct GitLab token is refused.
+    let mut h = f.gitlab_headers("Push Hook", &Uuid::new_v4().to_string(), &f.secret);
+    h.push((
+        "x-hub-signature-256",
+        signature_header(random_text().as_bytes(), body.as_bytes()),
+    ));
+    assert_eq!(f.hook_with(&h, &body).await, StatusCode::UNAUTHORIZED);
+    // So is a GitHub signature that is not valid text.
+    let req = Request::post(format!("/hooks/git/{}", f.name))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-gitlab-event", "Push Hook")
+        .header("x-gitlab-token", f.secret.as_str())
+        .header(
+            "x-hub-signature-256",
+            axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let router = hook_routes().with_state(f.st.clone());
+    assert_eq!(
+        router.oneshot(req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(f.build_count().await, 0);
 }
 
 #[tokio::test]

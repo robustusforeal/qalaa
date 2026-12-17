@@ -101,8 +101,11 @@ same text as the log page and its download. Admin and Owner tokens only; a viewe
   negative number) is `400 invalid_request`.
 - An app with no running container is `404 no_container`; a server that cannot be read is
   `502 logs_unavailable`.
-- Every call is written to the audit log like a log download, with the token as the actor.
-  The log text is never stored in the audit log.
+- Every log read attempt that gets as far as the app's server is written to the audit log
+  like a log download, with the token as the actor: as a success, or as a failure when the
+  app has no running container or the read fails. A refused role is audited as a denial.
+  Requests refused earlier (a bad `tail`, an app outside the token's limit, an unknown app)
+  are not logged. The log text is never stored in the audit log.
 
 ```sh
 curl -sS -H "Authorization: Bearer $QALAA_TOKEN" "$QALAA/api/v1/apps/$APP_ID/logs?tail=100"

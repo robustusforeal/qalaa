@@ -560,11 +560,18 @@ async fn logs_get(
     allow(&st, &p, Action::ViewLogs, &resource).await?;
     let tail = parse_tail(q.tail.as_deref()).ok_or(ApiError::INVALID_TAIL)?;
     let (app, server) = load_app(&st, &p, id).await?;
-    let container = app
-        .current_container
-        .clone()
-        .filter(|c| valid_container(c))
-        .ok_or(ApiError::NO_CONTAINER)?;
+    let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
+        audit_token(
+            &st,
+            &p,
+            actions::LOGS_DOWNLOAD,
+            &resource,
+            Outcome::Failure,
+            json!({ "server": server.name, "reason": "no_container", "tail": tail }),
+        )
+        .await;
+        return Err(ApiError::NO_CONTAINER);
+    };
     let read = docker_of(&server).container_logs(&container, tail).await;
     let outcome = if read.is_ok() {
         Outcome::Success

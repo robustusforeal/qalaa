@@ -109,29 +109,31 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy)]
 pub struct Incoming<'a> {
     pub host: GitHost,
-    credential: &'a str,
+    /// `None` when the credential header was present but unreadable: it never verifies.
+    credential: Option<&'a str>,
     event: Option<&'a str>,
     pub delivery: Option<&'a str>,
 }
 
-/// Reads the delivery headers through `get`, which looks a lowercase header name up. `None`
-/// when no credential header is there at all.
-pub fn identify<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<Incoming<'a>> {
-    let (host, credential) = if let Some(s) = get("x-hub-signature-256") {
-        (GitHost::GitHub, s)
-    } else if let Some(s) = get("x-gitea-signature") {
-        (GitHost::Gitea, s)
-    } else if let Some(s) = get("x-gitlab-token") {
-        (GitHost::GitLab, s)
+/// Reads the delivery headers through `get`, which looks a lowercase header name up:
+/// `None` when the header is absent, `Some(None)` when it is present but not readable text.
+/// The host is chosen by presence alone, so an unreadable credential still decides (and
+/// then never verifies). `None` when no credential header is there at all.
+pub fn identify<'a>(get: impl Fn(&str) -> Option<Option<&'a str>>) -> Option<Incoming<'a>> {
+    let text = |n: &str| get(n).flatten();
+    let (host, credential) = if let Some(c) = get("x-hub-signature-256") {
+        (GitHost::GitHub, c)
+    } else if let Some(c) = get("x-gitea-signature") {
+        (GitHost::Gitea, c)
     } else {
-        return None;
+        (GitHost::GitLab, get("x-gitlab-token")?)
     };
     let (event, delivery) = match host {
-        GitHost::GitHub => (get("x-github-event"), get("x-github-delivery")),
-        GitHost::Gitea => (get("x-gitea-event"), get("x-gitea-delivery")),
+        GitHost::GitHub => (text("x-github-event"), text("x-github-delivery")),
+        GitHost::Gitea => (text("x-gitea-event"), text("x-gitea-delivery")),
         GitHost::GitLab => (
-            get("x-gitlab-event"),
-            get("x-gitlab-event-uuid").or_else(|| get("idempotency-key")),
+            text("x-gitlab-event"),
+            text("x-gitlab-event-uuid").or_else(|| text("idempotency-key")),
         ),
     };
     Some(Incoming {
@@ -146,9 +148,9 @@ impl Incoming<'_> {
     /// True only when the credential of this host matches the body and the secret.
     pub fn verified(&self, secret: &[u8], body: &[u8]) -> bool {
         match self.host {
-            GitHost::GitHub => signature_ok(secret, body, Some(self.credential)),
-            GitHost::Gitea => gitea_signature_ok(secret, body, Some(self.credential)),
-            GitHost::GitLab => token_ok(secret, Some(self.credential)),
+            GitHost::GitHub => signature_ok(secret, body, self.credential),
+            GitHost::Gitea => gitea_signature_ok(secret, body, self.credential),
+            GitHost::GitLab => token_ok(secret, self.credential),
         }
     }
 
@@ -169,8 +171,35 @@ mod tests {
     const SECRET: &[u8] = b"a-long-enough-secret";
     const BODY: &[u8] = br#"{"ref":"refs/heads/main"}"#;
 
-    fn headers<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<&'a str> {
-        move |n| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| *v)
+    fn headers<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<Option<&'a str>> {
+        move |n| pairs.iter().find(|(k, _)| *k == n).map(|(_, v)| Some(*v))
+    }
+
+    #[test]
+    fn an_unreadable_first_credential_still_decides_and_never_verifies() {
+        let token = "a-long-enough-secret";
+        // GitHub signature present but not text, a valid GitLab token beside it.
+        let get = |n: &str| match n {
+            "x-hub-signature-256" => Some(None),
+            "x-gitlab-token" => Some(Some(token)),
+            _ => None,
+        };
+        let i = identify(get).unwrap();
+        assert_eq!(i.host, GitHost::GitHub);
+        assert!(!i.verified(SECRET, BODY));
+        // The same for the Gitea header.
+        let get = |n: &str| match n {
+            "x-gitea-signature" => Some(None),
+            "x-gitlab-token" => Some(Some(token)),
+            _ => None,
+        };
+        let i = identify(get).unwrap();
+        assert_eq!(i.host, GitHost::Gitea);
+        assert!(!i.verified(SECRET, BODY));
+        // An unreadable GitLab token is refused too, and no header at all is None.
+        let get = |n: &str| (n == "x-gitlab-token").then_some(None);
+        assert!(!identify(get).unwrap().verified(SECRET, BODY));
+        assert!(identify(|_: &str| None).is_none());
     }
 
     #[test]

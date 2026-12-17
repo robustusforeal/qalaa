@@ -88,12 +88,22 @@ pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
             "export GIT_SSH_COMMAND=\"ssh -o StrictHostKeyChecking=yes -o BatchMode=yes\"\n",
         );
     }
+    // With submodules off, a folder reused from a build that had them on must not keep
+    // their files: they are emptied (while the old commit still lists them) and their
+    // cached clones removed. Both are allowed to find nothing.
+    let reset_submodules = if plan.fetch_submodules {
+        ""
+    } else {
+        "git submodule deinit --all --force >/dev/null 2>&1 || true\n\
+         rm -rf .git/modules\n"
+    };
     s.push_str(&format!(
         "d={dir}; mkdir -p \"$d\"; cd \"$d\"; [ -d .git ] || git init -q\n\
+         {reset_submodules}\
          git remote remove origin >/dev/null 2>&1 || true\n\
          git remote add origin {url}\n\
-         git fetch -q --no-tags --force origin {refspec}\n\
-         git -c advice.detachedHead=false checkout -q -f --detach {sha}\n\
+         git fetch -q --no-tags --no-recurse-submodules --force origin {refspec}\n\
+         git -c advice.detachedHead=false checkout -q -f --detach --no-recurse-submodules {sha}\n\
          git clean -ffdxq\n\
          [ \"$(git rev-parse HEAD)\" = {sha} ]\n",
         dir = src_dir(plan),
@@ -448,9 +458,12 @@ mod tests {
     fn fetch_checks_out_the_exact_commit_and_verifies_it() {
         let f = fetch(&plan()).unwrap();
         let sha = "a".repeat(40);
+        assert!(f.script.contains(&format!(
+            "checkout -q -f --detach --no-recurse-submodules '{sha}'"
+        )));
         assert!(
             f.script
-                .contains(&format!("checkout -q -f --detach '{sha}'"))
+                .contains("git fetch -q --no-tags --no-recurse-submodules --force origin")
         );
         assert!(f.script.contains(&format!("= '{sha}' ]")));
         assert!(
@@ -511,7 +524,19 @@ mod tests {
     #[test]
     fn submodules_are_fetched_only_when_asked_and_only_over_https_or_ssh() {
         let off = fetch(&plan()).unwrap().script;
-        assert!(!off.contains("submodule") && !off.contains(".gitmodules"));
+        for never in [
+            "submodule update",
+            "submodule sync",
+            ".gitmodules",
+            "GIT_ALLOW_PROTOCOL",
+        ] {
+            assert!(!off.contains(never), "{never}");
+        }
+        // Old submodule files are removed before the new commit is checked out.
+        let deinit = off.find("git submodule deinit --all --force").unwrap();
+        assert!(off.contains("|| true\nrm -rf .git/modules\n"));
+        assert!(deinit < off.find("git fetch").unwrap());
+        assert!(off.find("rm -rf .git/modules").unwrap() < off.find("checkout -q").unwrap());
 
         let mut p = plan();
         p.fetch_submodules = true;
@@ -533,6 +558,11 @@ mod tests {
         // The same deploy key is the one already exported for the main fetch.
         assert!(on.find("GIT_SSH_COMMAND").unwrap() < update);
         assert!(!on.contains("--recursive"));
+        assert!(
+            !on.contains("submodule deinit"),
+            "an enabled build keeps its clones"
+        );
+        assert!(on.contains("fetch -q --no-tags --no-recurse-submodules"));
         assert!(on.ends_with("of \"'main'\n"));
     }
 
