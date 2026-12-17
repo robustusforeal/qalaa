@@ -395,6 +395,7 @@ mod tests {
                 env: vec![("DB_PASSWORD".into(), "hunter2hunter2".into())],
                 memory: String::new(),
                 cpus: String::new(),
+                mounts: Vec::new(),
             },
             health: HealthTarget {
                 port: 80,

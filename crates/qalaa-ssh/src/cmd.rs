@@ -5,6 +5,7 @@
 use qalaa_core::deploy::{ContainerSpec, Digest, HealthTarget, ImageRepo};
 use qalaa_core::limits::{parse_cpus, parse_memory};
 use qalaa_core::runtime::RuntimeError;
+use qalaa_core::volumes::{Mount, parse_mount_path, valid_docker_volume};
 
 /// Exit status the health script uses for "the container is not running".
 pub const EXIT_GONE: u32 = 99;
@@ -183,15 +184,36 @@ pub fn start(spec: &ContainerSpec) -> Result<Start, RuntimeError> {
         stdin.extend_from_slice(format!("{k}={v}\n").as_bytes());
     }
     let limits = limit_flags(&spec.memory, &spec.cpus)?;
+    let (create_volumes, volume_flags) = mount_parts(&spec.mounts)?;
     let file = quote(&format!("/dev/shm/qalaa-{}.env", spec.name));
     // The shared network lets the proxy reach the container by name.
     let script = format!(
         "f={file}; umask 077; cat > \"$f\" && \
          {{ docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null; }} && \
-         docker run -d --name {name} --network {NETWORK} --restart unless-stopped \
-         {limits}--label qalaa.managed=true --env-file \"$f\" {img}; rc=$?; rm -f \"$f\"; exit $rc"
+         {create_volumes}docker run -d --name {name} --network {NETWORK} --restart unless-stopped \
+         {limits}--label qalaa.managed=true {volume_flags}--env-file \"$f\" {img}; rc=$?; rm -f \"$f\"; exit $rc"
     );
     Ok(Start { script, stdin })
+}
+
+/// Volume creation steps and `-v` flags (each with a trailing space), both empty without mounts.
+/// Creating first means the volume exists, and is owned by Qalaa, before the container
+/// starts; `docker volume create` of an existing volume is a no-op, so every deploy and a
+/// rollback mount the same data. The name and the path are re-checked here against strict
+/// allow-lists (a `qalaa-` volume, an absolute plain container path that is not `/`, `/proc`,
+/// `/sys`, `/dev` or the runtime state), so they hold no character the shell reads and are
+/// written as they are. A host path or bind mount cannot pass the volume check.
+fn mount_parts(mounts: &[Mount]) -> Result<(String, String), RuntimeError> {
+    let mut create = String::new();
+    let mut flags = String::new();
+    for m in mounts {
+        if !valid_docker_volume(&m.volume) || parse_mount_path(&m.path).is_err() {
+            return Err(bad("volume mount"));
+        }
+        create.push_str(&format!("docker volume create {} >/dev/null && ", m.volume));
+        flags.push_str(&format!("-v {}:{} ", m.volume, m.path));
+    }
+    Ok((create, flags))
 }
 
 /// `--memory` and `--cpus` flags (with a trailing space), empty when nothing is limited.
@@ -486,6 +508,50 @@ mod tests {
                 .collect(),
             memory: String::new(),
             cpus: String::new(),
+            mounts: Vec::new(),
+        }
+    }
+
+    fn mount(volume: &str, path: &str) -> Mount {
+        Mount {
+            volume: volume.into(),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn a_mount_creates_the_volume_first_and_is_mounted_by_name() {
+        let none = start(&spec(vec![])).unwrap().script;
+        assert!(!none.contains("-v ") && !none.contains("volume create"));
+        let mut s = spec(vec![]);
+        s.mounts = vec![mount("qalaa-blog-data", "/data")];
+        let script = start(&s).unwrap().script;
+        assert!(
+            script.contains("-v qalaa-blog-data:/data --env-file"),
+            "{script}"
+        );
+        let create = script
+            .find("docker volume create qalaa-blog-data >/dev/null")
+            .unwrap();
+        assert!(create < script.find("docker run").unwrap());
+    }
+
+    #[test]
+    fn unsafe_mounts_never_reach_the_command() {
+        for (v, p) in [
+            ("blog-data", "/data"),
+            ("qalaa-blog-data;rm", "/data"),
+            ("/srv/data", "/data"),
+            ("qalaa-blog-data", "data"),
+            ("qalaa-blog-data", "/"),
+            ("qalaa-blog-data", "/proc"),
+            ("qalaa-blog-data", "/var/run/docker.sock"),
+            ("qalaa-blog-data", "/a/../b"),
+            ("qalaa-blog-data", "/a b"),
+        ] {
+            let mut s = spec(vec![]);
+            s.mounts = vec![mount(v, p)];
+            assert!(start(&s).is_err(), "{v} {p}");
         }
     }
 

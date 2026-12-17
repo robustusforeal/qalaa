@@ -35,6 +35,7 @@ pub mod secret;
 pub mod server;
 pub mod status;
 pub mod templates;
+pub mod volumes;
 
 #[cfg(feature = "db")]
 pub mod adopt;
@@ -100,3 +101,5 @@ pub mod status_store;
 pub mod store;
 #[cfg(feature = "db")]
 pub mod terminal;
+#[cfg(feature = "db")]
+pub mod volumes_store;

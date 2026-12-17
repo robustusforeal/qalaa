@@ -10,6 +10,7 @@
 //!   sets both.
 //! - `QALAA_LOG_FORMAT`   `text` (default) or `json`, one object per line
 //! - `QALAA_ACME_EMAIL`, `QALAA_ACME_DIRECTORY`, `QALAA_ACME_TOS_AGREED=1`
+//! - `QALAA_ACME_CA_ROOT` PEM file of the one root to trust for the CA directory (test CA only)
 
 #[cfg(unix)]
 fn main() {

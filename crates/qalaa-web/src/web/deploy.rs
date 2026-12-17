@@ -15,7 +15,7 @@ use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo
 use qalaa_core::deploy_flow::{self, Plan, Switch, Timing};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{app_ops_store, health_store, proxy_apply, proxy_store};
+use qalaa_core::{app_ops_store, health_store, proxy_apply, proxy_store, volumes_store};
 use qalaa_ssh::SshDocker;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -429,6 +429,16 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
             );
         }
     };
+    let mounts = match volumes_store::mounts(&st.pool, app.id).await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::error!(app = %app.id, deployment = %job.dep, error = %e, "volumes unreadable");
+            return (
+                false,
+                Recorded::failed("invalid_config", "stored volumes are unreadable"),
+            );
+        }
+    };
     let plan = Plan {
         spec: ContainerSpec {
             name: container.to_owned(),
@@ -436,6 +446,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
             env,
             memory: limits.memory,
             cpus: limits.cpus,
+            mounts,
         },
         health: HealthTarget {
             port: app.internal_port,

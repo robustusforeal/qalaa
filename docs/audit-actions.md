@@ -81,6 +81,9 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `app.move_finish` | Moving an app ended. |
 | `app.health_set` | The health check settings were changed. |
 | `app.limits_set` | The container limits were changed. |
+| `app.volume_add` | A named volume was added to an app (also written when a template creates its volume). |
+| `app.volume_remove` | A volume was detached from an app. The data stays on the server. |
+| `app.delete` | An app was deleted. The detail says whether its data was deleted too. |
 | `app.maintenance_set` | Maintenance mode was changed. |
 | `app.auto_rollback_set` | The automatic rollback setting was changed. |
 | `app.secret_set` | An environment variable was set. |

@@ -15,6 +15,7 @@ use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::templates::{self, Template};
+use qalaa_core::volumes_store::{self, AddOutcome};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -270,8 +271,18 @@ fn template_notes(l: Locale, tpl: &Template) -> String {
             esc(&generated.join(", "))
         )
     };
+    let volume_note = if tpl.volumes.is_empty() {
+        String::new()
+    } else {
+        let paths: Vec<&str> = tpl.volumes.iter().map(|(_, p)| *p).collect();
+        format!(
+            "<p>{} <span class=\"mono\" dir=\"ltr\">{}</span></p>",
+            esc(&t(l, "templates.volumes")),
+            esc(&paths.join(", "))
+        )
+    };
     format!(
-        "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}",
+        "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}{volume_note}",
         esc(tpl.name),
         esc(desc(l, tpl)),
         esc(&t(l, "templates.hint")),
@@ -388,6 +399,16 @@ pub async fn new_post(
     let resource = format!("app:{id}");
     match outcome {
         Ok(CreateOutcome::Created) => {
+            // A template's volumes are part of the app: without them it would run with no
+            // data directory, so a failure undoes the creation (no deploy exists yet).
+            if let Some(tpl) = v.template
+                && !add_template_volumes(&st, who(a), id, tpl).await
+            {
+                if let Err(e) = volumes_store::delete_app(&st.pool, id, None).await {
+                    tracing::error!("app {id} left behind after a volume failure: {e}");
+                }
+                return again(StatusCode::CONFLICT, "volumes.conflict.taken");
+            }
             let keys: Vec<&str> = v.env.iter().map(|(k, _)| k.as_str()).collect();
             audit(
                 &st,
@@ -415,6 +436,40 @@ pub async fn new_post(
             internal(cx.locale)
         }
     }
+}
+
+/// Creates the volumes a template asks for. A failure is logged and audited, never silent,
+/// and stops at the first one. True when every volume exists.
+async fn add_template_volumes(
+    st: &AppState,
+    actor: Option<(Uuid, Role)>,
+    id: Uuid,
+    tpl: &Template,
+) -> bool {
+    for (name, path) in tpl.volumes {
+        let outcome = volumes_store::add(&st.pool, id, name, path).await;
+        let ok = matches!(outcome, Ok(AddOutcome::Added));
+        if !ok {
+            tracing::error!("template volume {name} of app {id} not created: {outcome:?}");
+        }
+        audit(
+            st,
+            actor,
+            actions::VOLUME_ADD,
+            &format!("app:{id}"),
+            if ok {
+                Outcome::Success
+            } else {
+                Outcome::Failure
+            },
+            serde_json::json!({ "name": name, "path": path, "template": tpl.id }),
+        )
+        .await;
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 // ---- detail ----------------------------------------------------------------
@@ -569,6 +624,7 @@ pub async fn detail_get(
     let auto_rollback = super::autorollback::section(&st, &cx, &app, can_manage).await;
     let limits = super::limits::section(&st, &cx, &app, can_manage).await;
     let maintenance = super::maintenance::section(&st, &cx, &app, can_manage).await;
+    let volumes = super::volumes::section(&st, &cx, &app, can_manage).await;
     let jobs = super::jobs::section(&st, &cx, &app, can_manage).await;
     let logs_link = format!(
         "{}{}<br><a href=\"/apps/{}/usage\">{}</a>",
@@ -578,7 +634,7 @@ pub async fn detail_get(
         esc(&t(l, "usage.link")),
     );
     let body = format!(
-        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
+        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),

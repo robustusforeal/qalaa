@@ -68,6 +68,7 @@ mod terminal;
 mod tokens;
 mod usage;
 mod users;
+mod volumes;
 
 use axum::Router;
 use axum::middleware;
@@ -222,6 +223,12 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/health", post(health::set_post))
         .route("/apps/{id}/auto-rollback", post(autorollback::set_post))
         .route("/apps/{id}/limits", post(limits::set_post))
+        .route("/apps/{id}/volumes", post(volumes::add_post))
+        .route("/apps/{id}/volumes/remove", post(volumes::remove_post))
+        .route(
+            "/apps/{id}/delete",
+            get(volumes::delete_get).post(volumes::delete_post),
+        )
         .route("/apps/{id}/maintenance", post(maintenance::set_post))
         .route("/apps/{id}/jobs", post(jobs::add_post))
         .route("/apps/{id}/jobs/{job}/run", post(jobs::run_post))

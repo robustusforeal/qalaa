@@ -16,6 +16,7 @@ mod panelkey;
 mod pin;
 mod target;
 mod tty;
+mod volcmd;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -20,7 +20,9 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, form, hidden, page, submit, textarea};
+use super::html::{
+    alert, err_attrs, err_if, err_msg, esc, form, hidden, page, submit, textarea_err,
+};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -48,21 +50,35 @@ fn input_form(
     error: Option<&str>,
 ) -> Response {
     let l = cx.locale;
+    let server_err = err_if(error, &["apps.invalid.server"]);
+    let server_attrs = server_err.map(|_| err_attrs("server")).unwrap_or_default();
+    let server_msg = server_err
+        .map(|k| err_msg(l, "server", k))
+        .unwrap_or_default();
+    let json_err = err_if(
+        error,
+        &[
+            "import.error.too_big",
+            "import.error.json",
+            "import.error.too_many",
+        ],
+    );
     let options: String = servers
         .iter()
         .map(|s| format!("<option value=\"{}\">{}</option>", s.id, esc(&s.name)))
         .collect();
     let inner = format!(
-        "<p>{}</p>{}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}",
+        "<p>{}</p>{}<p><label>{}<br><select name=\"server\" required{server_attrs}>{options}</select></label>{server_msg}</p>{}{}",
         esc(&t(l, "import.intro")),
         error.map(|k| alert(l, k)).unwrap_or_default(),
         esc(&t(l, "import.field.server")),
-        textarea(
+        textarea_err(
             l,
             "import.field.json",
             "json",
             "",
-            "required rows=\"14\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
+            "required rows=\"14\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\"",
+            json_err
         ),
         submit(l, "import.preview"),
     );
@@ -272,5 +288,51 @@ pub async fn apply_post(
             &alert(l, "apps.invalid.server"),
         ),
         Err(ApplyError::Store) => internal(l),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn body_of(r: Response) -> String {
+        let Ok(b) = axum::body::to_bytes(r.into_body(), 1 << 20).await else {
+            panic!("the body could not be read");
+        };
+        String::from_utf8_lossy(&b).into_owned()
+    }
+
+    fn cx() -> Ctx {
+        Ctx {
+            locale: Locale::En,
+            csrf: "tok".into(),
+            ip: "203.0.113.9".into(),
+            side: Default::default(),
+            session: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn each_import_error_marks_the_field_that_owns_it() {
+        for (key, field_name) in [
+            ("import.error.json", "json"),
+            ("import.error.too_big", "json"),
+            ("apps.invalid.server", "server"),
+        ] {
+            let r = input_form(&cx(), StatusCode::UNPROCESSABLE_ENTITY, &[], Some(key));
+            let h = body_of(r).await;
+            assert_eq!(h.matches("aria-invalid=\"true\"").count(), 1, "{key}");
+            assert!(
+                h.contains(&format!("aria-describedby=\"{field_name}-err\"")),
+                "{key}"
+            );
+            assert!(
+                h.contains(&format!("<span id=\"{field_name}-err\"")),
+                "{key}"
+            );
+            assert!(h.contains("role=\"alert\""), "the summary stays");
+        }
+        let clean = body_of(input_form(&cx(), StatusCode::OK, &[], None)).await;
+        assert!(!clean.contains("aria-invalid"));
     }
 }

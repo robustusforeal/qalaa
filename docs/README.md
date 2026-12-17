@@ -22,6 +22,7 @@ Every page in this folder is listed once below. The pages are in English, except
 | [oidc.md](oidc.md) | Sign in with an OpenID Connect provider. |
 | [domains.md](domains.md) | Domains, DNS, certificates, maintenance mode and access control. |
 | [databases.md](databases.md) | Managed Postgres, MySQL and Redis. |
+| [volumes.md](volumes.md) | Named volumes for apps, and deleting an app with or without its data. |
 | [adopt.md](adopt.md) | Bring a running container under management. |
 | [builds.md](builds.md) | Built-in builds, registries and gated promotion. |
 | [deploy-rules.md](deploy-rules.md) | Approval and freeze rules for deploys. |
