@@ -29,9 +29,13 @@ pub fn vault() -> SecretBox {
     .unwrap()
 }
 
-/// A fresh server and app with unique names, so tests never collide.
-pub async fn new_app(pool: &PgPool, env: &[(String, String)]) -> (Uuid, Uuid) {
-    let tag = Uuid::new_v4().simple().to_string();
+/// A fresh server with a unique name, so tests never collide. Returns its id.
+pub async fn new_server(pool: &PgPool) -> Uuid {
+    new_server_tagged(pool, &Uuid::new_v4().simple().to_string()).await
+}
+
+/// Like new_server, with the tag in its name, so a test can find it from the app's name.
+pub async fn new_server_tagged(pool: &PgPool, tag: &str) -> Uuid {
     let server = ServerRecord {
         id: Uuid::nil(),
         name: format!("srv-{tag}"),
@@ -42,13 +46,19 @@ pub async fn new_app(pool: &PgPool, env: &[(String, String)]) -> (Uuid, Uuid) {
         host_key_fingerprint: "SHA256:test".into(),
     };
     assert!(store::add_server(pool, &server).await.unwrap());
-    let server_id = store::list_server_records(pool)
+    store::list_server_records(pool)
         .await
         .unwrap()
         .into_iter()
         .find(|s| s.name == server.name)
         .unwrap()
-        .id;
+        .id
+}
+
+/// A fresh server and app with unique names, so tests never collide.
+pub async fn new_app(pool: &PgPool, env: &[(String, String)]) -> (Uuid, Uuid) {
+    let tag = Uuid::new_v4().simple().to_string();
+    let server_id = new_server_tagged(pool, &tag).await;
     let id = Uuid::new_v4();
     let sealed = apps::seal_env(&vault(), id, env).unwrap();
     let name = format!("app-{}", &tag[..12]);
@@ -69,4 +79,14 @@ pub async fn new_app(pool: &PgPool, env: &[(String, String)]) -> (Uuid, Uuid) {
     .unwrap();
     assert_eq!(out, CreateOutcome::Created);
     (id, server_id)
+}
+
+/// Removes a test server and every app on it, so a run leaves no rows behind.
+pub async fn drop_server(pool: &PgPool, server: Uuid) {
+    sqlx::query("DELETE FROM apps WHERE server_id = $1")
+        .bind(server)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(store::remove_server(pool, server).await.unwrap());
 }

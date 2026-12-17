@@ -1,0 +1,4 @@
+[{"name":"Team","environments":[{"name":"production","applications":[
+  {"name":"API","appName":"team-api-x1","sourceType":"docker",
+   "dockerImage":"registry.example.com:5000/acme/api:2.0","env":"API_URL=http://x\n# c\nMODE=live\nMODE=twice",
+   "ports":[{"publishedPort":8080,"targetPort":4000,"protocol":"tcp"}]}]}]}]

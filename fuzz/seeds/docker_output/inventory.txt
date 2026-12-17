@@ -1,0 +1,12 @@
+@@df
+Images	3	1	1.2GB	800MB (66%)
+Containers	2	1	13.5kB	0B
+@@img
+sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	ghcr.io/acme/web	1.4	<none>	500MB	2026-12-10 09:30:12 +0200 EET
+sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	<none>	<none>	<none>	0B	x
+@@ctr
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|/web-1|exited|sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|true|2026-12-10T09:30:12.5Z
+@@vol
+my_data
+bad name
+@@end

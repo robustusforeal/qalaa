@@ -1,0 +1,46 @@
+[package]
+name = "qalaa-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qalaa-core = { path = "../crates/qalaa-core" }
+
+# Its own workspace: `cargo test --workspace` at the root never builds this crate.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "import_parse"
+path = "fuzz_targets/import_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decide_push"
+path = "fuzz_targets/decide_push.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "docker_output"
+path = "fuzz_targets/docker_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "route_config"
+path = "fuzz_targets/route_config.rs"
+test = false
+doc = false
+bench = false

@@ -64,6 +64,41 @@ jobs:
           cargo test -p qalaa-core i18n
           cargo test -p qalaa-web --test i18n_keys
 
+  # Builds every fuzz target (fuzz/, its own workspace) and runs each for a minute.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: nightly
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Build every target
+        run: cargo fuzz build
+
+      - name: Run each target for a minute
+        run: |
+          for target in $(cargo fuzz list); do
+            mkdir -p "fuzz/corpus/$target"
+            cp fuzz/seeds/"$target"/* "fuzz/corpus/$target"/
+            cargo fuzz run "$target" -- -max_total_time=60
+          done
+
+      - name: Keep the crashing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+
   deploy-action:
     runs-on: ubuntu-latest
     steps:

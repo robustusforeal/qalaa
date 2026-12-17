@@ -1,0 +1,1 @@
+{"version":1,"routes":[{"host":"a.example.com","upstream":"w:1","allow":["10.0.0.0/8","::ffff:192.0.2.0/120"],"block":["1.2.3.4"],"rate":{"rps":1,"burst":1},"hsts":31536000,"maintenance":{"message":"back soon","allow":["2001:db8::/32"]}},{"host":"b.example.com","upstream":"w:2","redirect":"a.example.com"}]}
