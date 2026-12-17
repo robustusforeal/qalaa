@@ -5,7 +5,8 @@
 //! with mode 600 and are removed by a trap even when the script fails.
 
 use qalaa_core::build::{
-    parse_db_image, parse_registry_host, validate_registry_password, validate_registry_user,
+    parse_db_image, parse_registry_host, parse_repo_path, validate_registry_password,
+    validate_registry_user,
 };
 use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
 use qalaa_core::deploy::Digest;
@@ -94,12 +95,50 @@ pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
          git fetch -q --no-tags --force origin {refspec}\n\
          git -c advice.detachedHead=false checkout -q -f --detach {sha}\n\
          git clean -ffdxq\n\
-         [ \"$(git rev-parse HEAD)\" = {sha} ]\n\
-         echo \"checked out \"{sha}\" of \"{branch}\n",
+         [ \"$(git rev-parse HEAD)\" = {sha} ]\n",
         dir = src_dir(plan),
         url = quote(plan.repo_url.as_str()),
     ));
+    if plan.fetch_submodules {
+        s.push_str(&submodule_step(&sha));
+    }
+    s.push_str(&format!("echo \"checked out \"{sha}\" of \"{branch}\n"));
     Ok(Start { script: s, stdin })
+}
+
+/// Exit status when a submodule address is not an allowed shape.
+pub const EXIT_SUBMODULE_URL: u32 = 15;
+
+/// One line of `git config --get-regexp`, `submodule.<name>.url <address>`, in the shapes
+/// the repository rules accept: `https://host[:port]/path`, `ssh://user@host[:port]/path`
+/// and `user@host:path`. No credentials, no spaces, no other transport.
+const SUBMODULE_LINE_RE: &str = concat!(
+    r"^submodule\.[A-Za-z0-9._/-]+\.url (",
+    r"https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?/[A-Za-z0-9._/~+-]+",
+    r"|ssh://[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?/[A-Za-z0-9._/~+-]+",
+    r"|[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9._~+][A-Za-z0-9._/~+-]*",
+    r")$"
+);
+
+/// Updates the submodules of the checked-out commit with the same deploy key (the
+/// `GIT_SSH_COMMAND` already exported), one level deep. Every address in `.gitmodules` must
+/// pass `SUBMODULE_LINE_RE` and hold no `..` before anything is fetched; only the https and
+/// ssh transports are allowed at all, so `file:` and `ext::` cannot run. The outer commit is
+/// checked again afterwards.
+fn submodule_step(sha: &str) -> String {
+    format!(
+        "if [ -f .gitmodules ]; then\n\
+         git config -f .gitmodules --get-regexp '^submodule\\..*\\.url$' | while IFS= read -r l; do \
+         case \"$l\" in *..*) echo 'refused a submodule address' >&2; exit {EXIT_SUBMODULE_URL};; esac; \
+         printf '%s\\n' \"$l\" | grep -Eq {re} \
+         || {{ echo 'refused a submodule address' >&2; exit {EXIT_SUBMODULE_URL}; }}; done\n\
+         export GIT_ALLOW_PROTOCOL=https:ssh\n\
+         git submodule sync -q\n\
+         git submodule update -q --init --force\n\
+         [ \"$(git rev-parse HEAD)\" = {sha} ]\n\
+         fi\n",
+        re = quote(SUBMODULE_LINE_RE),
+    )
 }
 
 /// Builds the image from the repository root, tags it `repo:sha`, pushes it. The last
@@ -107,13 +146,53 @@ pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
 pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
     let (mut s, stdin) = docker_prelude(plan, "")?;
     let tag = quote(&plan.sha_tag());
+    let (ctx, file) = build_paths(plan)?;
     s.push_str(&format!(
-        "cd {dir}\n\
-         docker build --pull -t {tag} . >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n\
+        "cd {dir}\n{inside}\
+         docker build --pull -t {tag} {file_arg}{ctx_arg} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n\
          docker push {tag} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 8000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n",
         dir = src_dir(plan),
+        inside = stay_inside(&[ctx.as_str(), file.as_str()]),
+        file_arg = if file.is_empty() {
+            String::new()
+        } else {
+            format!("-f {} ", quote(&file))
+        },
+        ctx_arg = if ctx.is_empty() { ".".to_owned() } else { quote(&ctx) },
     ));
     Ok(Start { script: s, stdin })
+}
+
+/// Exit status when a build folder or Dockerfile resolves to a place outside the repository.
+pub const EXIT_PATH_OUTSIDE: u32 = 16;
+
+/// The build folder and the Dockerfile path of the plan, checked again here. Both stay
+/// relative to the repository root; empty means the default.
+fn build_paths(plan: &BuildPlan) -> Result<(String, String), String> {
+    let ctx = parse_repo_path(&plan.context_dir).map_err(|_| unsafe_value("build folder"))?;
+    let file =
+        parse_repo_path(&plan.dockerfile_path).map_err(|_| unsafe_value("Dockerfile path"))?;
+    Ok((ctx, file))
+}
+
+/// A script part that stops the build when one of the given paths, once symlinks are
+/// resolved, is not inside the repository: a link in the repository must not lead the build
+/// context to the builder's own files. Empty paths are skipped.
+fn stay_inside(paths: &[&str]) -> String {
+    let list: Vec<String> = paths
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| quote(p))
+        .collect();
+    if list.is_empty() {
+        return String::new();
+    }
+    format!(
+        "r=$(pwd -P)\n\
+         for p in {}; do c=$(realpath -e -- \"$p\" 2>/dev/null) && case \"$c\" in \"$r\"|\"$r\"/*) ;; *) false;; esac \
+         || {{ echo 'a build path leaves the repository' >&2; exit {EXIT_PATH_OUTSIDE}; }}; done\n",
+        list.join(" ")
+    )
 }
 
 /// The exit and log part shared by the scripts that run a command in a container with a
@@ -284,6 +363,9 @@ mod tests {
                 timeout: Duration::from_secs(90),
             }),
             auto_deploy: false,
+            context_dir: String::new(),
+            dockerfile_path: String::new(),
+            fetch_submodules: false,
         }
     }
 
@@ -378,6 +460,98 @@ mod tests {
         assert!(
             f.script
                 .contains("'+refs/heads/main:refs/remotes/origin/main'")
+        );
+    }
+
+    #[test]
+    fn the_default_build_is_the_repository_root_and_its_dockerfile() {
+        let b = build_push(&plan()).unwrap().script;
+        assert!(b.contains(&format!(
+            "docker build --pull -t 'registry.example/web:{}' . >",
+            "a".repeat(40)
+        )));
+        assert!(!b.contains(" -f ") && !b.contains("realpath"));
+    }
+
+    #[test]
+    fn a_build_folder_and_dockerfile_are_passed_quoted() {
+        let mut p = plan();
+        p.context_dir = "services/web".into();
+        p.dockerfile_path = "docker/Dockerfile.prod".into();
+        let b = build_push(&p).unwrap().script;
+        assert!(b.contains(" -t 'registry.example/web:"));
+        assert!(b.contains("-f 'docker/Dockerfile.prod' 'services/web' >"));
+        assert!(b.contains("for p in 'services/web' 'docker/Dockerfile.prod'; do"));
+        assert!(b.contains("realpath -e --") && b.contains(&format!("exit {EXIT_PATH_OUTSIDE}")));
+        assert!(b.find("realpath").unwrap() < b.find("docker build").unwrap());
+
+        p.context_dir = String::new();
+        let only_file = build_push(&p).unwrap().script;
+        assert!(only_file.contains("-f 'docker/Dockerfile.prod' . >"));
+        p.context_dir = "svc".into();
+        p.dockerfile_path = String::new();
+        let only_ctx = build_push(&p).unwrap().script;
+        assert!(only_ctx.contains("'svc' >") && !only_ctx.contains(" -f "));
+    }
+
+    #[test]
+    fn a_hostile_build_path_is_refused_before_a_script_exists() {
+        for bad in [
+            "..", "../x", "a/../b", "/etc", "-v", "a b", "a;id", "$(id)", "`id`", "a'b", "a\nb",
+        ] {
+            let mut p = plan();
+            p.context_dir = bad.into();
+            assert!(build_push(&p).is_err(), "context {bad:?}");
+            let mut p = plan();
+            p.dockerfile_path = bad.into();
+            assert!(build_push(&p).is_err(), "dockerfile {bad:?}");
+        }
+    }
+
+    #[test]
+    fn submodules_are_fetched_only_when_asked_and_only_over_https_or_ssh() {
+        let off = fetch(&plan()).unwrap().script;
+        assert!(!off.contains("submodule") && !off.contains(".gitmodules"));
+
+        let mut p = plan();
+        p.fetch_submodules = true;
+        let on = fetch(&p).unwrap().script;
+        let sha = format!("= '{}' ]", "a".repeat(40));
+        let checkout = on.find("checkout -q -f --detach").unwrap();
+        let update = on.find("git submodule update -q --init --force").unwrap();
+        let verify_again = on.rfind(&sha).unwrap();
+        assert!(checkout < update && update < verify_again, "verified after");
+        assert!(on.contains("GIT_ALLOW_PROTOCOL=https:ssh"));
+        assert!(on.contains(&format!("exit {EXIT_SUBMODULE_URL}")));
+        let before = on.find("git submodule sync").unwrap();
+        let check = on.find("grep -Eq").unwrap();
+        assert!(check < before && before < update, "addresses checked first");
+        assert!(
+            on.find("GIT_ALLOW_PROTOCOL").unwrap() < before,
+            "no fetch before the transports are limited"
+        );
+        // The same deploy key is the one already exported for the main fetch.
+        assert!(on.find("GIT_SSH_COMMAND").unwrap() < update);
+        assert!(!on.contains("--recursive"));
+        assert!(on.ends_with("of \"'main'\n"));
+    }
+
+    /// The pattern the script greps with, as a closed list of shapes it must reject.
+    #[test]
+    fn the_submodule_pattern_names_only_the_three_repository_shapes() {
+        let re = SUBMODULE_LINE_RE;
+        assert!(re.starts_with("^submodule") && re.ends_with(")$"));
+        for shape in ["https://", "ssh://", "@"] {
+            assert!(re.contains(shape), "{shape}");
+        }
+        // No alternative that could let a `file:`, `ext::`, `git:` or credentialed address
+        // through, and no whitespace class.
+        for never in ["file", "ext", "git:", "http:", r"\s", " |", ".*)"] {
+            assert!(!re.contains(never), "{never}");
+        }
+        assert!(
+            !SUBMODULE_LINE_RE.contains('\''),
+            "it is single-quoted in the script"
         );
     }
 

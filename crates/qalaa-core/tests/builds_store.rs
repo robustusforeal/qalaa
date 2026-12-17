@@ -34,6 +34,9 @@ fn input<'a>(
         migration_cmd: Some("migrate up"),
         migration_db_image: "postgres:16-alpine",
         auto_deploy: true,
+        context_dir: "services/web",
+        dockerfile_path: "docker/Dockerfile.prod",
+        fetch_submodules: true,
     }
 }
 
@@ -61,6 +64,9 @@ async fn settings_keep_clear_and_replace_the_sealed_secret_and_key() {
     let c = builds::get_config(&pool, app).await.unwrap().unwrap();
     assert_eq!(c.checks, checks);
     assert!(c.auto_deploy && c.migration_cmd.as_deref() == Some("migrate up"));
+    assert_eq!(c.context_dir, "services/web");
+    assert_eq!(c.dockerfile_path, "docker/Dockerfile.prod");
+    assert!(c.fetch_submodules);
     assert_eq!(
         builds::open_hook_secret(&vault(), app, &c.hook_secret_enc)
             .unwrap()

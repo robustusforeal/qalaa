@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +25,8 @@ use qalaa_core::auth::token::{hash_token, new_token};
 use qalaa_core::deploy::Digest;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
+use qalaa_ssh::{parse_tail, valid_container};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -33,6 +35,7 @@ use super::approvals::{self, Verdict};
 use super::common::audit as audit_system;
 use super::ctx::pick_ip;
 use super::deploy::{Job, run_job};
+use super::servers::docker_of;
 use super::state::AppState;
 
 const MAX_BODY: usize = 16 * 1024;
@@ -79,6 +82,21 @@ impl ApiError {
         StatusCode::BAD_REQUEST,
         "invalid_request",
         "The request body is not valid JSON of the documented shape.",
+    );
+    const INVALID_TAIL: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "tail must be a whole number from 1 to 2000.",
+    );
+    const NO_CONTAINER: Self = Self::new(
+        StatusCode::NOT_FOUND,
+        "no_container",
+        "This app has no running container to read logs from.",
+    );
+    const LOGS_UNAVAILABLE: Self = Self::new(
+        StatusCode::BAD_GATEWAY,
+        "logs_unavailable",
+        "The logs could not be read from the server.",
     );
     const INVALID_DIGEST: Self = Self::new(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -455,10 +473,23 @@ fn idempotency_header(headers: &HeaderMap) -> Option<&str> {
 
 // ---- handlers --------------------------------------------------------------
 
+/// Query of `GET /apps`. Other parameters are ignored, as they always were.
+#[derive(Deserialize, Default)]
+struct ListQuery {
+    name: Option<String>,
+}
+
+/// Whether an app passes the optional exact-name filter. An empty or odd name matches
+/// nothing, so it gives an empty list, never an error.
+fn name_matches(app_name: &str, wanted: Option<&str>) -> bool {
+    wanted.is_none_or(|w| w == app_name)
+}
+
 async fn list_get(
     State(st): State<AppState>,
     peer: Peer,
     headers: HeaderMap,
+    Query(q): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
     let p = authenticate(&st, &headers, peer).await?;
     allow(&st, &p, Action::ViewApps, "apps").await?;
@@ -467,7 +498,11 @@ async fn list_get(
         ApiError::INTERNAL
     })?;
     let mut out = Vec::with_capacity(list.len());
-    for a in list.iter().filter(|a| p.scope.allows(a.id)) {
+    // The scope is applied first: an app outside it answers like an unknown name.
+    for a in list
+        .iter()
+        .filter(|a| p.scope.allows(a.id) && name_matches(&a.name, q.name.as_deref()))
+    {
         let latest = apps::list_deployments(&st.pool, a.id, 1)
             .await
             .map_err(|e| {
@@ -498,6 +533,65 @@ async fn app_get(
     let mut v = app_json(&app, deps.first().map(|d| d.status));
     v["deployments"] = Value::Array(deps.iter().map(deployment_json).collect());
     Ok(ok(v))
+}
+
+#[derive(Deserialize, Default)]
+struct TailQuery {
+    tail: Option<String>,
+}
+
+/// The log text as data: one array item per line. The caller treats it as untrusted text.
+fn lines_json(text: &str) -> Value {
+    Value::Array(text.lines().map(|l| Value::String(l.to_owned())).collect())
+}
+
+/// `GET /apps/{id}/logs?tail=N`: the same tail cap, role and app limit as the log page and
+/// its download, and an audit row like the download. The text is never in the audit row.
+async fn logs_get(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<TailQuery>,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    let id = parse_id(&id)?;
+    let resource = format!("app:{id}");
+    allow(&st, &p, Action::ViewLogs, &resource).await?;
+    let tail = parse_tail(q.tail.as_deref()).ok_or(ApiError::INVALID_TAIL)?;
+    let (app, server) = load_app(&st, &p, id).await?;
+    let container = app
+        .current_container
+        .clone()
+        .filter(|c| valid_container(c))
+        .ok_or(ApiError::NO_CONTAINER)?;
+    let read = docker_of(&server).container_logs(&container, tail).await;
+    let outcome = if read.is_ok() {
+        Outcome::Success
+    } else {
+        Outcome::Failure
+    };
+    audit_token(
+        &st,
+        &p,
+        actions::LOGS_DOWNLOAD,
+        &resource,
+        outcome,
+        json!({ "server": server.name, "container": container, "tail": tail }),
+    )
+    .await;
+    match read {
+        Ok(v) => Ok(ok(json!({
+            "app": id.to_string(),
+            "tail": tail,
+            "truncated": v.truncated,
+            "lines": lines_json(&v.text),
+        }))),
+        Err(e) => {
+            tracing::warn!("api: logs of {container} on {} failed: {e}", server.name);
+            Err(ApiError::LOGS_UNAVAILABLE)
+        }
+    }
 }
 
 async fn deployment_get(
@@ -665,6 +759,7 @@ pub fn routes() -> Router<AppState> {
     let v1 = Router::new()
         .route("/apps", get(list_get))
         .route("/apps/{id}", get(app_get))
+        .route("/apps/{id}/logs", get(logs_get))
         .route("/apps/{id}/deploy", post(deploy_post))
         .route("/apps/{id}/rollback", post(rollback_post))
         .route("/apps/{id}/deployments/{dep}", get(deployment_get))
@@ -748,6 +843,36 @@ mod tests {
         let num = parse_object(br#"{"digest":5}"#, &keys).unwrap();
         assert!(required_str(&num, "digest").is_err());
         assert!(parse_object(&vec![b' '; MAX_JSON + 1], &keys).is_err());
+    }
+
+    #[test]
+    fn the_name_filter_is_an_exact_match() {
+        assert!(name_matches("web", None));
+        assert!(name_matches("web", Some("web")));
+        for other in ["we", "web2", "WEB", "", " web", "web%20", "w;eb", "\u{648}"] {
+            assert!(!name_matches("web", Some(other)), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn log_lines_are_returned_as_data_one_per_line() {
+        let v = lines_json("a <b>x</b>\r\nsecond\n\nlast");
+        assert_eq!(v, json!(["a <b>x</b>", "second", "", "last"]));
+        assert_eq!(lines_json(""), json!([]));
+    }
+
+    #[test]
+    fn the_log_tail_error_names_the_same_cap_as_the_page() {
+        assert_eq!(ApiError::INVALID_TAIL.code, "invalid_request");
+        assert_eq!(ApiError::INVALID_TAIL.status, StatusCode::BAD_REQUEST);
+        assert!(
+            ApiError::INVALID_TAIL
+                .message
+                .contains(&qalaa_ssh::LOG_TAIL_MAX.to_string())
+        );
+        assert!(parse_tail(Some("0")).is_none() && parse_tail(Some("2001")).is_none());
+        assert!(parse_tail(Some("abc")).is_none() && parse_tail(Some("-1")).is_none());
+        assert_eq!(parse_tail(Some("50")), Some(50));
     }
 
     #[test]

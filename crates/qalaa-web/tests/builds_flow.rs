@@ -139,6 +139,9 @@ impl Fixture {
             migration_cmd: None,
             migration_db_image: "postgres:16-alpine",
             auto_deploy: false,
+            context_dir: "",
+            dockerfile_path: "",
+            fetch_submodules: false,
         };
         assert_eq!(
             builds::save_config(&self.pool, &input).await.unwrap(),

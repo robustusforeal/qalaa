@@ -17,8 +17,8 @@ an optional lifetime (30, 90 or 365 days).
 
 | Role | Can call |
 | --- | --- |
-| viewer | `GET` endpoints |
-| admin, owner | `GET` endpoints, deploy, rollback |
+| viewer | `GET` endpoints except logs |
+| admin, owner | `GET` endpoints including logs, deploy, rollback |
 
 ## Requests
 
@@ -42,13 +42,14 @@ Every error has the same shape. `code` is stable, `message` is fixed text and ne
 | 400 | `invalid_request` |
 | 401 | `unauthorized`, `bearer_required` |
 | 403 | `forbidden` |
-| 404 | `not_found` |
+| 404 | `not_found`, `no_container` (logs of an app with no running container) |
 | 405 | `method_not_allowed` |
 | 409 | `deploy_in_progress`, `idempotency_key_reused`, `invalid_rollback_target`, `deploys_frozen`, `approval_required` (see [deploy-rules.md](deploy-rules.md)) |
 | 413 | `payload_too_large` |
 | 422 | `invalid_digest`, `invalid_idempotency_key` |
 | 429 | `rate_limited` |
 | 500 | `internal_error` |
+| 502 | `logs_unavailable` (the server could not be read over SSH) |
 
 ## Endpoints
 
@@ -72,6 +73,16 @@ curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps
 
 `status` is the state of the latest deployment: `none`, `pending`, `running`, `succeeded` or `failed`.
 
+Add `?name=NAME` to find an app by its exact name (case sensitive, URL-encoded). The answer has
+the same shape: a list with that one app, or an empty list when there is no such app. An app
+outside the token's app limit gives the same empty list as an unknown name, so a limited token
+cannot learn which names exist. Any value that is not an exact name, such as one with odd
+characters, simply matches nothing. Other query parameters are ignored, as before.
+
+```sh
+curl -sS -H "Authorization: Bearer $QALAA_TOKEN" "$QALAA/api/v1/apps?name=web"
+```
+
 ### One app
 
 `GET /api/v1/apps/{id}` returns the same object plus `deployments`, the latest 10:
@@ -79,6 +90,33 @@ curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps
 ```sh
 curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps/$APP_ID
 ```
+
+### Latest log lines
+
+`GET /api/v1/apps/{id}/logs?tail=N` returns the last lines of the app's current container, the
+same text as the log page and its download. Admin and Owner tokens only; a viewer token gets
+`403 forbidden`. The app limit of the token applies (another app is `404 not_found`).
+
+- `tail` is a whole number from 1 to 2000, default 200. Anything else (0, 2001, text, a
+  negative number) is `400 invalid_request`.
+- An app with no running container is `404 no_container`; a server that cannot be read is
+  `502 logs_unavailable`.
+- Every call is written to the audit log like a log download, with the token as the actor.
+  The log text is never stored in the audit log.
+
+```sh
+curl -sS -H "Authorization: Bearer $QALAA_TOKEN" "$QALAA/api/v1/apps/$APP_ID/logs?tail=100"
+```
+
+```json
+{ "app": "0b0e...", "tail": 100, "truncated": false,
+  "lines": ["2026-12-17T10:00:00Z listening on :8080", "..."] }
+```
+
+`lines` holds one string per line, timestamps included. The text comes from the app, so treat
+it as untrusted data: show it as text, never as markup. `truncated` is true when the server
+cut the output at its size limit. Logs can contain secrets the app printed, so keep a CI job's
+output private.
 
 ### Deploy
 

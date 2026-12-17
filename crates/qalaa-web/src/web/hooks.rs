@@ -1,5 +1,6 @@
-//! `POST /hooks/git/<app>`: the push webhook. It has no session and no CSRF token, so the
-//! HMAC signature is the only thing that lets a request in, and it is checked before any
+//! `POST /hooks/git/<app>`: the push webhook for GitHub, Gitea/Forgejo and GitLab. It has no
+//! session and no CSRF token, so the HMAC signature (or GitLab's secret token) is the only
+//! thing that lets a request in, and it is checked before any
 //! other work. Order: rate limit, find the app, verify the signature in constant time,
 //! pick the event, decide whether the push is for the app's branch, reject a replayed
 //! delivery id, queue a build. The handler only queues; the worker does the build.
@@ -15,7 +16,7 @@ use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::build::{Branch, PushDecision, decide_push};
 use qalaa_core::builds::{self, Enqueued};
 use qalaa_core::deploy::AppName;
-use qalaa_core::hook::signature_ok;
+use qalaa_core::hook::{EventKind, identify};
 
 use super::actions;
 use super::common::audit;
@@ -89,8 +90,10 @@ pub async fn git_post(
             return (StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-    let signature = header(&headers, "x-hub-signature-256");
-    if !signature_ok(secret.expose().as_bytes(), &body, signature) {
+    // The host (GitHub, Gitea, GitLab) is read from the headers by one fixed rule, and the
+    // credential of that host alone is checked. A request with none is a bad signature.
+    let incoming = identify(|n| header(&headers, n));
+    let Some(incoming) = incoming.filter(|i| i.verified(secret.expose().as_bytes(), &body)) else {
         audit(
             &st,
             None,
@@ -101,13 +104,13 @@ pub async fn git_post(
         )
         .await;
         return BAD_SIGNATURE;
-    }
+    };
     st.hook_limiter.refund(&ip);
 
-    match header(&headers, "x-github-event") {
-        Some("ping") => return (StatusCode::OK, "pong"),
-        Some("push") => {}
-        _ => return (StatusCode::ACCEPTED, "event ignored"),
+    match incoming.kind() {
+        EventKind::Ping => return (StatusCode::OK, "pong"),
+        EventKind::Push => {}
+        EventKind::Other => return (StatusCode::ACCEPTED, "event ignored"),
     }
     if !header(&headers, "content-type").is_some_and(|c| c.starts_with("application/json")) {
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "send application/json");
@@ -123,7 +126,7 @@ pub async fn git_post(
         }
         PushDecision::Invalid => return (StatusCode::BAD_REQUEST, "bad payload"),
     };
-    let Some(delivery) = header(&headers, "x-github-delivery").filter(|d| delivery_ok(d)) else {
+    let Some(delivery) = incoming.delivery.filter(|d| delivery_ok(d)) else {
         return (StatusCode::BAD_REQUEST, "missing delivery id");
     };
 
@@ -144,7 +147,10 @@ pub async fn git_post(
                 actions::BUILD_ENQUEUE,
                 &resource,
                 Outcome::Success,
-                serde_json::json!({ "build": id, "commit": sha.as_str(), "source": "webhook" }),
+                serde_json::json!({
+                    "build": id, "commit": sha.as_str(), "source": "webhook",
+                    "host": incoming.host.as_str(),
+                }),
             )
             .await;
             st.build_wake.notify_one();

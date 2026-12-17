@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use qalaa_core::apps::{self, AppRecord, Begin};
 use qalaa_core::audit::Outcome;
-use qalaa_core::build::{Branch, CommitSha, RepoUrl, registry_host_of};
+use qalaa_core::build::{Branch, CommitSha, RepoUrl, parse_repo_path, registry_host_of};
 use qalaa_core::build_flow::{self, BuildPlan, Deployer, Launch, MigrationPlan, RegistryLogin};
 use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow};
 use qalaa_core::deploy::{AppName, Digest, ImageRepo};
@@ -211,6 +211,10 @@ async fn plan_of(
         check_timeout: Duration::from_secs(u64::from(cfg.check_timeout_secs)),
         migration,
         auto_deploy: cfg.auto_deploy,
+        context_dir: parse_repo_path(&cfg.context_dir).map_err(|_| bad("build folder"))?,
+        dockerfile_path: parse_repo_path(&cfg.dockerfile_path)
+            .map_err(|_| bad("Dockerfile path"))?,
+        fetch_submodules: cfg.fetch_submodules,
     })
 }
 
