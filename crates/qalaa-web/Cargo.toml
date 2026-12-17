@@ -48,7 +48,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 futures-util = { version = "0.3", default-features = false, optional = true }
 
 # Server-side QR for 2FA enrolment, SVG output only.
-qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
