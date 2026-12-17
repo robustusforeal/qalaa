@@ -45,6 +45,16 @@ fn secret_names(src: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The `QALAA_` names written as inline code in the page.
+fn documented_names(doc: &str) -> BTreeSet<String> {
+    doc.split('`')
+        .filter(|s| {
+            s.starts_with("QALAA_") && s.chars().all(|c| matches!(c, 'A'..='Z' | '0'..='9' | '_'))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn every_variable_the_code_reads_is_documented() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -76,5 +86,16 @@ fn every_variable_the_code_reads_is_documented() {
     assert!(
         missing.is_empty(),
         "docs/configuration.md does not list: {missing:?}"
+    );
+
+    // The other way round: nothing is documented that no code reads. The tests-only
+    // variable is the one name the code does not read from `src`.
+    let stale: Vec<String> = documented_names(&doc)
+        .into_iter()
+        .filter(|n| !wanted.contains(n) && n != "QALAA_TEST_DATABASE_URL")
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "docs/configuration.md lists variables no code reads: {stale:?}"
     );
 }

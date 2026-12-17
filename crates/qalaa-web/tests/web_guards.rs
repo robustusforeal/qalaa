@@ -94,21 +94,33 @@ async fn cross_origin_post_is_rejected_before_anything_else() {
 
 /// The POST routes that sit outside the CSRF middleware, each with the reason. This is the
 /// only place such a route may be listed.
-const CSRF_EXEMPT: &[(&str, &str)] = &[(
-    "/hooks/git/{app}",
-    "a git host sends no cookie; the handler checks the HMAC signature itself",
-)];
+const CSRF_EXEMPT: &[(&str, &str)] = &[
+    (
+        "/hooks/git/{app}",
+        "a git host sends no cookie; the handler checks the HMAC signature itself",
+    ),
+    (
+        "/api/v1/apps/{id}/deploy",
+        "bearer token only; cookie sessions are refused",
+    ),
+    (
+        "/api/v1/apps/{id}/rollback",
+        "bearer token only; cookie sessions are refused",
+    ),
+];
 
-/// Every path that `fn <func>` of `web/mod.rs` registers with a POST handler. Axum cannot
+const PANEL_SRC: &str = include_str!("../src/web/mod.rs");
+const API_SRC: &str = include_str!("../src/web/api.rs");
+
+/// Every path that `fn <func>` of the source `src` registers with a POST handler. Axum cannot
 /// list its routes, so they are read from the source: a new POST route is found without
 /// anyone having to remember this test.
-fn post_paths(func: &str) -> Vec<String> {
-    const SRC: &str = include_str!("../src/web/mod.rs");
+fn post_paths(src: &str, func: &str) -> Vec<String> {
     let head = format!("pub fn {func}() -> Router<AppState> {{");
-    let start = SRC
+    let start = src
         .find(&head)
         .unwrap_or_else(|| panic!("{func} not found"));
-    let body = &SRC[start..];
+    let body = &src[start..];
     let body = &body[..body.find("\n}").expect("end of the function")];
     let mut out = Vec::new();
     for (at, _) in body.match_indices(".route(") {
@@ -163,7 +175,7 @@ fn concrete(path: &str) -> String {
 
 #[tokio::test]
 async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
-    let paths = post_paths("routes");
+    let paths = post_paths(PANEL_SRC, "routes");
     assert!(
         paths.len() > 50 && paths.iter().any(|p| p == "/login"),
         "the route reader found {} POST routes",
@@ -207,7 +219,13 @@ async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
 
 #[test]
 fn only_the_documented_post_routes_skip_the_csrf_middleware() {
-    let outside = post_paths("hook_routes");
+    let mut outside = post_paths(PANEL_SRC, "hook_routes");
+    // The API router is nested under /api/v1 by `app()`.
+    outside.extend(
+        post_paths(API_SRC, "routes")
+            .iter()
+            .map(|p| format!("/api/v1{p}")),
+    );
     let documented: Vec<&str> = CSRF_EXEMPT.iter().map(|(p, _)| *p).collect();
     assert_eq!(
         outside.iter().map(String::as_str).collect::<Vec<_>>(),
