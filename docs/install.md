@@ -50,6 +50,8 @@ Then finish the setup:
 
 ## Add a server
 
+Which ports must be open between the panel, your servers and the internet is in [ports.md](ports.md). If something does not work, see [troubleshooting.md](troubleshooting.md). To harden the setup, see [hardening.md](hardening.md).
+
 The panel has its own SSH key. You do not create it by hand.
 
 1. Sign in as an Owner or Admin and open **Add a server**, then the link **Show the panel SSH key**. The first visit creates an ed25519 key pair at `/var/lib/qalaa/ssh/target_ed25519` (`QALAA_SSH_KEY_PATH` changes the path). The private file has mode 600 and is never shown. Creation is written to the audit log.

@@ -156,6 +156,8 @@ cargo test --workspace -- --include-ignored   # يحتاج QALAA_TEST_DATABASE_U
 
 [التثبيت](docs/install.md)، [الإعداد](docs/configuration.md)، [البناء](docs/builds.md)، [النسخ الاحتياطي](docs/backups.md)، [المراقبة](docs/monitoring.md)، [API](docs/api.md)، [سطر الأوامر](docs/cli.md)، [العرض التجريبي](docs/demo.md)، [نموذج التهديدات](docs/threat-model.md) (بالإنجليزية).
 
+دليل عربي من التثبيت إلى نطاق بشهادة: [docs/tutorial.ar.md](docs/tutorial.ar.md). فهرس كل الوثائق: [docs/README.md](docs/README.md).
+
 ## المساهمة
 
 المساهمات مرحّب بها. يجب أن يحمل كل commit سطر `Signed-off-by` (نظام DCO)، ويكفي استخدام `git commit -s`. التفاصيل في [CONTRIBUTING.md](CONTRIBUTING.md).

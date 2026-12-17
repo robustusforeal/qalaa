@@ -130,6 +130,8 @@ plaintext touches the panel's disk.
 
 ## Audit export and retention
 
+The names of the rows the panel writes are in [audit-actions.md](audit-actions.md).
+
 Once a day, audit rows that are at least five minutes old and newer than the last export go
 into `audit/<day>-<first id>-<last id>.jsonl.gz.qbk`. The file is a gzip of JSON lines; the
 first line is a header with the id range, the row count and `prev_sha256`, the SHA-256 of the
@@ -150,6 +152,37 @@ Qalaa asks for it (governance mode) on every backup and audit file. Without it, 
 the store keys can delete files. Also add a lifecycle rule that expires incomplete multipart
 uploads, because an upload cut off by a crash leaves its parts behind.
 
+## The panel's own database
+
+The scheduled backups above cover your apps and their databases. They do not cover the panel's own Postgres database, which holds users, servers, apps, domains, deployments, settings and the audit log. Back it up yourself.
+
+> **Untested.** These steps were written from the code and from the Postgres manuals. They were not run against a scratch database for this page. Run them once against a scratch database before you rely on them, and fix this page if a step differs.
+
+**What goes together.** The database holds secrets sealed with `QALAA_SECRET_KEY`. A dump is useful only with the key that sealed it. Keep a copy of the key apart from the dump (see [install.md](install.md#back-up-the-key)). A dump restored with a different key starts, but every sealed value fails to open: see [troubleshooting.md](troubleshooting.md#the-secret-key-is-lost).
+
+**Back up.** Run it as a database user that can read every table. Use the custom format, so you can restore selectively and in parallel.
+
+```
+pg_dump --format=custom --no-owner --file=qalaa-$(date +%F).dump "$QALAA_DATABASE_URL"
+```
+
+Keep the file where the panel host cannot delete it, and encrypt it if it leaves the host: it holds sealed secrets, password hashes and the audit log. Do not store the key in the same place.
+
+**Restore into an empty database.** Create a new database and a role for the panel, then:
+
+```
+pg_restore --no-owner --exit-on-error --single-transaction --dbname="$NEW_DATABASE_URL" qalaa-2026-12-17.dump
+```
+
+Then set `QALAA_DATABASE_URL` to the new database, set `QALAA_SECRET_KEY` to the key that was in use when the dump was taken, and start the panel.
+
+**What happens at start.** The panel runs the migrations at every start (`qalaa_core::db::migrate`). A dump taken from an older release is upgraded by the migrations that are missing. Use the same release as the dump, or a newer one. A panel older than the dump does not know the later migrations and should not be pointed at it.
+
+**The audit log.** The table `audit_log` rejects `UPDATE`, `DELETE` and `TRUNCATE` with a trigger (migration `0001`). A restore into an empty database only inserts rows, so the trigger does not stop it. Do not restore into a database that already has audit rows: the log cannot be emptied or changed, so the old rows would stay. Restore into a new database and keep the old one until you have checked the result.
+
+**What the restore does not bring back.** Containers, volumes, images and files on your servers (see [what-runs-on-your-servers.md](what-runs-on-your-servers.md)), and the panel's SSH private key file at `QALAA_SSH_KEY_PATH`. Back up that key file too. Without it the panel cannot connect to the servers until you create a new key and authorize it on each one. The pinned host keys are in the database and come back with it.
+
+**After the restore.** Open the server list: every server should show its status. Open the Activity page and check that the newest rows are there. Run a restore drill from the backups page.
 ## Limits that are real
 
 * The in-process tick means one panel instance. Two instances would not run a job twice

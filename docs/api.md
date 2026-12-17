@@ -10,7 +10,7 @@ an optional lifetime (30, 90 or 365 days).
 
 - The token is shown **once**. Only its SHA-256 is stored, so it cannot be recovered. Create a new one if it is lost.
 - A token starts with `qlk_`, so secret scanners can recognise it. Store it in your CI secret store.
-- The role cannot be higher than your own. At use time the token has the lower of its role and its owner's current role, so demoting a user demotes their tokens.
+- The role cannot be higher than your own (see [roles.md](roles.md)). At use time the token has the lower of its role and its owner's current role, so demoting a user demotes their tokens.
 - A token has the app limit of its owner, read on every call (see [permissions per app](app-permissions.md)). The app list shows only the chosen apps, and any other app answers `404 not_found`.
 - An Owner sees and revokes every token, an Admin only their own. A revoked or expired token stops working at once.
 - A user can hold at most 50 active tokens.
@@ -166,14 +166,113 @@ curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps/$APP_ID/depl
 
 Poll until `status` is `succeeded` or `failed`. `error_code` names the failure; the panel shows the detail.
 
-### Wait for a deploy in CI
+## CI examples
+
+The deploy action in `.github/actions/deploy` does these steps for GitHub Actions: it checks its inputs, sends one deploy request with an idempotency key, then polls the deployment until it ends. The shell script below does the same for any other CI system, for example GitLab CI. The action's inputs are in [its README](../.github/actions/deploy/README.md).
+
+### Statuses and exit codes
+
+A deployment has the status `pending`, `running`, `succeeded` or `failed`. Poll until it is `succeeded` or `failed`. Any other value is an error.
+
+The script uses these exit codes. They belong to the script, not to the API.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The deployment succeeded. |
+| 1 | The deployment failed. See the app page in the panel. |
+| 2 | An input is missing or wrong, or the API answered with an error or an unknown status. |
+| 3 | The wait ran out before the deployment ended. The deployment may still finish. |
+
+### A shell script
+
+Save it as `qalaa-deploy.sh`. It needs `curl` and `jq`. The token comes from the environment, is never printed, and is passed to `curl` through its standard input, so it does not appear in the process list. Do not run it with `sh -x`.
 
 ```sh
-dep=$(curl -sSf -X POST ... | jq -r .deployment.id)
+#!/bin/sh
+# Usage: QALAA_URL=... QALAA_TOKEN=... QALAA_APP=<app id> QALAA_DIGEST=sha256:... sh qalaa-deploy.sh
+set -eu
+
+: "${QALAA_URL:?set QALAA_URL}" "${QALAA_TOKEN:?set QALAA_TOKEN}"
+: "${QALAA_APP:?set QALAA_APP}" "${QALAA_DIGEST:?set QALAA_DIGEST}"
+TIMEOUT="${QALAA_TIMEOUT:-600}"
+# One key per pipeline run, so a retried job does not deploy twice.
+KEY="qalaa-${CI_PIPELINE_ID:-manual}-${CI_JOB_ID:-1}"
+
+case "$QALAA_DIGEST" in
+  sha256:????????????????????????????????????????????????????????????????) ;;
+  *) echo "digest must be sha256:<64 hex characters>" >&2; exit 2 ;;
+esac
+
+# The token goes in through stdin, never through an argument.
+api() {
+  printf 'header = "Authorization: Bearer %s"\n' "$QALAA_TOKEN" |
+    curl --silent --show-error --fail --max-time 15 --config - "$@"
+}
+
+BASE="$QALAA_URL/api/v1/apps/$QALAA_APP"
+START=$(date +%s)
+
+dep=$(api -X POST "$BASE/deploy" \
+  -H "Idempotency-Key: $KEY" -H "Content-Type: application/json" \
+  -d "{\"digest\":\"$QALAA_DIGEST\"}" | jq -er .deployment.id) || {
+  echo "deploy request failed" >&2; exit 2; }
+
 while :; do
-  s=$(curl -sSf -H "Authorization: Bearer $QALAA_TOKEN" \
-    $QALAA/api/v1/apps/$APP_ID/deployments/$dep | jq -r .deployment.status)
-  case $s in succeeded) exit 0 ;; failed) exit 1 ;; esac
+  status=$(api "$BASE/deployments/$dep" | jq -er .deployment.status) || {
+    echo "status request failed" >&2; exit 2; }
+  case "$status" in
+    succeeded) echo "deployment $dep succeeded"; exit 0 ;;
+    failed) echo "deployment $dep failed; see the Qalaa panel" >&2; exit 1 ;;
+    pending|running) ;;
+    *) echo "unknown deployment status" >&2; exit 2 ;;
+  esac
+  if [ $(( $(date +%s) - START )) -ge "$TIMEOUT" ]; then
+    echo "timed out waiting for deployment $dep" >&2; exit 3
+  fi
   sleep 3
 done
 ```
+
+Notes:
+
+- `curl --fail` turns an HTTP error into a failure of the command, so the script stops on `4xx` and `5xx`. The error body is not printed, because it could echo input.
+- The same idempotency key and digest sent again answer `200` with `"replayed": true` and the first deployment's id. A retried job therefore waits for the same deployment.
+- The script does not follow redirects. Use the HTTPS address of the panel.
+
+### GitLab CI
+
+Create a masked variable `QALAA_TOKEN` in **Settings, CI/CD, Variables** and tick **Mask variable**. A masked variable is hidden in job logs. Tick **Protect variable** as well when only protected branches may deploy. Do not write the token in `.gitlab-ci.yml`.
+
+```yaml
+deploy:
+  stage: deploy
+  image: alpine:3
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    QALAA_URL: https://panel.example.com
+    QALAA_APP: 0b0e0000-0000-0000-0000-000000000000
+    QALAA_DIGEST: $IMAGE_DIGEST   # set by the build job, sha256:...
+  before_script:
+    - apk add --no-cache curl jq
+  script:
+    - sh qalaa-deploy.sh
+```
+
+Replace the app id and the address with your own. The job fails when the script exits with a code other than 0.
+
+### GitHub Actions
+
+Use the deploy action. Store the token as an encrypted secret, never as plain text in the workflow.
+
+```yaml
+- uses: robustusforeal/qalaa/.github/actions/deploy@main
+  with:
+    url: https://panel.example.com
+    token: ${{ secrets.QALAA_TOKEN }}
+    app: 0b0e0000-0000-0000-0000-000000000000
+    digest: ${{ steps.build.outputs.digest }}
+    timeout: '600'
+```
+
+The action masks the token before it reads anything else. It fails the step when the deployment fails or the timeout (1 to 3600 seconds) is reached.
