@@ -546,6 +546,66 @@ pub async fn use_recovery_code(
     Ok(n == 1)
 }
 
+/// Host-side recovery: clears the user's second factor, recovery codes, sessions and any
+/// earlier recovery token, and stores the hash of a new one-time enrol token. Returns the
+/// user's id and role, or `None` if no such user exists. All or nothing.
+pub async fn reset_second_factor(
+    pool: &PgPool,
+    username: &str,
+    token_hash: &[u8],
+    ttl_secs: f64,
+) -> Result<Option<(Uuid, Role)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "UPDATE users SET totp_secret_enc = NULL, totp_enrolled_at = NULL, totp_last_step = 0
+         WHERE username = $1 RETURNING id, role",
+    )
+    .bind(username)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let id: Uuid = row.try_get("id")?;
+    let role = role_of(&row, "role")?;
+    for sql in [
+        "DELETE FROM recovery_codes WHERE user_id = $1",
+        "DELETE FROM sessions WHERE user_id = $1",
+        "DELETE FROM enrol_tokens WHERE user_id = $1",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+    }
+    sqlx::query(
+        "INSERT INTO enrol_tokens (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + make_interval(secs => $3))",
+    )
+    .bind(token_hash)
+    .bind(id)
+    .bind(ttl_secs)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some((id, role)))
+}
+
+/// Single use. The user whose recovery token this is, if it is known, unused, not expired
+/// and the account is still without a second factor. One answer for every other case.
+pub async fn consume_enrol_token(
+    pool: &PgPool,
+    token_hash: &[u8],
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE enrol_tokens t SET used_at = now()
+         FROM users u
+         WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now()
+           AND u.id = t.user_id AND u.totp_enrolled_at IS NULL
+         RETURNING t.user_id",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
 // ---- invites ---------------------------------------------------------------
 
 pub async fn create_invite(

@@ -578,3 +578,91 @@ async fn a_totp_code_cannot_be_replayed_and_recovery_codes_work_once() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "boss", Role::Owner).await;
+    sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES ($1, $2)")
+        .bind(id)
+        .bind(vec![7u8; 32])
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let mut old = full_login(&e, "boss", &secret).await;
+    assert_eq!(old.get("/").await.status, StatusCode::OK);
+
+    assert!(
+        qalaa_web::web::reset_second_factor(&e.pool, "nobody")
+            .await
+            .is_err()
+    );
+    let token = qalaa_web::web::reset_second_factor(&e.pool, "Boss")
+        .await
+        .unwrap();
+
+    // The old session is gone, the codes are gone, the account is unenrolled, one audit row.
+    assert_ne!(old.get("/").await.status, StatusCode::OK);
+    let (sessions, codes): (i64, i64) = (
+        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap(),
+        sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE user_id = $1")
+            .bind(id)
+            .fetch_one(&e.pool)
+            .await
+            .unwrap(),
+    );
+    assert_eq!((sessions, codes), (0, 0));
+    assert!(
+        !store::find_user(&e.pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .totp_enrolled
+    );
+    let detail: String = sqlx::query_scalar(
+        "SELECT detail::text FROM audit_log WHERE action = 'user.2fa_reset' AND actor_kind = 'system'",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert!(!detail.contains(&token), "the token is never audited");
+
+    // The password alone still cannot sign in or choose a factor.
+    let mut c = Client::new(&e.state);
+    let r = c.login("boss", pw()).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
+
+    // A wrong token gives nothing; the right one starts an enrol session, once.
+    c.get("/recover").await;
+    let bad = c.post("/recover", &[("token", "not-the-token")]).await;
+    assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
+    let ok = c.post("/recover", &[("token", &token)]).await;
+    assert_eq!(ok.location(), "/2fa/enrol");
+    assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
+    let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
+    let fresh = e
+        .state
+        .vault
+        .open(u.totp_secret_enc.as_ref().unwrap(), id.as_bytes())
+        .unwrap();
+    let code = totp::code_now(&fresh).unwrap();
+    assert_eq!(
+        c.post("/2fa/enrol", &[("code", &code)]).await.status,
+        StatusCode::OK
+    );
+
+    let mut again = Client::new(&e.state);
+    again.get("/recover").await;
+    assert_eq!(
+        again.post("/recover", &[("token", &token)]).await.status,
+        StatusCode::UNAUTHORIZED,
+        "a token works once"
+    );
+}

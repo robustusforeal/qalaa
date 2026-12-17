@@ -504,8 +504,12 @@ pub enum CertState {
 pub struct CertStatus {
     pub host: String,
     pub state: CertState,
-    /// Seconds since the Unix epoch.
+    /// The leaf certificate's notBefore, seconds since the Unix epoch.
     pub issued_at: Option<u64>,
+    /// The leaf certificate's notAfter, seconds since the Unix epoch. Missing in a status file
+    /// written before this field existed.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -705,11 +709,18 @@ mod tests {
                 host: "a.example.com".into(),
                 state: CertState::Pending,
                 issued_at: None,
+                expires_at: Some(1_800_000_000),
                 error: Some("rate limited".into()),
             }],
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(ProxyStatus::parse(&text), Some(s));
+        // A file written before `expires_at` existed still parses.
+        let old = ProxyStatus::parse(
+            r#"{"config_version":1,"certs":[{"host":"a.b","state":"valid","issued_at":5,"error":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.certs[0].expires_at, None);
         assert_eq!(ProxyStatus::parse("{"), None);
         assert_eq!(
             ProxyStatus::parse(

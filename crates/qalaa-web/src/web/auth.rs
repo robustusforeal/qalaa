@@ -327,6 +327,123 @@ pub async fn setup_post(
     }
 }
 
+// ---- recovery of a locked-out account --------------------------------------
+
+/// How long the token printed by `qalaa-web reset-2fa` can be used.
+const RECOVERY_TTL_SECS: f64 = 3600.0;
+
+/// `qalaa-web reset-2fa --user NAME`, run on the panel host. Clears the user's second factor,
+/// recovery codes and sessions, writes a system audit row, and returns the one-time token
+/// that starts an enrol session on `/recover`. The password is not touched and cannot
+/// enrol a factor by itself.
+pub async fn reset_second_factor(pool: &sqlx::PgPool, username: &str) -> Result<String, String> {
+    let username = normalize_username(username).map_err(|_| "not a valid username".to_owned())?;
+    let token = qalaa_core::auth::token::new_token().map_err(|_| "no random token".to_owned())?;
+    let reset = store::reset_second_factor(pool, &username, &hash_token(&token), RECOVERY_TTL_SECS)
+        .await
+        .map_err(|e| format!("database error: {e}"))?;
+    let Some((id, role)) = reset else {
+        return Err(format!("no user named '{username}'"));
+    };
+    let ev = qalaa_core::audit::AuditEvent {
+        actor_kind: "system",
+        actor_id: "host-cli".to_owned(),
+        actor_role: None,
+        action: actions::USER_2FA_RESET.to_owned(),
+        resource: "users".to_owned(),
+        outcome: Outcome::Success,
+        detail: serde_json::json!({ "user": id.to_string(), "role": role.as_str() }),
+    };
+    // The reset has happened and the token is valid: a failed audit row is shouted, not fatal.
+    if let Err(e) = qalaa_core::audit::append(pool, &ev).await {
+        tracing::error!("audit write failed for {}: {e}", ev.action);
+    }
+    Ok(token)
+}
+
+#[derive(Deserialize)]
+pub struct RecoverForm {
+    token: String,
+}
+
+fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
+    let l = cx.locale;
+    let inner = format!(
+        "<p>{}</p>{}{}{}",
+        esc(&t(l, "recover.intro")),
+        error_key.map(|k| alert(l, k)).unwrap_or_default(),
+        field(
+            l,
+            "recover.token",
+            "token",
+            "password",
+            "",
+            "required autocomplete=\"off\""
+        ),
+        submit(l, "recover.submit"),
+    );
+    page(
+        l,
+        status,
+        "recover.title",
+        &nav(cx),
+        &form("/recover", &cx.csrf, &inner),
+    )
+}
+
+pub async fn recover_get(Extension(cx): Extension<Ctx>) -> Response {
+    recover_page(&cx, StatusCode::OK, None)
+}
+
+/// Trades a one-time recovery token for an enrol-stage session, the same session the setup
+/// token and an invite start. It never signs anyone in: the user still enrols a new factor.
+pub async fn recover_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<RecoverForm>,
+) -> Response {
+    let ik = ip_key(&cx);
+    let uk = "recover".to_owned();
+    if limited(&st, &ik, &uk) || !reserve(&st, &ik, &uk, "recover").await {
+        return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
+    }
+    match store::consume_enrol_token(&st.pool, &hash_token(f.token.trim())).await {
+        Ok(Some(id)) => {
+            refund(&st, &ik, &uk);
+            audit(
+                &st,
+                None,
+                actions::RECOVER_ENROL,
+                "users",
+                Outcome::Success,
+                serde_json::json!({ "user": id.to_string() }),
+            )
+            .await;
+            match start_session(&st, id, Stage::Enrol, cx.session.as_ref()).await {
+                Ok(c) => with_cookies(redirect("/2fa/enrol"), &[c]),
+                Err(()) => internal(cx.locale),
+            }
+        }
+        Ok(None) => {
+            audit(
+                &st,
+                None,
+                actions::RECOVER_ENROL,
+                "users",
+                Outcome::Failure,
+                serde_json::json!({}),
+            )
+            .await;
+            recover_page(&cx, StatusCode::UNAUTHORIZED, Some("recover.bad_token"))
+        }
+        Err(e) => {
+            refund(&st, &ik, &uk);
+            tracing::error!("recovery token check failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
 // ---- login -----------------------------------------------------------------
 
 #[derive(Deserialize)]

@@ -45,20 +45,35 @@ impl Default for Config {
     }
 }
 
-fn env_bool(name: &str, default: bool) -> bool {
-    match std::env::var(name).ok().as_deref() {
-        Some("1" | "true" | "yes") => true,
-        Some("0" | "false" | "no") => false,
-        _ => default,
+/// Unset or blank gives the default. The error names the variable, never the value.
+fn parse_bool(name: &str, text: Option<&str>, default: bool) -> Result<bool, String> {
+    let Some(text) = text.map(|t| t.trim().to_ascii_lowercase()) else {
+        return Ok(default);
+    };
+    match text.as_str() {
+        "" => Ok(default),
+        "1" | "true" | "yes" => Ok(true),
+        "0" | "false" | "no" => Ok(false),
+        _ => Err(format!(
+            "{name} is not a recognised yes/no value (use 1, true, yes, 0, false or no)"
+        )),
+    }
+}
+
+fn env_bool(name: &str, default: bool) -> Result<bool, String> {
+    match std::env::var(name) {
+        Ok(v) => parse_bool(name, Some(&v), default),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => parse_bool(name, Some("\u{fffd}"), default),
     }
 }
 
 impl Config {
-    pub fn from_env() -> Self {
-        Self {
-            cookie_secure: env_bool("QALAA_COOKIE_SECURE", true),
-            trust_proxy: env_bool("QALAA_TRUST_PROXY", false),
-            demo: env_bool("QALAA_DEMO", false),
+    pub fn from_env() -> Result<Self, String> {
+        Ok(Self {
+            cookie_secure: env_bool("QALAA_COOKIE_SECURE", true)?,
+            trust_proxy: env_bool("QALAA_TRUST_PROXY", false)?,
+            demo: env_bool("QALAA_DEMO", false)?,
             build_concurrency: std::env::var("QALAA_BUILD_CONCURRENCY")
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
@@ -71,7 +86,7 @@ impl Config {
                     PathBuf::from,
                 ),
             ..Self::default()
-        }
+        })
     }
 
     /// Insecure cookies are a localhost development convenience only.
@@ -186,6 +201,34 @@ mod tests {
             Config::default()
                 .validate("0.0.0.0:3000".parse().unwrap())
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn unset_or_blank_gives_the_default() {
+        for default in [true, false] {
+            assert_eq!(parse_bool("X", None, default), Ok(default));
+            assert_eq!(parse_bool("X", Some(""), default), Ok(default));
+            assert_eq!(parse_bool("X", Some("  \t"), default), Ok(default));
+        }
+    }
+
+    #[test]
+    fn known_words_are_trimmed_and_case_insensitive() {
+        for t in ["1", "true", "yes", " True ", "YES"] {
+            assert_eq!(parse_bool("X", Some(t), false), Ok(true), "{t}");
+        }
+        for f in ["0", "false", "no", " False\n", "NO"] {
+            assert_eq!(parse_bool("X", Some(f), true), Ok(false), "{f}");
+        }
+    }
+
+    #[test]
+    fn a_typo_is_refused_naming_the_variable_but_not_the_value() {
+        let e = parse_bool("QALAA_TRUST_PROXY", Some("ture"), false).unwrap_err();
+        assert!(
+            e.contains("QALAA_TRUST_PROXY") && !e.contains("ture"),
+            "{e}"
         );
     }
 }

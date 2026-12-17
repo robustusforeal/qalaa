@@ -68,8 +68,15 @@ impl SniCerts {
         }
     }
 
+    /// Loads every active host and drops the loaded certificate of any host that left the
+    /// config, so its key no longer stays in memory and its name no longer gets an answer.
     pub fn reload_all(&self) {
-        for h in self.store.current().hosts() {
+        let active = self.store.current();
+        self.loaded
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|h, _| active.route(h).is_some());
+        for h in active.hosts() {
             self.reload(h);
         }
     }
@@ -102,5 +109,47 @@ impl TlsAccept for SniCerts {
         if let Err(e) = set {
             tracing::error!("certificate for {name} could not be set: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::certs::test_pem;
+    use crate::files::scratch_dir;
+
+    fn routes(version: u64, hosts: &[&str]) -> String {
+        let r: Vec<String> = hosts
+            .iter()
+            .map(|h| format!(r#"{{"host":"{h}","upstream":"web:80"}}"#))
+            .collect();
+        format!(r#"{{"version":{version},"routes":[{}]}}"#, r.join(","))
+    }
+
+    #[test]
+    fn a_removed_host_loses_its_directory_and_stops_being_served() {
+        let d = scratch_dir("tlsgc");
+        let dir = CertDir::new(&d);
+        let store = Arc::new(RouteStore::new());
+        let sni = SniCerts::new(dir.clone(), store.clone());
+        for h in ["live.example.com", "gone.example.com"] {
+            let (chain, key) = test_pem(h);
+            dir.store(h, &chain, &key).unwrap();
+        }
+        store.load_text(&routes(1, &["live.example.com", "gone.example.com"]));
+        sni.reload_all();
+        assert!(sni.get("live.example.com").is_some() && sni.get("gone.example.com").is_some());
+
+        store.load_text(&routes(2, &["live.example.com"]));
+        sni.reload_all();
+        let removed = dir.remove_unlisted(store.current().hosts());
+        assert_eq!(removed, vec!["gone.example.com".to_owned()]);
+        assert!(sni.get("gone.example.com").is_none());
+        assert!(sni.get("live.example.com").is_some());
+        assert!(
+            dir.chain_file("gone.example.com")
+                .is_ok_and(|p| !p.exists())
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
