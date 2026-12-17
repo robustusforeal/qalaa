@@ -3,9 +3,11 @@
 //! write, Viewer reads. Every form carries the CSRF token (the middleware checks it) and
 //! every change is audited without any secret in the record.
 
+use std::collections::HashMap;
+
 use axum::Form;
 use axum::body::{Body, Bytes};
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use qalaa_core::audit::Outcome;
@@ -27,7 +29,10 @@ use super::actions;
 use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{
+    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, page, redirect,
+    submit, submit_danger, submit_quiet,
+};
 use super::s3::S3Store;
 use super::state::AppState;
 
@@ -111,6 +116,8 @@ struct View<'a> {
     can_manage: bool,
     can_download: bool,
     can_restore: bool,
+    /// The kind whose fields the add-target form draws.
+    kind: &'static str,
 }
 
 async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
@@ -157,21 +164,32 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
 
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.targets"))));
     if targets.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "backups.targets.empty"))));
+        body.push_str(&empty_section(
+            l,
+            v.can_manage,
+            "backups.targets.empty_title",
+            "backups.targets.empty",
+            "#add-target",
+            "backups.add",
+        ));
     } else {
         let rows: String = targets
             .iter()
             .map(|tg| {
                 let times = last.get(&tg.id).copied().unwrap_or((None, None));
                 let actions = if v.can_manage {
-                    let one = |path: &str, key: &str| {
-                        form(&format!("/backups/targets/{}/{path}", tg.id), &cx.csrf, &submit(l, key))
+                    let one = |path: &str, button: String| {
+                        form(&format!("/backups/targets/{}/{path}", tg.id), &cx.csrf, &button)
                     };
                     format!(
                         "{}{}{}",
-                        one("run", "backups.run_now"),
-                        if tg.kind.has_drill() { one("drill", "backups.drill_now") } else { String::new() },
-                        one("remove", "backups.remove"),
+                        one("run", submit_quiet(l, "backups.run_now")),
+                        if tg.kind.has_drill() {
+                            one("drill", submit_quiet(l, "backups.drill_now"))
+                        } else {
+                            String::new()
+                        },
+                        one("remove", submit_danger(l, "backups.remove")),
                     )
                 } else {
                     String::new()
@@ -189,7 +207,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             })
             .collect();
         body.push_str(&format!(
-            "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
+            "<table id=\"backup-targets\"><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "backups.col.app")),
             esc(&t(l, "backups.col.name")),
             esc(&t(l, "backups.col.kind")),
@@ -200,7 +218,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
         ));
     }
     if v.can_manage {
-        body.push_str(&target_form(l, &cx.csrf, &apps, &servers));
+        body.push_str(&target_form(l, &cx.csrf, &apps, &servers, v.kind));
     }
 
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.list"))));
@@ -209,9 +227,10 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
         .filter(|tg| matches!(tg.kind, Kind::Postgres | Kind::Volume))
         .map(|tg| tg.id)
         .collect();
-    body.push_str(&backups_table(v, &recent, &postgres));
+    let to_targets = v.can_manage && !targets.is_empty();
+    body.push_str(&backups_table(v, &recent, &postgres, to_targets));
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
-    body.push_str(&drills_table(l, &drills));
+    body.push_str(&drills_table(l, &drills, to_targets));
     page(l, status, "backups.title", &nav(cx), &body)
 }
 
@@ -226,10 +245,18 @@ fn kind_text(l: Locale, tg: &Target) -> String {
     }
 }
 
-fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid]) -> String {
+/// `to_targets` says the page has targets the empty state can point at.
+fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid], to_targets: bool) -> String {
     let l = v.cx.locale;
     if rows.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "backups.list.empty")));
+        return empty_section(
+            l,
+            to_targets,
+            "backups.list.empty_title",
+            "backups.list.empty",
+            "#backup-targets",
+            "backups.list.empty_action",
+        );
     }
     let body: String = rows
         .iter()
@@ -275,9 +302,16 @@ fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid]) -> String 
     )
 }
 
-fn drills_table(l: Locale, rows: &[DrillRow]) -> String {
+fn drills_table(l: Locale, rows: &[DrillRow], to_targets: bool) -> String {
     if rows.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "backups.drills.empty")));
+        return empty_section(
+            l,
+            to_targets,
+            "backups.drills.empty_title",
+            "backups.drills.empty",
+            "#backup-targets",
+            "backups.drills.empty_action",
+        );
     }
     let body: String = rows
         .iter()
@@ -308,11 +342,138 @@ fn drills_table(l: Locale, rows: &[DrillRow]) -> String {
     )
 }
 
+/// The three kinds a target can have, in the order the type list shows them.
+const KINDS: [&str; 3] = ["postgres", "mysql", "volume"];
+
+/// The kind named in the address, or the first one when it is missing or unknown.
+fn known_kind(s: &str) -> &'static str {
+    KINDS.iter().copied().find(|k| *k == s).unwrap_or(KINDS[0])
+}
+
+/// The fields that describe where the data lives. They differ by kind, so only the ones
+/// of the chosen kind are drawn.
+fn source_fields(l: Locale, kind: &str) -> String {
+    let ltr = "dir=\"ltr\"";
+    let text = |key: &str, name: &str, max: u32| {
+        field(
+            l,
+            key,
+            name,
+            "text",
+            "",
+            &format!("maxlength=\"{max}\" {ltr}"),
+        )
+    };
+    if kind == "volume" {
+        return format!(
+            "{}<p><label><input type=\"checkbox\" name=\"pause_app\" value=\"1\"> {}</label> <small>{}</small></p>",
+            text("backups.field.volume", "volume", 128),
+            esc(&t(l, "backups.field.pause_app")),
+            esc(&t(l, "backups.volume.hint")),
+        );
+    }
+    let mut out = [
+        text("backups.field.container", "container", 128),
+        text("backups.field.db_name", "db_name", 63),
+        text("backups.field.db_user", "db_user", 63),
+    ]
+    .concat();
+    if kind == "mysql" {
+        out.push_str(&field(
+            l,
+            "backups.field.password_env",
+            "password_env",
+            "text",
+            "MYSQL_ROOT_PASSWORD",
+            &format!("maxlength=\"63\" {ltr}"),
+        ));
+    }
+    out
+}
+
+fn schedule_fields(l: Locale) -> String {
+    let freqs: Vec<(String, String)> = ["daily", "hourly"]
+        .iter()
+        .map(|k| ((*k).to_owned(), t(l, &format!("backups.freq.{k}"))))
+        .collect();
+    [
+        labelled(
+            l,
+            "backups.field.frequency",
+            &select("frequency", &freqs, "daily"),
+        ),
+        field(
+            l,
+            "backups.field.hour",
+            "hour",
+            "number",
+            "3",
+            "min=\"0\" max=\"23\"",
+        ),
+        field(
+            l,
+            "backups.field.minute",
+            "minute",
+            "number",
+            "0",
+            "min=\"0\" max=\"59\"",
+        ),
+        field(
+            l,
+            "backups.field.retention",
+            "retention",
+            "number",
+            "7",
+            "min=\"1\" max=\"365\" required",
+        ),
+    ]
+    .concat()
+}
+
+fn drill_fields(l: Locale, drill_srv: &[(String, String)]) -> String {
+    let ltr = "dir=\"ltr\"";
+    [
+        format!(
+            "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\" checked> {}</label></p>",
+            esc(&t(l, "backups.field.drill_enabled"))
+        ),
+        field(
+            l,
+            "backups.field.drill_days",
+            "drill_every_days",
+            "number",
+            "7",
+            "min=\"1\" max=\"90\"",
+        ),
+        labelled(l, "backups.field.drill_server", &select("drill_server", drill_srv, "")),
+        field(
+            l,
+            "backups.field.drill_image",
+            "drill_image",
+            "text",
+            "postgres:16-alpine",
+            &format!("maxlength=\"200\" {ltr}"),
+        ),
+        field(
+            l,
+            "backups.field.drill_table",
+            "drill_table",
+            "text",
+            "",
+            &format!("maxlength=\"127\" {ltr}"),
+        ),
+    ]
+    .concat()
+}
+
+/// Step one asks for the type with a plain GET form, step two draws the fields of that
+/// type. Both steps work without scripts.
 fn target_form(
     l: Locale,
     csrf: &str,
     apps: &[qalaa_core::apps::AppRecord],
     servers: &[store::ServerRecord],
+    kind: &str,
 ) -> String {
     let app_opts: Vec<(String, String)> = apps
         .iter()
@@ -324,144 +485,57 @@ fn target_form(
         .collect();
     let mut drill_srv = vec![(String::new(), t(l, "backups.field.same_server"))];
     drill_srv.extend(srv_opts.iter().cloned());
-    let kinds: Vec<(String, String)> = ["postgres", "mysql", "volume"]
+    let kinds: Vec<(String, String)> = KINDS
         .iter()
         .map(|k| ((*k).to_owned(), t(l, &format!("backups.kind.{k}"))))
         .collect();
-    let freqs: Vec<(String, String)> = ["daily", "hourly"]
-        .iter()
-        .map(|k| ((*k).to_owned(), t(l, &format!("backups.freq.{k}"))))
-        .collect();
-    let ltr = "dir=\"ltr\"";
-    let inner = [
-        labelled(l, "backups.field.app", &select("app", &app_opts, "")),
-        labelled(l, "backups.field.server", &select("server", &srv_opts, "")),
-        field(
-            l,
-            "backups.field.name",
-            "name",
-            "text",
-            "",
-            "required maxlength=\"100\""
+    let chooser = format!(
+        "<form method=\"get\" action=\"/backups#add-target\">{}{}</form>",
+        labelled(l, "backups.field.kind", &select("kind", &kinds, kind)),
+        submit_quiet(l, "backups.kind.choose"),
+    );
+    let target = fieldset(
+        l,
+        "backups.legend.target",
+        &[
+            labelled(l, "backups.field.app", &select("app", &app_opts, "")),
+            labelled(l, "backups.field.server", &select("server", &srv_opts, "")),
+            field(
+                l,
+                "backups.field.name",
+                "name",
+                "text",
+                "",
+                "required maxlength=\"100\"",
+            ),
+            format!(
+                "{}<p>{}: <strong>{}</strong></p>",
+                hidden("kind", kind),
+                esc(&t(l, "backups.field.kind")),
+                esc(&t(l, &format!("backups.kind.{kind}"))),
+            ),
+            source_fields(l, kind),
+        ]
+        .concat(),
+    );
+    let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l));
+    // A MySQL dump has no restore drill, so its group is left out.
+    let drill = if kind == "mysql" {
+        String::new()
+    } else {
+        fieldset(l, "backups.legend.drill", &drill_fields(l, &drill_srv))
+    };
+    let inner = format!("{target}{schedule}{drill}{}", submit(l, "backups.add"));
+    anchored(
+        "add-target",
+        &format!(
+            "<h2>{}</h2><p>{}</p>{chooser}{}",
+            esc(&t(l, "backups.add")),
+            esc(&t(l, "backups.add.hint")),
+            form_l(l, "/backups/targets", csrf, &inner)
         ),
-        labelled(l, "backups.field.kind", &select("kind", &kinds, "postgres")),
-        field(
-            l,
-            "backups.field.container",
-            "container",
-            "text",
-            "",
-            &format!("maxlength=\"128\" {ltr}")
-        ),
-        field(
-            l,
-            "backups.field.db_name",
-            "db_name",
-            "text",
-            "",
-            &format!("maxlength=\"63\" {ltr}")
-        ),
-        field(
-            l,
-            "backups.field.db_user",
-            "db_user",
-            "text",
-            "",
-            &format!("maxlength=\"63\" {ltr}")
-        ),
-        field(
-            l,
-            "backups.field.password_env",
-            "password_env",
-            "text",
-            "MYSQL_ROOT_PASSWORD",
-            &format!("maxlength=\"63\" {ltr}")
-        ),
-        field(
-            l,
-            "backups.field.volume",
-            "volume",
-            "text",
-            "",
-            &format!("maxlength=\"128\" {ltr}")
-        ),
-        format!(
-            "<p><label><input type=\"checkbox\" name=\"pause_app\" value=\"1\"> {}</label> <small>{}</small></p>",
-            esc(&t(l, "backups.field.pause_app")),
-            esc(&t(l, "backups.volume.hint")),
-        ),
-        labelled(
-            l,
-            "backups.field.frequency",
-            &select("frequency", &freqs, "daily")
-        ),
-        field(
-            l,
-            "backups.field.hour",
-            "hour",
-            "number",
-            "3",
-            "min=\"0\" max=\"23\""
-        ),
-        field(
-            l,
-            "backups.field.minute",
-            "minute",
-            "number",
-            "0",
-            "min=\"0\" max=\"59\""
-        ),
-        field(
-            l,
-            "backups.field.retention",
-            "retention",
-            "number",
-            "7",
-            "min=\"1\" max=\"365\" required"
-        ),
-        format!(
-            "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\" checked> {}</label></p>",
-            esc(&t(l, "backups.field.drill_enabled"))
-        ),
-        field(
-            l,
-            "backups.field.drill_days",
-            "drill_every_days",
-            "number",
-            "7",
-            "min=\"1\" max=\"90\""
-        ),
-        labelled(
-            l,
-            "backups.field.drill_server",
-            &select("drill_server", &drill_srv, "")
-        ),
-        field(
-            l,
-            "backups.field.drill_image",
-            "drill_image",
-            "text",
-            "postgres:16-alpine",
-            &format!("maxlength=\"200\" {ltr}")
-        ),
-        field(
-            l,
-            "backups.field.drill_table",
-            "drill_table",
-            "text",
-            "",
-            &format!("maxlength=\"127\" {ltr}")
-        ),
-    ].concat()
-        + &submit(l, "backups.add");
-    format!(
-        "<h2>{}</h2><p>{}</p>{}",
-        esc(&t(l, "backups.add")),
-        esc(&t(l, "backups.add.hint")),
-        form("/backups/targets", csrf, &inner)
     )
 }
-
 async fn view_for<'a>(st: &'a AppState, cx: &'a Ctx, action: Action) -> Result<View<'a>, Response> {
     let a = authorize(st, cx, action, "backups").await?;
     Ok(View {
@@ -471,12 +545,20 @@ async fn view_for<'a>(st: &'a AppState, cx: &'a Ctx, action: Action) -> Result<V
         can_manage: policy::allowed(a.info.role, Action::ManageBackups),
         can_download: policy::allowed(a.info.role, Action::DownloadBackups),
         can_restore: policy::allowed(a.info.role, Action::RestoreBackups),
+        kind: KINDS[0],
     })
 }
 
-pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+pub async fn get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     match view_for(&st, &cx, Action::ViewBackups).await {
-        Ok(v) => render(&v, StatusCode::OK, None).await,
+        Ok(mut v) => {
+            v.kind = known_kind(q.get("kind").map_or("", String::as_str));
+            render(&v, StatusCode::OK, None).await
+        }
         Err(r) => r,
     }
 }
@@ -524,10 +606,11 @@ pub async fn add_post(
     Extension(cx): Extension<Ctx>,
     Form(f): Form<TargetForm>,
 ) -> Response {
-    let v = match view_for(&st, &cx, Action::ManageBackups).await {
+    let mut v = match view_for(&st, &cx, Action::ManageBackups).await {
         Ok(v) => v,
         Err(r) => return r,
     };
+    v.kind = known_kind(&f.kind);
     let drill_server = match f.drill_server.trim() {
         "" => None,
         s => match s.parse::<Uuid>() {
@@ -1183,6 +1266,41 @@ pub async fn audit_run_post(State(st): State<AppState>, Extension(cx): Extension
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn form_for(kind: &str) -> String {
+        target_form(Locale::En, "tok", &[], &[], kind)
+    }
+
+    #[test]
+    fn the_postgres_form_has_no_volume_field_and_the_volume_form_no_database_fields() {
+        let pg = form_for("postgres");
+        assert!(pg.contains("name=\"db_name\"") && pg.contains("name=\"container\""));
+        assert!(!pg.contains("name=\"volume\"") && !pg.contains("name=\"pause_app\""));
+        assert!(!pg.contains("name=\"password_env\""));
+        let vol = form_for("volume");
+        assert!(vol.contains("name=\"volume\"") && vol.contains("name=\"pause_app\""));
+        for gone in ["db_name", "db_user", "container", "password_env"] {
+            assert!(!vol.contains(&format!("name=\"{gone}\"")), "{gone}");
+        }
+    }
+
+    #[test]
+    fn the_form_has_three_fieldsets_and_mysql_has_no_drill_group() {
+        let pg = form_for("postgres");
+        assert_eq!(pg.matches("<fieldset>").count(), 3);
+        assert!(pg.contains("<legend>Backup target</legend>"));
+        let my = form_for("mysql");
+        assert_eq!(my.matches("<fieldset>").count(), 2);
+        assert!(my.contains("name=\"password_env\"") && !my.contains("name=\"drill_enabled\""));
+        assert!(my.contains("<input type=\"hidden\" name=\"kind\" value=\"mysql\">"));
+        assert!(my.contains("method=\"get\"") && my.contains("id=\"add-target\""));
+    }
+
+    #[test]
+    fn an_unknown_kind_falls_back_to_postgres() {
+        assert_eq!(known_kind("volume"), "volume");
+        assert_eq!(known_kind("<script>"), "postgres");
+    }
 
     #[test]
     fn endpoints_are_https_host_and_optional_port_only() {

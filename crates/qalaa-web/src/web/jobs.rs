@@ -22,7 +22,10 @@ use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{esc, field, form, hidden, redirect, submit, textarea};
+use super::html::{
+    anchored, empty_section, esc, field, form, form_l, hidden, redirect, submit, submit_danger,
+    submit_quiet, textarea,
+};
 use super::monitoring::utc_text;
 use super::state::AppState;
 
@@ -104,7 +107,7 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
         &format!(
             "{}{}",
             hidden("on", if j.enabled { "0" } else { "1" }),
-            submit(
+            submit_quiet(
                 l,
                 if j.enabled {
                     "jobs.disable"
@@ -135,8 +138,8 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
         esc(&j.cron),
         esc(&j.timezone),
         esc(&j.command),
-        post("run", &submit(l, "jobs.run_now")),
-        post("delete", &submit(l, "jobs.delete")),
+        post("run", &submit_quiet(l, "jobs.run_now")),
+        post("delete", &submit_danger(l, "jobs.delete")),
     )
 }
 
@@ -168,7 +171,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         blocks.push_str(&job_block(cx, app.id, j, &runs));
     }
     let table = if list.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "jobs.empty")))
+        empty_section(
+            l,
+            true,
+            "jobs.empty_title",
+            "jobs.empty",
+            "#add-job",
+            "jobs.add",
+        )
     } else {
         format!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
@@ -180,7 +190,8 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             esc(&t(l, "jobs.col.last")),
         )
     };
-    let add = form(
+    let add = form_l(
+        l,
         &format!("/apps/{}/jobs", app.id),
         &cx.csrf,
         &format!(
@@ -220,8 +231,9 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         ),
     );
     format!(
-        "<h2>{title}</h2><p>{}</p>{table}{add}",
-        esc(&t(l, "jobs.intro"))
+        "<h2>{title}</h2><p>{}</p>{table}{}",
+        esc(&t(l, "jobs.intro")),
+        anchored("add-job", &add),
     )
 }
 

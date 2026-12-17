@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use super::actions;
 use super::common::{audit, internal, nav, need_full, not_found, who};
 use super::ctx::Ctx;
-use super::html::{esc, form, page, redirect, submit};
+use super::html::{esc, form, page, redirect, submit_danger};
 use super::state::AppState;
 
 fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
@@ -24,7 +24,7 @@ fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
         form(
             &format!("/settings/sessions/{}/end", s.handle),
             &cx.csrf,
-            &submit(l, "sessions.end"),
+            &submit_danger(l, "sessions.end"),
         )
     };
     format!(
@@ -43,7 +43,7 @@ fn table(cx: &Ctx, items: &[SessionItem]) -> String {
         form(
             "/settings/sessions/end-others",
             &cx.csrf,
-            &submit(l, "sessions.end_others"),
+            &submit_danger(l, "sessions.end_others"),
         )
     } else {
         format!("<p>{}</p>", esc(&t(l, "sessions.empty")))

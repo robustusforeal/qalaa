@@ -19,7 +19,10 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit, textarea};
+use super::html::{
+    alert, anchored, empty_section, esc, field, form, form_l, hidden, page, redirect, submit,
+    submit_danger, textarea,
+};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -57,7 +60,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
                 form(
                     &format!("/apps/{}/secrets/delete", app.id),
                     &cx.csrf,
-                    &format!("{}{}", hidden("name", n), submit(l, "secrets.delete")),
+                    &format!(
+                        "{}{}",
+                        hidden("name", n),
+                        submit_danger(l, "secrets.delete")
+                    ),
                 )
             } else {
                 String::new()
@@ -71,7 +78,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         })
         .collect();
     let list = if names.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "secrets.empty")))
+        empty_section(
+            l,
+            can_manage,
+            "secrets.empty_title",
+            "secrets.empty",
+            "#add-secret",
+            "secrets.add_action",
+        )
     } else {
         format!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
@@ -104,7 +118,10 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         );
         format!(
             "{}{}",
-            form(&format!("/apps/{}/secrets", app.id), &cx.csrf, &inner),
+            anchored(
+                "add-secret",
+                &form_l(l, &format!("/apps/{}/secrets", app.id), &cx.csrf, &inner)
+            ),
             paste_form(l, &cx.csrf, app.id),
         )
     } else {
@@ -170,7 +187,7 @@ fn paste_form(l: Locale, csrf: &str, app: Uuid) -> String {
         "<h3>{}</h3><p>{}</p>{}",
         esc(&t(l, "secrets.paste.title")),
         esc(&t(l, "secrets.paste.intro")),
-        form(&format!("/apps/{app}/secrets/paste"), csrf, &inner),
+        form_l(l, &format!("/apps/{app}/secrets/paste"), csrf, &inner),
     )
 }
 

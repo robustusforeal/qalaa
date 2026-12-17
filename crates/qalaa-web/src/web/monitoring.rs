@@ -21,7 +21,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, form, hidden, page, redirect, submit};
+use super::html::{alert, esc, form, hidden, page, redirect, submit, submit_danger};
 use super::sparkline::sparkline;
 use super::state::AppState;
 
@@ -492,7 +492,7 @@ async fn rules_page(
             let del = form(
                 &format!("/monitoring/rules/{}/delete", r.id),
                 &cx.csrf,
-                &submit(l, "monitoring.rule.delete"),
+                &submit_danger(l, "monitoring.rule.delete"),
             );
             format!("{toggle}{del}")
         } else {
