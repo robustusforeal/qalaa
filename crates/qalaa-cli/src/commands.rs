@@ -11,6 +11,9 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
     if cmd == Command::Help {
         return Ok(USAGE.to_string());
     }
+    if cmd == Command::Version {
+        return Ok(format!("qalaa {}\n", env!("CARGO_PKG_VERSION")));
+    }
     if let Command::Login { url, store } = cmd {
         return login(url, store, env).await;
     }
@@ -32,7 +35,7 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
                     field(a, &["name"]),
                     field(a, &["server", "name"]),
                     field(a, &["status"]),
-                    field(a, &["digest"]),
+                    short_digest(field(a, &["digest"])),
                     field(a, &["image"]),
                 ]));
             }
@@ -66,52 +69,67 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
             digest,
             key,
             wait,
+            json,
         } => {
             check_digest(&digest)?;
             let body = json!({ "digest": digest });
             let (path, status, v) =
                 post_to_app(&client, &app, "deploy", &body, key.as_deref()).await?;
-            started(&client, &path, status, &v, wait, poll).await
+            started(&client, &path, status, &v, wait, json, poll).await
         }
         Command::Rollback {
             app,
             deployment,
             key,
             wait,
+            json,
         } => {
             let dep = id(&deployment)?;
             let body = json!({ "deployment": dep });
             let (path, status, v) =
                 post_to_app(&client, &app, "rollback", &body, key.as_deref()).await?;
-            started(&client, &path, status, &v, wait, poll).await
+            started(&client, &path, status, &v, wait, json, poll).await
         }
-        Command::Help | Command::Login { .. } | Command::Logout => Ok(String::new()),
+        Command::Help | Command::Version | Command::Login { .. } | Command::Logout => {
+            Ok(String::new())
+        }
     }
 }
 
+/// Printed on stderr when the server answers 200: the key was seen before.
+const REPLAY_NOTE: &str =
+    "note: this idempotency key was used before; the id printed is the existing deployment";
+
 /// Prints the new deployment id (so a script can capture it) and optionally waits for it.
+/// With `json` it prints the API answer instead, after the wait, so the status is final.
 async fn started(
     client: &Client,
     app_path: &str,
     status: u16,
     v: &Value,
     wait: Option<Duration>,
+    json: bool,
     poll: Duration,
 ) -> Result<String, CliError> {
     let dep = v["deployment"]["id"]
         .as_str()
         .ok_or_else(|| CliError::Failed("the server answered without a deployment id".into()))?;
     if status == 200 {
-        eprintln!("note: this idempotency key was used before; this is the first deployment");
+        eprintln!("{REPLAY_NOTE}");
     }
+    let mut answer = v.clone();
     if let Some(timeout) = wait {
-        wait_for(
+        answer = wait_for(
             client,
             &format!("{app_path}/deployments/{}", id(dep)?),
             timeout,
             poll,
+            json,
         )
         .await?;
+    }
+    if json {
+        return Ok(format!("{answer}\n"));
     }
     Ok(format!("{dep}\n"))
 }
@@ -134,7 +152,8 @@ async fn wait_for(
     path: &str,
     timeout: Duration,
     poll: Duration,
-) -> Result<(), CliError> {
+    json: bool,
+) -> Result<Value, CliError> {
     let timed_out = || CliError::Failed("timed out waiting for the deployment".into());
     let start = Instant::now();
     let mut failures = 0;
@@ -154,11 +173,18 @@ async fn wait_for(
         match answer {
             Ok(v) => {
                 failures = 0;
-                match v["deployment"]["status"].as_str().unwrap_or("unknown") {
-                    "succeeded" => return Ok(()),
+                let status = v["deployment"]["status"]
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .to_owned();
+                match status.as_str() {
+                    "succeeded" => return Ok(v),
                     "failed" => {
                         let code = v["deployment"]["error_code"].as_str().unwrap_or("unknown");
-                        return Err(CliError::Failed(format!("the deployment failed ({code})")));
+                        return Err(CliError::DeploymentFailed {
+                            code: code.to_string(),
+                            json: json.then(|| format!("{v}\n")),
+                        });
                     }
                     _ => {}
                 }
@@ -315,15 +341,25 @@ fn id(s: &str) -> Result<&str, CliError> {
 }
 
 fn check_digest(d: &str) -> Result<(), CliError> {
-    let ok = d
-        .strip_prefix("sha256:")
-        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let ok = d.strip_prefix("sha256:").is_some_and(|h| {
+        h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
     if ok {
         Ok(())
     } else {
         Err(CliError::Usage(
-            "--digest must be sha256: followed by 64 hex characters".into(),
+            "--digest must be sha256: followed by 64 lower case hex characters".into(),
         ))
+    }
+}
+
+/// The table shows `sha256:` and the first 12 hex characters; `--json` has the whole digest.
+fn short_digest(d: &str) -> &str {
+    const KEEP: usize = "sha256:".len() + 12;
+    if d.starts_with("sha256:") {
+        d.get(..KEEP).unwrap_or(d)
+    } else {
+        d
     }
 }
 
@@ -360,7 +396,7 @@ fn one_deployment(d: &Value) -> String {
         "{}  {}  {}  {}\n",
         field(d, &["id"]),
         field(d, &["status"]),
-        field(d, &["digest"]),
+        short_digest(field(d, &["digest"])),
         field(d, &["created_at"])
     );
     if let Some(code) = d["error_code"].as_str() {
@@ -378,7 +414,7 @@ fn app_status(v: &Value) -> String {
         field(a, &["server", "name"]),
         field(a, &["status"]),
         field(a, &["image"]),
-        field(a, &["digest"])
+        short_digest(field(a, &["digest"]))
     );
     if let Some(deps) = a["deployments"].as_array() {
         let mut t = vec![row(&["DEPLOYMENT", "STATUS", "DIGEST", "CREATED"])];
@@ -386,7 +422,7 @@ fn app_status(v: &Value) -> String {
             t.push(row(&[
                 field(d, &["id"]),
                 field(d, &["status"]),
-                field(d, &["digest"]),
+                short_digest(field(d, &["digest"])),
                 field(d, &["created_at"]),
             ]));
         }
@@ -401,6 +437,36 @@ mod tests {
 
     fn rows(r: &[&[&str]]) -> Vec<Vec<String>> {
         r.iter().map(|x| row(x)).collect()
+    }
+
+    #[test]
+    fn digest_is_lower_case_hex_only() {
+        let lower = format!("sha256:{}", "ab01".repeat(16));
+        assert!(check_digest(&lower).is_ok());
+        let upper = lower.to_uppercase().replace("SHA256", "sha256");
+        let Err(e) = check_digest(&upper) else {
+            panic!("an upper case digest must be refused");
+        };
+        assert!(e.to_string().contains("lower case"), "{e}");
+        assert_eq!(e.exit_code(), 2);
+    }
+
+    #[test]
+    fn the_table_shows_twelve_hex_characters_of_a_digest() {
+        let full = format!("sha256:{}", "0123456789abcdef".repeat(4));
+        assert_eq!(short_digest(&full), "sha256:0123456789ab");
+        assert!(full.starts_with(short_digest(&full)));
+        assert_eq!(short_digest("sha256:cc"), "sha256:cc", "already short");
+        assert_eq!(short_digest("-"), "-", "missing digest");
+        let odd = format!("sha256:a{}", "é".repeat(10));
+        assert_eq!(short_digest(&odd), odd, "never cuts inside a character");
+    }
+
+    #[test]
+    fn the_replay_note_says_the_id_is_the_existing_deployment() {
+        assert!(REPLAY_NOTE.contains("used before"));
+        assert!(REPLAY_NOTE.contains("existing deployment"));
+        assert!(!REPLAY_NOTE.contains("first deployment"));
     }
 
     #[test]

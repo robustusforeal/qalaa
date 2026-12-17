@@ -26,7 +26,7 @@ This appends a line such as `Signed-off-by: Your Name <you@example.com>`. Pull r
 
 ## Build and test
 
-You need stable Rust and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database.
+You need stable Rust (at least the version in `rust-version` in `Cargo.toml`) and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database.
 
 ```bash
 cargo fmt --all --check
@@ -42,7 +42,11 @@ cargo test --workspace -- --include-ignored
 
 ## What CI checks
 
-Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, `cargo deny` (licenses and sources) and a secret scan. The `Audit` workflow checks advisories separately. Run the commands above before you push.
+Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, the minimum supported Rust version (MSRV), ShellCheck on `install.sh`, `scripts/proxy-update.sh` and `deploy/demo/check.sh`, `cargo deny` (licenses and sources) and a secret scan. The `Audit` workflow checks advisories separately. Run the commands above before you push.
+
+## Minimum supported Rust version
+
+`rust-version` in `Cargo.toml` is the oldest compiler that builds every crate, and the `msrv` job in the CI workflow checks it with `--locked`. Raise it only when a dependency or a language feature we want needs it, in the same pull request as that change, and change the version in `.github/workflows/ci.yml` with it. Never lower it without running that job. Dependabot proposes dependency, action and base image updates weekly; a dependency update that needs a newer Rust is a reason to raise the MSRV on purpose, not to merge it silently.
 
 ## Dependency checks
 

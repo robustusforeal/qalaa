@@ -1,0 +1,44 @@
+version: 2
+
+# Weekly, grouped, and few open pull requests at a time. No secret is needed.
+# .github/actions/deploy has no package.json, so there is no npm entry.
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+    groups:
+      cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # The base images are pinned by digest in both Dockerfiles.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /crates/qalaa-proxy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+    groups:
+      docker-base-images:
+        patterns:
+          - "*"

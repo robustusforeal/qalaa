@@ -15,6 +15,12 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            if let CliError::DeploymentFailed {
+                json: Some(out), ..
+            } = &e
+            {
+                print!("{out}");
+            }
             eprintln!("qalaa: {e}");
             if matches!(e, CliError::Usage(_)) {
                 eprintln!("Try: qalaa --help");
