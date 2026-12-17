@@ -4,6 +4,92 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+/// How a language counts. The form names are the suffixes of the plural keys, for example
+/// `home.srv.ago.hours.few`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluralRule {
+    /// one, two, few (3 to 10), many. The shipped Arabic and English catalogs carry these four.
+    FourForms,
+    /// one, other (French, German, Italian, Spanish, Portuguese).
+    OneOther,
+    /// one, few, many (Russian).
+    Slavic,
+    /// One form for every number (Japanese, Chinese).
+    Single,
+}
+
+impl PluralRule {
+    pub fn form(self, n: u64) -> &'static str {
+        match self {
+            PluralRule::FourForms => match n {
+                1 => "one",
+                2 => "two",
+                3..=10 => "few",
+                _ => "many",
+            },
+            PluralRule::OneOther => {
+                if n == 1 {
+                    "one"
+                } else {
+                    "other"
+                }
+            }
+            PluralRule::Slavic => match (n % 10, n % 100) {
+                (1, r) if r != 11 => "one",
+                (2..=4, r) if !(12..=14).contains(&r) => "few",
+                _ => "many",
+            },
+            PluralRule::Single => "other",
+        }
+    }
+}
+
+/// One row of the table of interface languages: everything that differs per language.
+pub struct LocaleInfo {
+    pub code: &'static str,
+    /// The name of the language in itself, as the switcher shows it.
+    pub endonym: &'static str,
+    pub dir: &'static str,
+    pub plural: PluralRule,
+    /// The CSS font stack for `html[lang=code]`.
+    pub font: &'static str,
+    /// Primary language subtags that resolve to this row (`pt-BR` and `pt-PT` both give `pt`).
+    pub accepts: &'static [&'static str],
+    pub json: &'static str,
+    /// Keys the catalog must keep carrying. `None` for the reference catalog.
+    pub baseline: Option<&'static str>,
+}
+
+pub const AR_JSON: &str = include_str!("../locales/ar.json");
+pub const EN_JSON: &str = include_str!("../locales/en.json");
+
+/// Every interface language. Adding one is a row here, a `Locale` variant and a catalog file.
+pub const LOCALES: [LocaleInfo; 2] = [
+    LocaleInfo {
+        code: "ar",
+        endonym: "العربية",
+        dir: "rtl",
+        plural: PluralRule::FourForms,
+        font: "'Segoe UI',Tahoma,'Geeza Pro','Noto Sans Arabic','Noto Naskh Arabic',system-ui,sans-serif",
+        accepts: &["ar"],
+        json: AR_JSON,
+        baseline: Some(include_str!("../locales/baseline/ar.txt")),
+    },
+    LocaleInfo {
+        code: "en",
+        endonym: "English",
+        dir: "ltr",
+        plural: PluralRule::FourForms,
+        font: "system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
+        accepts: &["en"],
+        json: EN_JSON,
+        baseline: None,
+    },
+];
+
+/// The language every other catalog falls back to, key by key.
+pub const REFERENCE: Locale = Locale::En;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locale {
     Ar,
@@ -11,30 +97,64 @@ pub enum Locale {
 }
 
 impl Locale {
-    pub fn code(self) -> &'static str {
+    pub const ALL: [Locale; 2] = [Locale::Ar, Locale::En];
+
+    fn index(self) -> usize {
         match self {
-            Locale::Ar => "ar",
-            Locale::En => "en",
+            Locale::Ar => 0,
+            Locale::En => 1,
         }
+    }
+
+    pub fn info(self) -> &'static LocaleInfo {
+        &LOCALES[self.index()]
+    }
+
+    pub fn code(self) -> &'static str {
+        self.info().code
     }
 
     pub fn dir(self) -> &'static str {
-        match self {
-            Locale::Ar => "rtl",
-            Locale::En => "ltr",
-        }
+        self.info().dir
     }
 
-    pub fn other(self) -> Locale {
-        match self {
-            Locale::Ar => Locale::En,
-            Locale::En => Locale::Ar,
-        }
+    pub fn endonym(self) -> &'static str {
+        self.info().endonym
+    }
+
+    pub fn plural_form(self, n: u64) -> &'static str {
+        self.info().plural.form(n)
+    }
+
+    /// The language with exactly this code, or none.
+    pub fn from_code(code: &str) -> Option<Locale> {
+        Locale::ALL.into_iter().find(|l| l.code() == code)
+    }
+
+    /// The best language for an `Accept-Language` header: highest quality first, in header
+    /// order on a tie, matching on the primary subtag only.
+    pub fn from_accept_language(header: &str) -> Option<Locale> {
+        let mut tags: Vec<(f32, usize, &str)> = header
+            .split(',')
+            .enumerate()
+            .filter_map(|(i, part)| {
+                let mut it = part.split(';');
+                let tag = it.next()?.trim();
+                let q = it
+                    .find_map(|p| p.trim().strip_prefix("q="))
+                    .map_or(1.0, |v| v.trim().parse::<f32>().unwrap_or(0.0));
+                (!tag.is_empty() && q > 0.0).then_some((q, i, tag))
+            })
+            .collect();
+        tags.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        tags.into_iter().find_map(|(_, _, tag)| {
+            let primary = tag.split('-').next().unwrap_or(tag).to_ascii_lowercase();
+            Locale::ALL
+                .into_iter()
+                .find(|l| l.info().accepts.contains(&primary.as_str()))
+        })
     }
 }
-
-pub const AR_JSON: &str = include_str!("../locales/ar.json");
-pub const EN_JSON: &str = include_str!("../locales/en.json");
 
 pub type Catalog = BTreeMap<String, String>;
 
@@ -42,27 +162,29 @@ pub fn parse(json: &str) -> Result<Catalog, serde_json::Error> {
     serde_json::from_str(json)
 }
 
-fn catalogs() -> &'static (Catalog, Catalog) {
-    static C: OnceLock<(Catalog, Catalog)> = OnceLock::new();
+/// The parsed catalogs, in `LOCALES` order. A file that does not parse is a build defect
+/// that `every_catalog_parses` fails on; here it yields an empty catalog so the page still
+/// renders from the reference language.
+fn catalogs() -> &'static Vec<Catalog> {
+    static C: OnceLock<Vec<Catalog>> = OnceLock::new();
     C.get_or_init(|| {
-        (
-            parse(AR_JSON).unwrap_or_default(),
-            parse(EN_JSON).unwrap_or_default(),
-        )
+        LOCALES
+            .iter()
+            .map(|i| parse(i.json).unwrap_or_default())
+            .collect()
     })
 }
 
-/// Looks a key up. A missing key returns the key itself so it is visible, and the
-/// parity test makes sure that cannot ship.
+/// Looks a key up in the language, then in the reference language. A key in neither returns
+/// the key itself so it is visible, and the key tests make sure that cannot ship.
 pub fn t(locale: Locale, key: &str) -> String {
-    let (ar, en) = catalogs();
-    let cat = match locale {
-        Locale::Ar => ar,
-        Locale::En => en,
-    };
-    cat.get(key).cloned().unwrap_or_else(|| key.to_owned())
+    let cats = catalogs();
+    cats[locale.index()]
+        .get(key)
+        .or_else(|| cats[REFERENCE.index()].get(key))
+        .cloned()
+        .unwrap_or_else(|| key.to_owned())
 }
-
 /// Keys present in one catalog but not the other.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Parity {
@@ -138,15 +260,117 @@ mod tests {
         assert!(p.missing_in_en.contains("b"));
     }
 
-    #[test]
-    fn shipped_catalogs_have_parity_and_no_empty_values() {
-        let ar = parse(AR_JSON).expect("ar.json parses");
-        let en = parse(EN_JSON).expect("en.json parses");
-        let p = parity(&ar, &en);
-        assert!(p.is_ok(), "{p:?}");
-        assert!(ar.values().chain(en.values()).all(|v| !v.trim().is_empty()));
+    fn parsed(l: Locale) -> Catalog {
+        let Ok(c) = parse(l.info().json) else {
+            panic!("{} does not parse", l.code());
+        };
+        c
     }
 
+    #[test]
+    fn every_catalog_parses() {
+        for l in Locale::ALL {
+            if let Err(e) = parse(l.info().json) {
+                panic!("locales/{}.json is not valid JSON: {e}", l.code());
+            }
+        }
+    }
+
+    #[test]
+    fn every_locale_file_has_a_row_and_every_row_has_a_file() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            panic!("cannot read {}", dir.display());
+        };
+        let mut files: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                name.strip_suffix(".json").map(str::to_owned)
+            })
+            .collect();
+        files.sort();
+        let mut rows: Vec<String> = LOCALES.iter().map(|i| i.code.to_owned()).collect();
+        rows.sort();
+        assert_eq!(files, rows);
+        for (i, l) in Locale::ALL.into_iter().enumerate() {
+            assert_eq!(l.index(), i, "{} is out of order in LOCALES", l.code());
+        }
+    }
+
+    #[test]
+    fn no_catalog_has_a_key_the_reference_lacks_or_an_empty_value() {
+        let en = parsed(REFERENCE);
+        for l in Locale::ALL {
+            let c = parsed(l);
+            let extra: Vec<&String> = c.keys().filter(|k| !en.contains_key(*k)).collect();
+            assert!(
+                extra.is_empty(),
+                "{} has keys en.json lacks: {extra:?}",
+                l.code()
+            );
+            assert!(c.values().all(|v| !v.trim().is_empty()), "{}", l.code());
+        }
+    }
+
+    #[test]
+    fn a_catalog_keeps_every_key_of_its_baseline() {
+        for l in Locale::ALL {
+            let Some(base) = l.info().baseline else {
+                continue;
+            };
+            let c = parsed(l);
+            let lost: Vec<&str> = base
+                .lines()
+                .map(str::trim)
+                .filter(|k| !k.is_empty() && !c.contains_key(*k))
+                .collect();
+            assert!(lost.is_empty(), "{} lost keys: {lost:?}", l.code());
+        }
+    }
+
+    #[test]
+    fn a_key_only_the_reference_has_is_read_from_the_reference() {
+        // No shipped catalog is incomplete, so the fallback is shown through a key that only
+        // en.json could hold: the answer is never the bare key.
+        for l in Locale::ALL {
+            assert_ne!(t(l, "nav.language"), "nav.language");
+        }
+        assert_eq!(t(Locale::Ar, "no.such.key"), "no.such.key");
+    }
+
+    #[test]
+    fn plural_rules_pick_the_forms_of_their_language() {
+        assert_eq!(PluralRule::OneOther.form(1), "one");
+        assert_eq!(PluralRule::OneOther.form(0), "other");
+        assert_eq!(PluralRule::OneOther.form(5), "other");
+        let ru = [1, 2, 5, 11, 12, 21, 22, 25, 100, 101, 111].map(|n| PluralRule::Slavic.form(n));
+        assert_eq!(
+            ru,
+            [
+                "one", "few", "many", "many", "many", "one", "few", "many", "many", "one", "many"
+            ]
+        );
+        assert_eq!(PluralRule::Single.form(1), "other");
+        assert_eq!(PluralRule::Single.form(7), "other");
+        assert_eq!(Locale::Ar.plural_form(2), "two");
+        assert_eq!(Locale::Ar.plural_form(11), "many");
+    }
+
+    #[test]
+    fn codes_and_accept_language_resolve_to_known_languages_only() {
+        assert_eq!(Locale::from_code("en"), Some(Locale::En));
+        assert_eq!(Locale::from_code("EN"), None);
+        assert_eq!(Locale::from_code("xx"), None);
+        let al = Locale::from_accept_language;
+        assert_eq!(al("en-US,en;q=0.9"), Some(Locale::En));
+        assert_eq!(al("fr;q=0.9, ar;q=0.8"), Some(Locale::Ar));
+        assert_eq!(al("ar;q=0.2, en;q=0.9"), Some(Locale::En));
+        assert_eq!(al("en;q=0, ar"), Some(Locale::Ar));
+        assert_eq!(al("fr-CA, de"), None);
+        assert_eq!(al(""), None);
+        assert_eq!(al("*"), None);
+    }
     #[test]
     fn placeholders_are_read_by_name() {
         let got: Vec<_> = placeholders("{n} of {pct}% and {n} {} { } {a-b} {x")
@@ -185,8 +409,8 @@ mod tests {
 
     #[test]
     fn shipped_catalogs_use_the_same_placeholders() {
-        let ar = parse(AR_JSON).expect("ar.json parses");
-        let en = parse(EN_JSON).expect("en.json parses");
+        let ar = parsed(Locale::Ar);
+        let en = parsed(Locale::En);
         // Arabic has a singular and a dual that carry the count in the word itself ("منذ ساعة",
         // "منذ ساعتين"), so those two forms of the relative times leave out `{n}` on purpose.
         // Even there Arabic may only drop a placeholder, never add or rename one.

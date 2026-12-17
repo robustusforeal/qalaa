@@ -102,14 +102,13 @@ pub fn render_public(l: Locale, p: &PublicPage) -> String {
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
          <title>{title}</title><style>{css}</style></head><body><h1>{title}</h1>{monitors}\
-         <p><small>{note} <a href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\">{lang_name}</a></small></p></body></html>",
+         <p><small>{note}</small></p>{switch}</body></html>",
         css = crate::style::public_stylesheet(&super::appearance::current()),
         lang = l.code(),
         dir = l.dir(),
         title = esc(&p.title),
         note = esc(&t(l, "status.note")),
-        other = l.other().code(),
-        lang_name = esc(&t(l, "nav.language")),
+        switch = super::lang_switch::switcher(l, "", &[]),
     )
 }
 

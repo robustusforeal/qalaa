@@ -25,6 +25,7 @@ pub mod logging;
 pub mod logsearch;
 pub mod monitor;
 pub mod proxy_config;
+pub mod proxy_external;
 pub mod ratelimit;
 pub mod recovery;
 pub mod role;

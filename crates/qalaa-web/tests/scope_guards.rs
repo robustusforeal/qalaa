@@ -97,6 +97,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         p("/secrets/delete"),
         p("/domains"),
         p("/proxy/apply"),
+        p("/proxy/mode"),
         p("/jobs"),
         p("/limits"),
         p("/health"),

@@ -234,12 +234,18 @@ pub fn nav(cx: &Ctx) -> String {
     let l = cx.locale;
     let Some(a) = cx.session.as_ref().filter(|a| a.info.stage == Stage::Full) else {
         return format!(
-            "<nav><a href=\"?lang={0}\" lang=\"{0}\" hreflang=\"{0}\">{1}</a></nav>",
-            l.other().code(),
-            esc(&t(l, "nav.language"))
+            "<nav>{}</nav>",
+            super::lang_switch::switcher(l, &cx.side.path, &cx.side.query)
         );
     };
-    super::sidebar::render(l, a.info.role, &cx.side.path, cx.side.setup_left, &cx.csrf)
+    super::sidebar::render_with(
+        l,
+        a.info.role,
+        &cx.side.path,
+        &cx.side.query,
+        cx.side.setup_left,
+        &cx.csrf,
+    )
 }
 
 #[cfg(test)]
@@ -247,22 +253,28 @@ mod nav_tests {
     use super::*;
 
     #[test]
-    fn the_signed_out_language_link_names_the_language_it_leads_to() {
-        for (here, other) in [(Locale::Ar, "en"), (Locale::En, "ar")] {
+    fn the_signed_out_nav_lists_every_language_and_keeps_the_query() {
+        for here in Locale::ALL {
             let cx = Ctx {
                 locale: here,
                 csrf: String::new(),
                 ip: String::new(),
-                side: Default::default(),
+                side: super::super::ctx::Side {
+                    path: "/login".to_owned(),
+                    query: vec![("next".to_owned(), "/apps".to_owned())],
+                    setup_left: 0,
+                },
                 session: None,
             };
             let h = nav(&cx);
-            assert!(
-                h.contains(&format!(
-                    "href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\""
-                )),
-                "{h}"
-            );
+            for o in Locale::ALL {
+                assert!(
+                    h.contains(&format!("<option value=\"{}\"", o.code())),
+                    "{h}"
+                );
+            }
+            assert!(h.contains("name=\"next\" value=\"/apps\""), "{h}");
+            assert!(h.contains("action=\"/login\""), "{h}");
         }
     }
 }

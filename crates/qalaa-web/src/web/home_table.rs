@@ -129,7 +129,7 @@ fn backup(l: Locale, r: &ServerRow, now: i64) -> String {
     let Some(at) = r.last_backup else {
         return format!("<span class=\"err\">{}</span>", text(l, "home.srv.never"));
     };
-    let (key, n) = since(now, at);
+    let (key, n) = since(l, now, at);
     let when = match n {
         Some(n) => t(l, &key).replace("{n}", &n.to_string()),
         None => t(l, &key),

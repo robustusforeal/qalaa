@@ -5,6 +5,7 @@
 //! Only `#rrggbb` values from `Appearance` and fixed literals below enter the text.
 
 use qalaa_core::appearance::Appearance;
+use qalaa_core::i18n::LOCALES;
 
 pub const LIGHT: [(&str, &str); 11] = [
     ("bg", "#f7f8fa"),
@@ -59,6 +60,15 @@ const SCALE: &str = "\
 const ARABIC: &str = "html[lang=ar]{--fs-base:1.0625rem;--lh:1.85;\
 --font:'Segoe UI',Tahoma,'Geeza Pro','Noto Sans Arabic','Noto Naskh Arabic',system-ui,sans-serif}";
 
+/// One `html[lang=xx]` rule per interface language with its font stack, from the table of
+/// languages, so a new language brings its typography with its row.
+fn language_fonts() -> String {
+    LOCALES
+        .iter()
+        .map(|i| format!("html[lang={}]{{--font:{}}}", i.code, i.font))
+        .collect()
+}
+
 /// The token block shared by the panel and the public status page.
 fn root_block(a: &Appearance) -> String {
     let light = tokens(&LIGHT, "light");
@@ -67,9 +77,10 @@ fn root_block(a: &Appearance) -> String {
         ":root{{{light}--r:.5rem;--d:1;{SCALE}--accent:{accent};--accent-ink:{ink}}}\
          @media (prefers-color-scheme:dark){{:root:not([data-theme=light]){{{dark}}}}}\
          :root[data-theme=dark]{{{dark}}}\
-         :root[data-density=compact]{{--d:.7}}{ARABIC}",
+         :root[data-density=compact]{{--d:.7}}{fonts}{ARABIC}",
         accent = a.accent(),
         ink = a.accent_ink(),
+        fonts = language_fonts(),
     )
 }
 
@@ -342,6 +353,21 @@ padding:var(--spb-4) var(--sp-4)}",
         assert!(RULES.contains(".brand{margin:0;font-size:var(--fs-md)"));
         assert!(RULES.contains("h1{font-size:var(--fs-xl)"));
         assert!(RULES.contains(".card .big{margin:var(--spb-1) 0;font-size:var(--fs-lg)"));
+    }
+
+    #[test]
+    fn every_interface_language_has_a_typography_hook() {
+        let Ok(a) = Appearance::new("#C2410C", "auto", "comfortable", "") else {
+            panic!("appearance");
+        };
+        let css = stylesheet(&a);
+        for i in LOCALES.iter() {
+            assert!(
+                css.contains(&format!("html[lang={}]{{--font:", i.code)),
+                "{}",
+                i.code
+            );
+        }
     }
 
     #[test]

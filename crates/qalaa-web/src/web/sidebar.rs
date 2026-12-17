@@ -220,8 +220,6 @@ static GROUPS: [Group; 4] = [
 const ICON_SETUP: &str = "M4 6l2 2 3-3M12 7h8M4 14l2 2 3-3M12 15h8";
 const ICON_HELP: &str =
     "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01";
-const ICON_LANG: &str =
-    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18";
 const ICON_OUT: &str = "M9 4H5v16h4M16 8l4 4-4 4M20 12H9";
 const ICON_FOLD: &str = "M15 6l-6 6 6 6";
 
@@ -281,6 +279,18 @@ fn link_html(l: &Link, locale: Locale, now: Option<&str>) -> String {
 
 /// The whole sidebar for a signed-in user. It begins with `SIDE_MARK`.
 pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &str) -> String {
+    render_with(locale, role, path, &[], setup_left, csrf)
+}
+
+/// Like `render`, and the language form keeps these query pairs of the page.
+pub fn render_with(
+    locale: Locale,
+    role: Role,
+    path: &str,
+    query: &[(String, String)],
+    setup_left: usize,
+    csrf: &str,
+) -> String {
     let now = current(path, all_links().filter(|l| visible(l, role)));
     let mut groups = String::new();
     for g in &GROUPS {
@@ -310,7 +320,7 @@ pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &
     };
     let setup = esc(&t(locale, "home.setup"));
     let help = esc(&t(locale, "side.help"));
-    let lang = esc(&t(locale, "nav.language"));
+    let lang = super::lang_switch::switcher(locale, path, query);
     format!(
         "{SIDE_MARK} aria-label=\"{label}\">\
          <button type=\"button\" id=\"side-toggle\" class=\"fold\" hidden aria-expanded=\"true\" aria-controls=\"side-body\">\
@@ -319,7 +329,7 @@ pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &
          <div class=\"foot\"><ul>\
          <li><a href=\"/home#setup\" title=\"{setup}\">{i_setup}<span class=\"lbl\">{setup}</span>{badge}</a></li>\
          <li><a href=\"{HELP_URL}\" rel=\"noopener noreferrer\" target=\"_blank\" title=\"{help}\">{i_help}<span class=\"lbl\">{help}</span></a></li>\
-         <li><a href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\" title=\"{lang}\">{i_lang}<span class=\"lbl\">{lang}</span></a></li></ul>\
+         <li>{lang}</li></ul>\
          <form method=\"post\" action=\"/logout\" class=\"out\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button type=\"submit\" title=\"{out}\">{i_out}<span class=\"lbl\">{out}</span></button></form>\
          </div></nav>",
@@ -329,9 +339,7 @@ pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &
         home = link_html(&HOME, locale, now),
         i_setup = icon(ICON_SETUP, "ic"),
         i_help = icon(ICON_HELP, "ic"),
-        i_lang = icon(ICON_LANG, "ic"),
         i_out = icon(ICON_OUT, "ic"),
-        other = locale.other().code(),
         csrf = esc(csrf),
         out = esc(&t(locale, "nav.logout")),
     )
@@ -437,6 +445,7 @@ mod tests {
             "side.steps_left",
             "home.setup",
             "nav.language",
+            "nav.language_apply",
             "nav.logout",
         ];
         keys.extend(all_links().map(|l| l.key));
@@ -452,7 +461,7 @@ mod tests {
     fn an_icon_is_drawn_for_every_link() {
         assert!(all_links().all(|l| !l.icon.is_empty()));
         let h = render(Locale::En, Role::Owner, "/home", 0, "c");
-        assert_eq!(h.matches("class=\"ic\"").count(), hrefs().len() + 4);
+        assert_eq!(h.matches("class=\"ic\"").count(), hrefs().len() + 3);
     }
 
     #[test]
@@ -526,7 +535,7 @@ mod tests {
         assert!(h.starts_with(SIDE_MARK));
         assert!(h.contains("name=\"csrf\" value=\"a&quot;b\""));
         assert!(h.contains("rel=\"noopener noreferrer\""));
-        assert!(h.contains("?lang=en"));
+        assert!(h.contains("<select id=\"lang-sel\" name=\"lang\">"));
         assert!(h.contains("id=\"side-toggle\" class=\"fold\" hidden"));
     }
 }

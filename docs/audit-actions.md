@@ -118,6 +118,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `domain.limits_set` | The rate limit of a domain was changed. |
 | `domain.edge_set` | The edge setting of a domain was changed. |
 | `proxy.apply` | The proxy config was written to the server. |
+| `proxy.mode_set` | The reverse proxy of a server was changed between the managed proxy, Caddy and Traefik. |
 
 ### Builds and registries
 

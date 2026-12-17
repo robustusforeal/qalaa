@@ -15,12 +15,13 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
-use qalaa_core::proxy_apply::{self, Applied};
+use qalaa_core::proxy_apply::{self, Applied, ApplyError};
 use qalaa_core::proxy_config::{
     CONFIG_PATH, CertState, Drift, HSTS_CHOICES, Hostname, MAX_USER_CHARS, ProxyStatus, RateLimit,
-    STATUS_PATH, cidr_list_text, drift, parse_cidr_list, parse_hsts, parse_rate_limit,
-    valid_auth_user,
+    RouteConfig, STATUS_PATH, cidr_list_text, drift, parse_cidr_list, parse_hsts, parse_rate_limit,
+    sha256_hex, valid_auth_user,
 };
+use qalaa_core::proxy_external::{DEFAULT_ENTRYPOINT, ReverseProxy, valid_entrypoint};
 use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow, SetEdge};
 use qalaa_core::runtime::{Runtime, RuntimeError};
 use qalaa_core::store::{self, ServerRecord};
@@ -34,6 +35,7 @@ use super::html::{
     alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
     submit_danger, textarea,
 };
+use super::proxy_mode;
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -107,10 +109,84 @@ pub(super) async fn reapply(
     .await;
     match done {
         Ok(Ok(_)) => Ok(()),
+        Ok(Err(ApplyError::Unsupported(_))) => Err(refused(
+            cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "proxy.apply_unsupported",
+        )),
         _ => {
             tracing::error!("proxy apply failed for server {}: {detail}", server.name);
             Err(refused(cx, StatusCode::BAD_GATEWAY, "proxy.apply_failed"))
         }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ModeForm {
+    mode: String,
+    #[serde(default)]
+    entrypoint: String,
+}
+
+/// Chooses which proxy serves the server's apps and applies the routes for it. Errors are
+/// i18n keys.
+fn validate_mode(f: &ModeForm) -> Result<(ReverseProxy, String), &'static str> {
+    let mode = ReverseProxy::parse(f.mode.trim()).ok_or("proxy.mode.invalid")?;
+    let entry = f.entrypoint.trim();
+    let entry = if entry.is_empty() {
+        DEFAULT_ENTRYPOINT
+    } else {
+        entry
+    };
+    if !valid_entrypoint(entry) {
+        return Err("proxy.mode.invalid_entrypoint");
+    }
+    Ok((mode, entry.to_owned()))
+}
+
+pub async fn mode_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<ModeForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let (mode, entrypoint) = match validate_mode(&f) {
+        Ok(v) => v,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match proxy_store::set_server_proxy_mode(&st.pool, server.id, mode, &entrypoint).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("saving the proxy mode failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::PROXY_MODE_SET,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({
+            "server": server.id,
+            "mode": mode.as_str(),
+            "entrypoint": entrypoint,
+        }),
+    )
+    .await;
+    match reapply(&st, &cx, who(a), &resource, &server).await {
+        Ok(()) => redirect(&format!("/apps/{id}")),
+        Err(r) => r,
     }
 }
 
@@ -631,7 +707,39 @@ async fn read_both<R: Runtime>(
     (cfg, status)
 }
 
-async fn collect(st: &AppState, server: &ServerRecord) -> Result<ProxyView, sqlx::Error> {
+/// The state of the file an external proxy reads, checked byte for byte against what the
+/// applied `routes.json` renders to. `qalaa` mode has no such file and is always in sync.
+async fn derived_state(
+    server: &ServerRecord,
+    mode: ReverseProxy,
+    entrypoint: &str,
+    json: &str,
+) -> ProxyState {
+    let Some(path) = mode.derived_path() else {
+        return ProxyState::InSync;
+    };
+    let Some(want) = RouteConfig::parse(json)
+        .ok()
+        .and_then(|c| mode.render(&c, entrypoint))
+    else {
+        return ProxyState::Drifted;
+    };
+    match tokio::time::timeout(READ_TIMEOUT, docker_of(server).read_file(path)).await {
+        Ok(Ok(f)) => match drift(&sha256_hex(&want), f.as_deref()) {
+            Drift::InSync => ProxyState::InSync,
+            Drift::Drifted => ProxyState::Drifted,
+            Drift::Missing => ProxyState::Missing,
+        },
+        _ => ProxyState::Unreachable,
+    }
+}
+
+async fn collect(
+    st: &AppState,
+    server: &ServerRecord,
+    mode: ReverseProxy,
+    entrypoint: &str,
+) -> Result<ProxyView, sqlx::Error> {
     let applied = proxy_store::latest_applied(&st.pool, server.id).await?;
     let read = tokio::time::timeout(READ_TIMEOUT, read_both(&docker_of(server))).await;
     let (file, status) = match read {
@@ -646,7 +754,12 @@ async fn collect(st: &AppState, server: &ServerRecord) -> Result<ProxyView, sqlx
         Ok(f) => Ok(f.as_deref()),
         Err(()) => Err(()),
     };
-    let state = proxy_state(applied.as_ref().map(|a| a.sha256.as_str()), on_server);
+    let mut state = proxy_state(applied.as_ref().map(|a| a.sha256.as_str()), on_server);
+    if state == ProxyState::InSync
+        && let Some(a) = &applied
+    {
+        state = derived_state(server, mode, entrypoint, &a.json).await;
+    }
     Ok(ProxyView {
         applied,
         state,
@@ -836,6 +949,7 @@ fn domain_rows(
     can_manage: bool,
     domains: &[DomainRow],
     status: Option<&ProxyStatus>,
+    show_cert: bool,
 ) -> String {
     let rows: String = domains
         .iter()
@@ -847,6 +961,12 @@ fn domain_rows(
             if let Some(err) = cert.filter(|_| can_manage).and_then(|c| c.error.as_deref()) {
                 cert_cell.push_str(&format!(" <small class=\"mono\" dir=\"ltr\">{}</small>", esc(err)));
             }
+            // An external proxy owns its certificates: there is no status to show.
+            let cert_cell = if show_cert {
+                format!("<td>{cert_cell}</td>")
+            } else {
+                String::new()
+            };
             let access = access_cell(l, cx, app, can_manage, d, domains);
             let verified = if d.verified { "domains.verified.yes" } else { "domains.verified.no" };
             let actions = if can_manage {
@@ -869,17 +989,21 @@ fn domain_rows(
                 String::new()
             };
             format!(
-                "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td>{}</td><td>{cert_cell}</td><td>{access}</td><td>{actions}</td></tr>",
+                "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td>{}</td>{cert_cell}<td>{access}</td><td>{actions}</td></tr>",
                 esc(&d.hostname),
                 esc(&t(l, verified)),
             )
         })
         .collect();
+    let cert_head = if show_cert {
+        format!("<th scope=\"col\">{}</th>", esc(&t(l, "domains.col.cert")))
+    } else {
+        String::new()
+    };
     format!(
-        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th>{cert_head}<th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "domains.col.host")),
         esc(&t(l, "domains.col.verified")),
-        esc(&t(l, "domains.col.cert")),
         esc(&t(l, "access.summary")),
     )
 }
@@ -899,7 +1023,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(Some(s)) => s,
         _ => return alert(l, "error.internal"),
     };
-    let view = match collect(st, &server).await {
+    let (mode, entrypoint) = match proxy_store::server_proxy_mode(&st.pool, server.id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("proxy mode lookup failed: {e}");
+            return alert(l, "error.internal");
+        }
+    };
+    let view = match collect(st, &server, mode, &entrypoint).await {
         Ok(v) => v,
         Err(e) => {
             tracing::error!("proxy view failed: {e}");
@@ -916,7 +1047,15 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             "domains.add",
         )
     } else {
-        domain_rows(l, cx, app.id, can_manage, &domains, view.status.as_ref())
+        domain_rows(
+            l,
+            cx,
+            app.id,
+            can_manage,
+            &domains,
+            view.status.as_ref(),
+            mode == ReverseProxy::Qalaa,
+        )
     };
     let add = if can_manage {
         let inner = format!(
@@ -961,13 +1100,20 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
     } else {
         String::new()
     };
+    let mode_form = if can_manage {
+        proxy_mode::mode_form(l, &cx.csrf, app.id, mode, &entrypoint)
+    } else {
+        String::new()
+    };
     format!(
-        "<h2>{}</h2>{table}{add}<h2>{}</h2><table>{}{}{}</table>{apply}",
+        "<h2>{}</h2>{table}{add}<h2>{}</h2><table>{}{}{}{}</table>{}{apply}{mode_form}",
         esc(&t(l, "domains.title")),
         esc(&t(l, "proxy.title")),
+        row("proxy.mode.title", proxy_mode::mode_name(l, mode)),
         row("proxy.version", esc(&applied)),
         row("proxy.running", esc(&running)),
         row("proxy.state", esc(&t(l, state_key(view.state)))),
+        proxy_mode::hint(l, &server.ssh_user, mode, &entrypoint),
     )
 }
 

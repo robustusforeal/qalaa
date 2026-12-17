@@ -12,7 +12,11 @@ Qalaa needs Arabic (RTL) and English from day one, a CI check that fails on a mi
 
 - Catalogs are `crates/qalaa-core/locales/ar.json` and `en.json`, embedded with `include_str!`.
 - `qalaa_core::i18n::t(locale, key)` returns the text, or the key itself when missing so a gap is visible.
-- Checks: `parity` compares the two catalogs, and a test in `qalaa-web` requires every key literal used in the UI source to exist in both languages. CI runs both.
+- English is the reference catalog. `t` looks a key up in the language, then in English, then returns the key itself. A catalog may be incomplete; it may not hold a key English lacks.
+- The languages are one table, `i18n::LOCALES`: code, endonym, direction, plural rule, font stack, accepted language subtags, catalog file and coverage baseline. A test requires a row for every file in `locales/` and a file for every row. A catalog that is not valid JSON fails a test.
+- Checks: every key literal used in the UI source must exist in `en.json`; every catalog keeps the keys of its checked-in baseline (`locales/baseline/<code>.txt`); placeholders match the reference. CI runs them.
+- Negotiation order: a known `?lang=`, then the language cookie, then `Accept-Language` (primary subtag, highest quality first), then Arabic. An unknown `?lang=` is ignored. The stored per-user preference is not implemented yet.
+- Plural forms come from the language's rule (`PluralRule`), not from the number alone.
 - Layout direction comes from `Locale::dir()`, and CSS uses logical properties.
 
 Considered: `leptos_i18n` (compile-time keys, richer features). It adds macro and build-time weight and ties catalogs to the UI crate. A flat catalog is about 100 lines, has no extra dependency, works the same on the server and in WebAssembly, and keeps the parity check trivial. Revisit when we need plurals or interpolation.
@@ -27,6 +31,6 @@ Considered: Diesel migrations (tied to Diesel), refinery (fewer features around 
 
 ## Consequences
 
-- Adding a language means adding one JSON file and one `Locale` variant.
+- Adding a language means adding one JSON file, one `Locale` variant and one row in `LOCALES` (plus its baseline file).
 - No plural or interpolation support yet; keep strings simple.
 - Migrations are forward-only and must be backward compatible (expand, then contract).

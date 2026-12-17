@@ -6,6 +6,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::proxy_config::{Access, BasicAuth, Maintenance, RateLimit, RouteEntry, parse_cidr_list};
+use crate::proxy_external::{DEFAULT_ENTRYPOINT, ReverseProxy};
 
 #[derive(Debug, Clone)]
 pub struct DomainRow {
@@ -357,6 +358,46 @@ fn access_of(r: &sqlx::postgres::PgRow) -> Result<Access, sqlx::Error> {
             None
         },
     })
+}
+
+/// Which proxy serves the server's apps, and the Traefik entrypoint name. A server the
+/// database does not know gets the defaults; a stored value that no longer parses is a
+/// database error, never a silent fallback to another mode.
+pub async fn server_proxy_mode(
+    pool: &PgPool,
+    server: Uuid,
+) -> Result<(ReverseProxy, String), sqlx::Error> {
+    let row = sqlx::query("SELECT reverse_proxy, proxy_entrypoint FROM servers WHERE id = $1")
+        .bind(server)
+        .fetch_optional(pool)
+        .await?;
+    let Some(r) = row else {
+        return Ok((ReverseProxy::Qalaa, DEFAULT_ENTRYPOINT.to_owned()));
+    };
+    let mode: String = r.try_get("reverse_proxy")?;
+    let mode = ReverseProxy::parse(&mode)
+        .ok_or_else(|| sqlx::Error::Decode("unknown reverse proxy mode".into()))?;
+    Ok((mode, r.try_get("proxy_entrypoint")?))
+}
+
+/// Stores the mode and entrypoint of a server. False if there is no such server. The caller
+/// has validated `entrypoint` with `valid_entrypoint`; the database checks it again.
+pub async fn set_server_proxy_mode(
+    pool: &PgPool,
+    server: Uuid,
+    mode: ReverseProxy,
+    entrypoint: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("UPDATE servers SET reverse_proxy = $2, proxy_entrypoint = $3 WHERE id = $1")
+            .bind(server)
+            .bind(mode.as_str())
+            .bind(entrypoint)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            == 1,
+    )
 }
 
 /// Records the container that now serves traffic, right after the proxy switched to it.

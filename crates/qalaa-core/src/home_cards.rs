@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::home::Attention;
+use crate::i18n::Locale;
 use crate::monitor::hour_start;
 
 /// A certificate is listed when it has fewer days left than this. It matches the
@@ -270,12 +271,14 @@ pub fn visible(all: Vec<Problem>, dismissed: &HashMap<String, String>) -> Vec<Pr
 }
 
 /// Which text says how many things need a look, and whether the number goes in front.
-pub fn summary_key(n: usize) -> (&'static str, bool) {
-    match n {
-        0 => ("home.sum.ok", false),
-        1 => ("home.sum.one", false),
-        2 => ("home.sum.two", false),
-        3..=10 => ("home.sum.few", true),
+pub fn summary_key(locale: Locale, n: usize) -> (&'static str, bool) {
+    if n == 0 {
+        return ("home.sum.ok", false);
+    }
+    match locale.plural_form(n as u64) {
+        "one" => ("home.sum.one", false),
+        "two" => ("home.sum.two", false),
+        "few" => ("home.sum.few", true),
         _ => ("home.sum.many", true),
     }
 }
@@ -514,11 +517,11 @@ mod tests {
 
     #[test]
     fn the_summary_line_picks_the_right_text() {
-        assert_eq!(summary_key(0), ("home.sum.ok", false));
-        assert_eq!(summary_key(1), ("home.sum.one", false));
-        assert_eq!(summary_key(2), ("home.sum.two", false));
-        assert_eq!(summary_key(5), ("home.sum.few", true));
-        assert_eq!(summary_key(11), ("home.sum.many", true));
+        assert_eq!(summary_key(Locale::En, 0), ("home.sum.ok", false));
+        assert_eq!(summary_key(Locale::En, 1), ("home.sum.one", false));
+        assert_eq!(summary_key(Locale::En, 2), ("home.sum.two", false));
+        assert_eq!(summary_key(Locale::En, 5), ("home.sum.few", true));
+        assert_eq!(summary_key(Locale::En, 11), ("home.sum.many", true));
     }
 
     #[test]
@@ -527,7 +530,7 @@ mod tests {
         let ar = parse(AR_JSON).expect("ar.json parses");
         let en = parse(EN_JSON).expect("en.json parses");
         for n in [0, 1, 2, 5, 11] {
-            let (k, _) = summary_key(n);
+            let (k, _) = summary_key(Locale::En, n);
             assert!(en.contains_key(k) && ar.contains_key(k), "{k}");
         }
     }
