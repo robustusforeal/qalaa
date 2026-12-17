@@ -335,7 +335,8 @@ pub async fn begin_restart(
     .bind(app)
     .fetch_one(&mut *tx)
     .await?;
-    if leased || deploying || crate::recovery_store::app_reserved(pool, app).await? {
+    // On this transaction, so no second pool connection is taken while it is open.
+    if leased || deploying || crate::recovery_store::app_reserved(&mut *tx, app).await? {
         return Ok(RestartAdmit::Busy);
     }
     sqlx::query("UPDATE apps SET restart_until = now() + $2::double precision * interval '1 second' WHERE id = $1")
@@ -420,6 +421,11 @@ async fn finish(
 ) -> Result<bool, sqlx::Error> {
     let status = if succeeded { "succeeded" } else { "failed" };
     let mut tx = pool.begin().await?;
+    // The app row first, as `begin` and `begin_restart` take it: one lock order, no deadlock.
+    sqlx::query("SELECT 1 FROM apps WHERE id = $1 FOR UPDATE")
+        .bind(f.app)
+        .fetch_optional(&mut *tx)
+        .await?;
     let n = sqlx::query(
         "UPDATE deployments SET status = $2, container = $3, error_code = $4, error = $5,
                 logs = $6, finished_at = now()
