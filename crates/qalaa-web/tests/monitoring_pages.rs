@@ -529,7 +529,7 @@ async fn the_invite_email_field_shows_only_with_smtp_and_a_failed_send_keeps_the
     let f = setup().await;
     // No SMTP settings: no email field.
     let (_, html) = f.get(Role::Owner, "/users").await;
-    assert!(!html.contains("name=\"email\""));
+    assert!(!html.contains("id=\"invite-email\""));
 
     let get = |r: axum::Router, req: Request<Body>| async move {
         let resp = r.oneshot(req).await.unwrap();
@@ -542,7 +542,7 @@ async fn the_invite_email_field_shows_only_with_smtp_and_a_failed_send_keeps_the
         Request::get("/users").body(Body::empty()).unwrap(),
     )
     .await;
-    assert!(html.contains("name=\"email\""));
+    assert!(html.contains("id=\"invite-email\""));
 
     let post = |body: &'static str| {
         Request::post("/users/invite")

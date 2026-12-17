@@ -558,6 +558,36 @@ async fn wait_survives_one_failed_poll_and_gives_up_after_three() {
 }
 
 #[tokio::test]
+async fn the_total_timeout_ends_the_wait_even_while_polls_keep_answering() {
+    let c = cred();
+    let running = r#"{"deployment":{"id":"d-9","status":"running"}}"#;
+    let m = mock(vec![
+        (
+            "POST /api/v1/apps/app-1/deploy",
+            vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+        ),
+        (
+            "GET /api/v1/apps/app-1/deployments/d-9",
+            vec![(200, running)],
+        ),
+    ])
+    .await;
+    let cmd = Command::Deploy {
+        app: "app-1".into(),
+        digest: DIGEST.into(),
+        key: None,
+        wait: Some(Duration::from_millis(150)),
+    };
+    let started = std::time::Instant::now();
+    let e = run(cmd, &env(&m, &c), Duration::from_millis(40))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("timed out"), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
 async fn wait_never_retries_a_4xx_answer() {
     let c = cred();
     let gone = r#"{"error":{"code":"not_found","message":"Not found."}}"#;

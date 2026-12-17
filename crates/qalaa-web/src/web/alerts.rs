@@ -367,17 +367,26 @@ impl Alerts {
 
     pub async fn send(&self, mail: &Mail) -> Result<(), String> {
         let smtp = self.smtp.as_ref().ok_or("alerts are off")?;
-        self.deliver(&smtp.to, mail).await
+        self.deliver(&smtp.to, mail).await.map_err(|(_, e)| e)
     }
 
-    /// Sends to one address only, not to the alert recipients. For the invite mail.
-    pub async fn send_to(&self, to: &Mailbox, mail: &Mail) -> Result<(), String> {
+    /// Sends to one address only, not to the alert recipients. For the invite mail. The error
+    /// carries a safe category for the page next to the raw text for the log.
+    pub async fn send_to(&self, to: &Mailbox, mail: &Mail) -> Result<(), (MailFailure, String)> {
         self.deliver(std::slice::from_ref(to), mail).await
     }
 
-    async fn deliver(&self, recipients: &[Mailbox], mail: &Mail) -> Result<(), String> {
-        qalaa_core::egress::check().map_err(str::to_owned)?;
-        let smtp = self.smtp.as_ref().ok_or("alerts are off")?;
+    async fn deliver(
+        &self,
+        recipients: &[Mailbox],
+        mail: &Mail,
+    ) -> Result<(), (MailFailure, String)> {
+        let other = |e: String| (MailFailure::Other, e);
+        qalaa_core::egress::check().map_err(|e| other(e.to_owned()))?;
+        let smtp = self
+            .smtp
+            .as_ref()
+            .ok_or_else(|| other("alerts are off".to_owned()))?;
         let mut b = Message::builder()
             .from(smtp.from.clone())
             .subject(mail.subject.clone())
@@ -385,12 +394,50 @@ impl Alerts {
         for to in recipients {
             b = b.to(to.clone());
         }
-        let msg = b.body(mail.body.clone()).map_err(|e| e.to_string())?;
+        let msg = b
+            .body(mail.body.clone())
+            .map_err(|e| other(e.to_string()))?;
         smtp.transport
             .send(msg)
             .await
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| (MailFailure::of(&e), e.to_string()))
+    }
+}
+
+/// Why a send failed, in words that are safe to show: never the server's own text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailFailure {
+    /// No connection, TLS or timeout.
+    Connection,
+    /// The server refused for good (sign-in or address).
+    Refused,
+    /// The server asked to try again later.
+    Temporary,
+    Other,
+}
+
+impl MailFailure {
+    fn of(e: &lettre::transport::smtp::Error) -> Self {
+        if e.is_permanent() {
+            Self::Refused
+        } else if e.is_transient() {
+            Self::Temporary
+        } else if e.is_client() {
+            Self::Other
+        } else {
+            Self::Connection
+        }
+    }
+
+    /// Locale key of the sentence for the page.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Connection => "invite.mail_why.connection",
+            Self::Refused => "invite.mail_why.refused",
+            Self::Temporary => "invite.mail_why.temporary",
+            Self::Other => "invite.mail_why.other",
+        }
     }
 }
 

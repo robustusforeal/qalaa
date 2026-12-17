@@ -132,10 +132,23 @@ async fn wait_for(
     timeout: Duration,
     poll: Duration,
 ) -> Result<(), CliError> {
+    let timed_out = || CliError::Failed("timed out waiting for the deployment".into());
     let start = Instant::now();
     let mut failures = 0;
     loop {
-        match client.get(path).await {
+        // The total timeout bounds every request and pause, and an answer that arrives
+        // after it is a timeout, never a success.
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(timed_out());
+        }
+        let answer = tokio::time::timeout(left, client.get(path))
+            .await
+            .map_err(|_| timed_out())?;
+        if start.elapsed() >= timeout {
+            return Err(timed_out());
+        }
+        match answer {
             Ok(v) => {
                 failures = 0;
                 match v["deployment"]["status"].as_str().unwrap_or("unknown") {
@@ -155,12 +168,7 @@ async fn wait_for(
             }
             Err(e) => return Err(e),
         }
-        if start.elapsed() >= timeout {
-            return Err(CliError::Failed(
-                "timed out waiting for the deployment".into(),
-            ));
-        }
-        tokio::time::sleep(poll).await;
+        tokio::time::sleep(poll.min(timeout.saturating_sub(start.elapsed()))).await;
     }
 }
 

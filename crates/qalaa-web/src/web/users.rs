@@ -119,7 +119,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     // Only offered when the panel can send mail. Without SMTP settings the form is as before.
     let mail_field = if st.alerts.enabled() {
         format!(
-            "<p><label>{}<br><input type=\"email\" name=\"email\" maxlength=\"254\" dir=\"ltr\" \
+            "<p><label>{}<br><input type=\"email\" id=\"invite-email\" name=\"email\" maxlength=\"254\" dir=\"ltr\" \
              autocomplete=\"off\"></label></p>",
             esc(&t(l, "users.invite_email"))
         )
@@ -435,7 +435,7 @@ async fn send_invite_mail(
             .await;
             format!("<p>{}</p>", esc(&t(l, "invite.mail_sent")))
         }
-        Err(e) => {
+        Err((kind, e)) => {
             let reference: String = Uuid::new_v4()
                 .simple()
                 .to_string()
@@ -455,12 +455,15 @@ async fn send_invite_mail(
                     "to": address,
                     "reference": reference,
                     "reason": reason,
+                    "category": kind.key(),
                 }),
             )
             .await;
             format!(
-                "<p role=\"alert\" class=\"err\">{} <code>{}</code></p>",
+                "<p role=\"alert\" class=\"err\">{} {} {} <code>{}</code></p>",
                 esc(&t(l, "invite.mail_failed")),
+                esc(&t(l, kind.key())),
+                esc(&t(l, "invite.mail_ref")),
                 esc(&reference)
             )
         }

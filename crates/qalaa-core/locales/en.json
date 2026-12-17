@@ -1441,7 +1441,12 @@
   "mail.invite.expires": "Expires (UTC)",
   "users.invite_email": "Send the link by email (optional)",
   "invite.mail_sent": "The invite link was sent by email to that address.",
-  "invite.mail_failed": "The email could not be sent. The invite is still valid: pass the link on yourself. Reference:",
+  "invite.mail_failed": "The email could not be sent. The invite is still valid: pass the link on yourself.",
+  "invite.mail_ref": "Reference:",
+  "invite.mail_why.connection": "Reason: the mail server could not be reached.",
+  "invite.mail_why.refused": "Reason: the mail server refused the request, so check the sign-in details or the address.",
+  "invite.mail_why.temporary": "Reason: the mail server is temporarily unavailable.",
+  "invite.mail_why.other": "Reason: another error while sending the mail.",
   "invite.mail_bad": "The email address is not valid",
   "invite.mail_limited": "Too many invite emails were sent. Try again later."
 }
