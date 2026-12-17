@@ -17,7 +17,7 @@ use serde::Deserialize;
 use super::common::{authorize, nav};
 use super::ctx::Ctx;
 use super::home_table::{self, TableQuery};
-use super::html::{alert, esc, form, hidden, page, redirect};
+use super::html::{alert, esc, form, hidden, page, redirect, submit_quiet};
 use super::state::AppState;
 
 fn now_secs() -> i64 {
@@ -211,9 +211,9 @@ fn item_html(l: Locale, csrf: &str, p: &Problem) -> String {
         "/home/dismiss",
         csrf,
         &format!(
-            "{}<button type=\"submit\">{}</button>",
+            "{}{}",
             hidden("key", &p.key()),
-            esc(&t(l, "home.dismiss"))
+            submit_quiet(l, "home.dismiss")
         ),
     );
     format!(

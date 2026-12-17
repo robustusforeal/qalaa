@@ -48,10 +48,6 @@ fn plain(status: StatusCode, msg: &'static str) -> Response {
     r
 }
 
-const CSS: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}\
-h1{font-size:1.5rem}.m{border:1px solid #8886;border-radius:.5rem;padding:.75rem 1rem;margin:.75rem 0}\
-.up{color:#0a7d33}.down{color:#b3261e}.unknown{color:#6b6b6b}.s{font-weight:600}small{color:#6b6b6b}";
-
 fn state_key(s: Health) -> (&'static str, &'static str) {
     match s {
         Health::Up => ("up", "status.state.up"),
@@ -105,8 +101,9 @@ pub fn render_public(l: Locale, p: &PublicPage) -> String {
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
-         <title>{title}</title><style>{CSS}</style></head><body><h1>{title}</h1>{monitors}\
+         <title>{title}</title><style>{css}</style></head><body><h1>{title}</h1>{monitors}\
          <p><small>{note} <a href=\"?lang={other}\" lang=\"{other}\" hreflang=\"{other}\">{lang_name}</a></small></p></body></html>",
+        css = crate::style::public_stylesheet(&super::appearance::current()),
         lang = l.code(),
         dir = l.dir(),
         title = esc(&p.title),
@@ -483,6 +480,26 @@ mod tests {
         assert_eq!(state(&p), "down");
         p.monitors.clear();
         assert_eq!(state(&p), "unknown");
+    }
+
+    #[test]
+    fn the_public_page_uses_the_panel_tokens_and_has_a_dark_set() {
+        for l in [Locale::En, Locale::Ar] {
+            let html = render_public(l, &page_with("x"));
+            for part in [
+                "--accent:",
+                "--fs-base:",
+                "--sp-4:",
+                "@media (prefers-color-scheme:dark)",
+                "var(--font)",
+                "html[lang=ar]",
+                "color:var(--ok)",
+                "color:var(--danger)",
+            ] {
+                assert!(html.contains(part), "{part}");
+            }
+            assert!(!html.contains("#8886") && !html.contains("#b3261e"));
+        }
     }
 
     #[test]

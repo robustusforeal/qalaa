@@ -201,11 +201,13 @@ pub async fn logs_get(
     };
     let inner = format!(
         "{note}{download_link}\
-         <p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button></p>\
+         <p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button> \
+         <button type=\"button\" id=\"logs-new\" class=\"quiet\" hidden>{new_lines}</button></p>\
          <pre id=\"logs\" class=\"mono\" dir=\"ltr\" tabindex=\"0\" aria-label=\"{label}\" \
          data-ws=\"/apps/{id}/logs/ws\" data-csrf=\"{csrf}\" data-closed=\"{closed}\">{text}</pre>\
          <script src=\"/apps/logs.js\"></script>",
         follow = esc(&t(l, "logs.follow")),
+        new_lines = esc(&t(l, "logs.new_lines")),
         stop = esc(&t(l, "logs.stop")),
         label = esc(&t(l, "logs.label")),
         csrf = esc(&cx.csrf),

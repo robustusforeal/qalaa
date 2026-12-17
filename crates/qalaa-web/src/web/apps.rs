@@ -21,7 +21,10 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, empty_state, esc, field, form, hidden, page, redirect, submit, textarea};
+use super::html::{
+    alert, empty_state, err_if, esc, field, field_err, form, hidden, page, redirect, submit,
+    textarea,
+};
 use super::state::AppState;
 
 const HISTORY: i64 = 10;
@@ -192,45 +195,50 @@ fn new_form(
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         tpl.map(|x| template_notes(l, x)).unwrap_or_default(),
         esc(&t(l, "apps.field.server")),
-        field(
+        field_err(
             l,
             "apps.field.name",
             "name",
             "text",
             g(|n| &n.name),
-            "required maxlength=\"40\" dir=\"ltr\""
+            "required maxlength=\"40\" dir=\"ltr\"",
+            err_if(error_key, &["apps.invalid.name", "apps.invalid.duplicate"])
         ),
-        field(
+        field_err(
             l,
             "apps.field.repo",
             "repo",
             "text",
             g(|n| &n.repo),
-            "required maxlength=\"255\" dir=\"ltr\""
+            "required maxlength=\"255\" dir=\"ltr\"",
+            err_if(error_key, &["apps.invalid.repo"])
         ),
-        field(
+        field_err(
             l,
             "apps.field.digest",
             "digest",
             "text",
             g(|n| &n.digest),
-            "required maxlength=\"71\" dir=\"ltr\" placeholder=\"sha256:\""
+            "required maxlength=\"71\" dir=\"ltr\" placeholder=\"sha256:\"",
+            err_if(error_key, &["apps.invalid.digest"])
         ),
-        field(
+        field_err(
             l,
             "apps.field.port",
             "port",
             "number",
             g(|n| &n.port),
-            "required min=\"1\" max=\"65535\""
+            "required min=\"1\" max=\"65535\"",
+            err_if(error_key, &["apps.invalid.port"])
         ),
-        field(
+        field_err(
             l,
             "apps.field.health",
             "health",
             "text",
             if v.is_some() { g(|n| &n.health) } else { "/" },
-            "maxlength=\"200\" dir=\"ltr\""
+            "maxlength=\"200\" dir=\"ltr\"",
+            err_if(error_key, &["apps.invalid.health"])
         ),
         textarea(
             l,

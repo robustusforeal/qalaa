@@ -376,13 +376,14 @@ fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Respon
         "<p>{}</p>{}{}{}",
         esc(&t(l, "account_recover.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        field(
+        field_err(
             l,
             "account_recover.token",
             "token",
             "password",
             "",
-            "required autocomplete=\"off\""
+            "required autocomplete=\"off\"",
+            err_if(error_key, &["account_recover.bad_token"])
         ),
         submit(l, "account_recover.submit"),
     );
@@ -580,13 +581,14 @@ fn verify_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Respons
         "<p>{}</p>{}{}{}",
         esc(&t(l, "verify.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        field(
+        field_err(
             l,
             "verify.code",
             "code",
             "text",
             "",
-            "required autocomplete=\"one-time-code\" inputmode=\"text\""
+            "required autocomplete=\"one-time-code\" inputmode=\"text\"",
+            err_if(error_key, &["login.error"])
         ),
         submit(l, "verify.submit"),
     );
@@ -709,13 +711,14 @@ fn enrol_page(
         url = esc(url),
         qr = qr_svg(url),
         err = error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        code = field(
+        code = field_err(
             l,
             "verify.code",
             "code",
             "text",
             "",
-            "required autocomplete=\"one-time-code\" inputmode=\"numeric\""
+            "required autocomplete=\"one-time-code\" inputmode=\"numeric\"",
+            err_if(error_key, &["login.error"])
         ),
         btn = submit(l, "enrol.submit"),
     );

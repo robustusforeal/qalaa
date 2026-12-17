@@ -62,9 +62,7 @@ fn refusal(locale: Locale, path: &str) -> Response {
 
 fn banner(locale: Locale) -> String {
     format!(
-        "<div role=\"note\" style=\"position:sticky;top:0;z-index:10;padding:.5rem 1rem;\
-         background:#fef3c7;color:#451a03;text-align:center;font:600 14px system-ui,sans-serif\">\
-         {} <a href=\"{INSTALL_DOCS}\" style=\"color:inherit\">{}</a></div>",
+        "<div role=\"note\" class=\"banner demo-banner\">{} <a href=\"{INSTALL_DOCS}\">{}</a></div>",
         esc(&t(locale, "demo.banner")),
         esc(&t(locale, "demo.banner.link")),
     )
@@ -173,6 +171,9 @@ mod tests {
             let b = banner(l);
             assert!(b.contains(INSTALL_DOCS));
             assert!(!t(l, "demo.banner").is_empty());
+            // Drawn by the stylesheet, so it follows the theme: no inline style, no colour.
+            assert!(b.contains("class=\"banner demo-banner\""));
+            assert!(!b.contains("style=") && !b.contains("color"));
         }
     }
 }

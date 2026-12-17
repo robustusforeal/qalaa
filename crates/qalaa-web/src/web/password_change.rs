@@ -18,7 +18,7 @@ use super::actions;
 use super::auth::{check_second_factor, ip_key, refund, reserve, user_key};
 use super::common::{audit, internal, nav, need_full, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{alert, err_if, esc, field, field_err, form, page, redirect, submit};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -48,21 +48,23 @@ fn password_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>, note: bo
             "",
             "required autocomplete=\"current-password\""
         ),
-        field(
+        field_err(
             l,
             "password_change.new",
             "password",
             "password",
             "",
-            "required autocomplete=\"new-password\""
+            "required autocomplete=\"new-password\"",
+            err_if(error_key, &["password.policy"])
         ),
-        field(
+        field_err(
             l,
             "password.confirm",
             "confirm",
             "password",
             "",
-            "required autocomplete=\"new-password\""
+            "required autocomplete=\"new-password\"",
+            err_if(error_key, &["password.mismatch"])
         ),
         field(
             l,

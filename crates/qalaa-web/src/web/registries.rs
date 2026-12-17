@@ -19,7 +19,10 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{
+    alert, anchored, empty_state, err_if, esc, field_err, form, form_l, page, redirect, submit,
+    submit_danger,
+};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -72,7 +75,17 @@ async fn render(
     }
     body.push_str(&format!("<p>{}</p>", esc(&t(l, "registries.intro"))));
     if list.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "registries.empty"))));
+        body.push_str(&if can_manage {
+            empty_state(
+                l,
+                "registries.empty_title",
+                "registries.empty",
+                "#add-registry",
+                "registries.add",
+            )
+        } else {
+            format!("<p>{}</p>", esc(&t(l, "registries.empty")))
+        });
     } else {
         let rows: String = list
             .iter()
@@ -81,7 +94,7 @@ async fn render(
                     form(
                         &format!("/registries/{}/delete", r.id),
                         &cx.csrf,
-                        &submit(l, "registries.remove"),
+                        &submit_danger(l, "registries.remove"),
                     )
                 } else {
                     String::new()
@@ -102,36 +115,45 @@ async fn render(
     if can_manage {
         let inner = format!(
             "{}{}{}{}",
-            field(
+            field_err(
                 l,
                 "registries.field.host",
                 "host",
                 "text",
                 host,
-                "required maxlength=\"260\" dir=\"ltr\""
+                "required maxlength=\"260\" dir=\"ltr\"",
+                err_if(
+                    error_key,
+                    &["registries.invalid.host", "registries.invalid.duplicate"]
+                )
             ),
-            field(
+            field_err(
                 l,
                 "registries.field.user",
                 "username",
                 "text",
                 "",
-                "maxlength=\"256\" dir=\"ltr\" autocomplete=\"off\""
+                "maxlength=\"256\" dir=\"ltr\" autocomplete=\"off\"",
+                err_if(error_key, &["registries.invalid.user"])
             ),
-            field(
+            field_err(
                 l,
                 "registries.field.password",
                 "password",
                 "password",
                 "",
-                "maxlength=\"1024\" dir=\"ltr\" autocomplete=\"new-password\""
+                "maxlength=\"1024\" dir=\"ltr\" autocomplete=\"new-password\"",
+                err_if(error_key, &["registries.invalid.password"])
             ),
             submit(l, "registries.add"),
         );
-        body.push_str(&format!(
-            "<h2>{}</h2>{}",
-            esc(&t(l, "registries.add")),
-            form("/registries", &cx.csrf, &inner)
+        body.push_str(&anchored(
+            "add-registry",
+            &format!(
+                "<h2>{}</h2>{}",
+                esc(&t(l, "registries.add")),
+                form_l(l, "/registries", &cx.csrf, &inner)
+            ),
         ));
     }
     page(l, status, "registries.title", &nav(cx), &body)

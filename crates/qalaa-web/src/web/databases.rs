@@ -32,7 +32,10 @@ use super::actions;
 use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, empty_state, esc, field, form, page, redirect, submit};
+use super::html::{
+    alert, empty_state, err_if, esc, field, field_err, form, form_l, page, redirect, submit,
+    submit_danger,
+};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -214,13 +217,17 @@ fn new_form(
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         esc(&t(l, "apps.field.server")),
         esc(&t(l, "databases.field.engine")),
-        field(
+        field_err(
             l,
             "apps.field.name",
             "name",
             "text",
             v.map_or("", |f| f.name.as_str()),
-            "required maxlength=\"40\" dir=\"ltr\""
+            "required maxlength=\"40\" dir=\"ltr\"",
+            err_if(
+                error_key,
+                &["apps.invalid.name", "databases.invalid.duplicate"]
+            )
         ),
         submit(l, "databases.create"),
     );
@@ -615,8 +622,9 @@ fn delete_page(cx: &Ctx, d: &DatabaseRow, status: StatusCode, error_key: Option<
         "",
         "required maxlength=\"40\" autocomplete=\"off\" dir=\"ltr\"",
     ) + &volume
-        + &submit(l, "databases.delete.submit");
-    body.push_str(&form(
+        + &submit_danger(l, "databases.delete.submit");
+    body.push_str(&form_l(
+        l,
         &format!("/databases/{}/delete", d.id),
         &cx.csrf,
         &inner,

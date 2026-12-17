@@ -13,6 +13,18 @@
     list.setAttribute("role", "listbox");
     list.hidden = true;
     box.parentNode.appendChild(list);
+    // The combobox roles are added here, so the form without this script stays a plain input.
+    box.setAttribute("role", "combobox");
+    box.setAttribute("aria-controls", "q-list");
+    box.setAttribute("aria-expanded", "false");
+    box.setAttribute("aria-autocomplete", "list");
+    // A polite live region says how many results there are.
+    var status = document.createElement("div");
+    status.className = "sr";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    status.setAttribute("aria-atomic", "true");
+    box.parentNode.appendChild(status);
     var timer = null;
     var seq = 0;
     var active = -1;
@@ -26,6 +38,9 @@
       list.hidden = true;
       list.textContent = "";
       active = -1;
+      box.setAttribute("aria-expanded", "false");
+      box.removeAttribute("aria-activedescendant");
+      status.textContent = "";
     }
     function mark(i) {
       var r = rows();
@@ -36,6 +51,7 @@
       for (var k = 0; k < r.length; k++) {
         r[k].setAttribute("aria-selected", k === active ? "true" : "false");
       }
+      box.setAttribute("aria-activedescendant", r[active].id);
       r[active].scrollIntoView({ block: "nearest" });
     }
     function safe(href) {
@@ -60,6 +76,7 @@
     function show(items, q) {
       list.textContent = "";
       active = -1;
+      box.removeAttribute("aria-activedescendant");
       var group = null;
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
@@ -78,6 +95,7 @@
         li.setAttribute("role", "presentation");
         var a = document.createElement("a");
         a.setAttribute("role", "option");
+        a.id = "q-opt-" + i;
         a.href = it.href;
         a.appendChild(marked(it.label, q));
         if (it.detail) {
@@ -98,6 +116,10 @@
         list.appendChild(e);
       }
       list.hidden = false;
+      box.setAttribute("aria-expanded", "true");
+      var n = rows().length;
+      var tpl = box.getAttribute("data-count") || "";
+      status.textContent = n ? tpl.replace("{n}", String(n)) : box.getAttribute("data-empty") || "";
     }
     function fetchNow() {
       var q = box.value.trim();

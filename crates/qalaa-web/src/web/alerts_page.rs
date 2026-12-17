@@ -21,7 +21,7 @@ use super::alerts::{self, FailureAlert, Kind as FailKind};
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{alert, esc, field, form, page, redirect, submit, submit_danger};
 use super::monitor_notify::{Hook, SystemResolver, new_secret_hex, send_channel_test, send_test};
 use super::state::AppState;
 
@@ -110,7 +110,7 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
         out.push_str(&form(
             &format!("/alerts/channels/{k}/delete"),
             &cx.csrf,
-            &submit(l, "channel.delete"),
+            &submit_danger(l, "channel.delete"),
         ));
     }
     out
@@ -193,7 +193,7 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
             out.push_str(&form(
                 "/alerts/webhook/delete",
                 &cx.csrf,
-                &submit(l, "webhook.delete"),
+                &submit_danger(l, "webhook.delete"),
             ));
         }
     }

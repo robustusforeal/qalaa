@@ -18,7 +18,9 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{
+    alert, anchored, empty_state, esc, field, form, form_l, page, redirect, submit, submit_danger,
+};
 use super::state::AppState;
 
 const NAME_MAX_CHARS: usize = 64;
@@ -84,10 +86,13 @@ fn create_form(cx: &Ctx, creator: Role) -> String {
         esc(&t(l, "tokens.expiry")),
         submit(l, "tokens.create"),
     );
-    format!(
-        "<h2>{}</h2>{}",
-        esc(&t(l, "tokens.create.title")),
-        form("/settings/tokens", &cx.csrf, &inner)
+    anchored(
+        "create-token",
+        &format!(
+            "<h2>{}</h2>{}",
+            esc(&t(l, "tokens.create.title")),
+            form_l(l, "/settings/tokens", &cx.csrf, &inner)
+        ),
     )
 }
 
@@ -95,7 +100,7 @@ fn row(l: Locale, cx: &Ctx, item: &TokenItem) -> String {
     let revoke = form(
         &format!("/settings/tokens/{}/revoke", item.id),
         &cx.csrf,
-        &submit(l, "tokens.revoke"),
+        &submit_danger(l, "tokens.revoke"),
     );
     format!(
         "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}&hellip;{}</td><td>{}</td><td>{}</td><td>{}</td><td>{revoke}</td></tr>",
@@ -117,7 +122,13 @@ fn row(l: Locale, cx: &Ctx, item: &TokenItem) -> String {
 fn table(cx: &Ctx, items: &[TokenItem]) -> String {
     let l = cx.locale;
     if items.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "tokens.empty")));
+        return empty_state(
+            l,
+            "tokens.empty_title",
+            "tokens.empty",
+            "#create-token",
+            "tokens.create",
+        );
     }
     let rows: String = items.iter().map(|i| row(l, cx, i)).collect();
     let th = |k: &str| format!("<th scope=\"col\">{}</th>", esc(&t(l, k)));

@@ -22,7 +22,10 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, empty_state, esc, field, form, hidden, page, redirect, submit};
+use super::html::{
+    alert, empty_state, err_if, esc, field_err, form, form_l, hidden, page, redirect, submit,
+    submit_danger, submit_quiet,
+};
 use super::state::AppState;
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -142,7 +145,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
                 &format!(
                     "{}{}",
                     hidden("on", if is_builder { "0" } else { "1" }),
-                    submit(
+                    submit_quiet(
                         l,
                         if is_builder {
                             "servers.builder_off"
@@ -155,7 +158,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             let remove = form(
                 &format!("/servers/{}/remove", rec.id),
                 &cx.csrf,
-                &submit(l, "servers.remove"),
+                &submit_danger(l, "servers.remove"),
             );
             format!("{toggle}{remove}")
         } else {
@@ -331,39 +334,46 @@ fn new_form(
         esc(&t(l, "servers.add_intro")),
         esc(&t(l, "servers.key_link")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        field(
+        field_err(
             l,
             "servers.field.name",
             "name",
             "text",
             g(|n| &n.name),
-            "required maxlength=\"100\""
+            "required maxlength=\"100\"",
+            err_if(
+                error_key,
+                &["servers.invalid.name", "servers.invalid.duplicate"]
+            )
         ),
-        field(
+        field_err(
             l,
             "servers.field.host",
             "host",
             "text",
             g(|n| &n.host),
-            "required maxlength=\"255\" dir=\"ltr\""
+            "required maxlength=\"255\" dir=\"ltr\"",
+            err_if(error_key, &["servers.invalid.host"])
         ),
-        field(
+        field_err(
             l,
             "servers.field.port",
             "port",
             "number",
             if v.is_some() { g(|n| &n.port) } else { "22" },
-            "required min=\"1\" max=\"65535\""
+            "required min=\"1\" max=\"65535\"",
+            err_if(error_key, &["servers.invalid.port"])
         ),
-        field(
+        field_err(
             l,
             "servers.field.user",
             "user",
             "text",
             g(|n| &n.user),
-            "required maxlength=\"64\" dir=\"ltr\""
+            "required maxlength=\"64\" dir=\"ltr\"",
+            err_if(error_key, &["servers.invalid.user"])
         ),
-        field(
+        field_err(
             l,
             "servers.field.key_path",
             "key_path",
@@ -373,7 +383,8 @@ fn new_form(
             } else {
                 default_key
             },
-            "required maxlength=\"512\" dir=\"ltr\""
+            "required maxlength=\"512\" dir=\"ltr\"",
+            err_if(error_key, &["servers.invalid.key"])
         ),
         submit(l, "servers.connect"),
     );
@@ -382,7 +393,7 @@ fn new_form(
         status,
         "servers.add",
         &nav(cx),
-        &form("/servers/new", &cx.csrf, &inner),
+        &form_l(l, "/servers/new", &cx.csrf, &inner),
     )
 }
 
@@ -560,29 +571,32 @@ fn edit_form(
         esc(&t(l, "servers.edit.current_key")),
         esc(&old.host_key_fingerprint),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        field(
+        field_err(
             l,
             "servers.field.host",
             "host",
             "text",
             host,
-            "required maxlength=\"255\" dir=\"ltr\""
+            "required maxlength=\"255\" dir=\"ltr\"",
+            err_if(error_key, &["servers.invalid.host"])
         ),
-        field(
+        field_err(
             l,
             "servers.field.port",
             "port",
             "number",
             &port,
-            "required min=\"1\" max=\"65535\""
+            "required min=\"1\" max=\"65535\"",
+            err_if(error_key, &["servers.invalid.port"])
         ),
-        field(
+        field_err(
             l,
             "servers.field.user",
             "user",
             "text",
             user,
-            "required maxlength=\"64\" dir=\"ltr\""
+            "required maxlength=\"64\" dir=\"ltr\"",
+            err_if(error_key, &["servers.invalid.user"])
         ),
         submit(l, "servers.connect"),
     );
@@ -590,7 +604,7 @@ fn edit_form(
         "<h2>{}: {}</h2>{}",
         esc(&t(l, "servers.edit.title")),
         esc(&old.name),
-        form(&format!("/servers/{}/edit", old.id), &cx.csrf, &inner),
+        form_l(l, &format!("/servers/{}/edit", old.id), &cx.csrf, &inner),
     );
     page(l, status, "servers.edit.title", &nav(cx), &body)
 }

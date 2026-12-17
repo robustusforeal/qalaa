@@ -30,7 +30,10 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit, textarea};
+use super::html::{
+    alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
+    submit_danger, textarea,
+};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -859,7 +862,7 @@ fn domain_rows(
                 let remove = form(
                     &format!("/apps/{app}/domains/{}/remove", d.id),
                     &cx.csrf,
-                    &submit(l, "domains.remove"),
+                    &submit_danger(l, "domains.remove"),
                 );
                 format!("{check}{remove}")
             } else {
@@ -904,7 +907,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         }
     };
     let table = if domains.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "domains.empty")))
+        empty_section(
+            l,
+            can_manage,
+            "domains.empty_title",
+            "domains.empty",
+            "#add-domain",
+            "domains.add",
+        )
     } else {
         domain_rows(l, cx, app.id, can_manage, &domains, view.status.as_ref())
     };
@@ -921,7 +931,10 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             ),
             submit(l, "domains.add"),
         );
-        form(&format!("/apps/{}/domains", app.id), &cx.csrf, &inner)
+        anchored(
+            "add-domain",
+            &form_l(l, &format!("/apps/{}/domains", app.id), &cx.csrf, &inner),
+        )
     } else {
         String::new()
     };

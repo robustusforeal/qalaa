@@ -32,11 +32,58 @@ fn search_box(locale: Locale) -> String {
     format!(
         "<form method=\"get\" action=\"/search\" role=\"search\" class=\"srch\">\
          <input type=\"search\" id=\"q-box\" name=\"q\" maxlength=\"64\" autocomplete=\"off\" \
-         aria-label=\"{label}\" data-empty=\"{empty}\" placeholder=\"{ph}\"></form>\
+         aria-label=\"{label}\" data-empty=\"{empty}\" data-count=\"{count}\" placeholder=\"{ph}\"></form>\
          <script src=\"/search.js\"></script>",
         ph = esc(&t(locale, "search.placeholder")),
         empty = esc(&t(locale, "search.empty")),
+        count = esc(&t(locale, "search.count")),
     )
+}
+
+/// Puts every table of `html` in a box that scrolls sideways and can be reached with the
+/// keyboard, so a wide table on a narrow screen stays a real table for a screen reader.
+/// The tables themselves are left as they are. Values inside `html` are already escaped, so
+/// a literal `<table` is always ours.
+pub fn scroll_tables(locale: Locale, html: &str) -> String {
+    if !html.contains("<table") {
+        return html.to_owned();
+    }
+    let open = format!(
+        "<div class=\"scroll\" role=\"region\" tabindex=\"0\" aria-label=\"{}\"><table",
+        esc(&t(locale, "table.scroll"))
+    );
+    html.replace("<table", &open)
+        .replace("</table>", "</table></div>")
+}
+
+/// Adds the required-field note at the top of every form that has a required field and does
+/// not carry it yet, so no page can forget it. The note goes right after the opening tag.
+pub fn required_notes(locale: Locale, html: &str) -> String {
+    const CLOSE: &str = "</form>";
+    if !html.contains("class=\"req\"") {
+        return html.to_owned();
+    }
+    let note = required_note(locale);
+    let mut out = String::with_capacity(html.len() + note.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<form") {
+        let after = &rest[start..];
+        let (Some(tag_end), Some(close)) = (after.find('>'), after.find(CLOSE)) else {
+            break;
+        };
+        let (form, tail) = after.split_at(close + CLOSE.len());
+        out.push_str(&rest[..start]);
+        if form.contains("class=\"req\"") && !form.contains(&note) {
+            out.push_str(&form[..=tag_end]);
+            out.push_str(&note);
+            out.push_str(&form[tag_end + 1..]);
+        } else {
+            out.push_str(form);
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The page text for one appearance. The theme and density become fixed words on `<html>`,
@@ -83,6 +130,7 @@ pub fn page_html(
         lang = locale.code(),
         dir = locale.dir(),
         title = esc(&t(locale, title_key)),
+        body = scroll_tables(locale, &required_notes(locale, body)),
         css = crate::style::stylesheet(ap),
         skip = esc(&t(locale, "a11y.skip")),
         footer = esc(&t(locale, "footer.status")),
@@ -225,8 +273,20 @@ pub fn empty_state(
     href: &str,
     action_key: &str,
 ) -> String {
+    empty_block("h2", locale, title_key, text_key, href, action_key)
+}
+
+/// `tag` is the heading element, a fixed literal.
+fn empty_block(
+    tag: &str,
+    locale: Locale,
+    title_key: &str,
+    text_key: &str,
+    href: &str,
+    action_key: &str,
+) -> String {
     format!(
-        "<section class=\"empty\"><h2>{}</h2><p>{}</p><p><a href=\"{}\">{}</a></p></section>",
+        "<section class=\"empty\"><{tag}>{}</{tag}><p>{}</p><p><a href=\"{}\">{}</a></p></section>",
         esc(&t(locale, title_key)),
         esc(&t(locale, text_key)),
         esc(href),
@@ -234,9 +294,47 @@ pub fn empty_state(
     )
 }
 
+/// The empty state of a block that sits under a heading of its own (so its title is an `h3`).
+/// Someone who may not add the first row only reads the sentence, with no link.
+pub fn empty_section(
+    locale: Locale,
+    can_add: bool,
+    title_key: &str,
+    text_key: &str,
+    href: &str,
+    action_key: &str,
+) -> String {
+    if !can_add {
+        return format!("<p>{}</p>", esc(&t(locale, text_key)));
+    }
+    empty_block("h3", locale, title_key, text_key, href, action_key)
+}
+
+/// Gives a block an `id`, so an empty state can link to the form below it. `id` is a fixed
+/// literal chosen by the caller.
+pub fn anchored(id: &str, inner: &str) -> String {
+    format!("<div id=\"{}\">{inner}</div>", esc(id))
+}
+
 pub fn submit(locale: Locale, key: &str) -> String {
     format!(
         "<p><button type=\"submit\">{}</button></p>",
+        esc(&t(locale, key))
+    )
+}
+
+/// A button that is not the main action of its page: a row action, or a dismiss.
+pub fn submit_quiet(locale: Locale, key: &str) -> String {
+    format!(
+        "<p><button type=\"submit\" class=\"quiet\">{}</button></p>",
+        esc(&t(locale, key))
+    )
+}
+
+/// The button of a form that removes or ends something.
+pub fn submit_danger(locale: Locale, key: &str) -> String {
+    format!(
+        "<p><button type=\"submit\" class=\"danger\">{}</button></p>",
         esc(&t(locale, key))
     )
 }
@@ -247,6 +345,24 @@ pub fn form(action: &str, csrf: &str, inner: &str) -> String {
         esc(action),
         hidden("csrf", csrf),
         inner
+    )
+}
+
+/// Like `form`, and a form that holds a field with the required marker gets the one line
+/// that explains the star above its fields.
+pub fn form_l(locale: Locale, action: &str, csrf: &str, inner: &str) -> String {
+    if inner.contains("class=\"req\"") {
+        form(action, csrf, &format!("{}{inner}", required_note(locale)))
+    } else {
+        form(action, csrf, inner)
+    }
+}
+
+/// A group of fields under a legend. `inner` is built by the caller from escaped parts.
+pub fn fieldset(locale: Locale, legend_key: &str, inner: &str) -> String {
+    format!(
+        "<fieldset><legend>{}</legend>{inner}</fieldset>",
+        esc(&t(locale, legend_key))
     )
 }
 
@@ -377,6 +493,113 @@ mod tests {
         assert!(h.starts_with("<section class=\"empty\"><h2>"));
         assert!(h.contains("<p>No servers yet</p>"));
         assert!(h.contains("<a href=\"/servers/new\">Add a server</a>"));
+    }
+
+    #[test]
+    fn every_table_sits_in_a_labelled_box_that_scrolls_by_keyboard() {
+        let one = scroll_tables(Locale::En, "<h2>x</h2><table><tr><td>a</td></tr></table>");
+        let label = esc(&t(Locale::En, "table.scroll"));
+        assert_eq!(
+            one,
+            format!(
+                "<h2>x</h2><div class=\"scroll\" role=\"region\" tabindex=\"0\" \
+                 aria-label=\"{label}\"><table><tr><td>a</td></tr></table></div>"
+            )
+        );
+        let two = scroll_tables(Locale::Ar, "<table></table><p>m</p><table></table>");
+        assert_eq!(two.matches("class=\"scroll\"").count(), 2);
+        assert_eq!(two.matches("</table></div>").count(), 2);
+        assert_eq!(scroll_tables(Locale::En, "<p>none</p>"), "<p>none</p>");
+        // The page applies it to the whole body, and the table element keeps its markup.
+        let h = page_html(
+            &Appearance::default(),
+            Locale::En,
+            "error.title",
+            "",
+            "<table><thead><tr><th scope=\"col\">a</th></tr></thead></table>",
+        );
+        assert!(
+            h.contains("<table><thead><tr><th scope=\"col\">a</th></tr></thead></table></div>")
+        );
+    }
+
+    #[test]
+    fn the_search_box_hands_the_count_sentence_to_the_script() {
+        let h = search_box(Locale::En);
+        assert!(h.contains("data-count=\"{n} results\""));
+        // The roles are added by the script, so the form without it stays a plain input.
+        assert!(!h.contains("role=\"combobox\"") && !h.contains("aria-expanded"));
+    }
+
+    #[test]
+    fn a_form_with_a_required_field_says_what_the_star_means() {
+        let req = field(Locale::En, "login.username", "u", "text", "", "required");
+        let opt = field(Locale::En, "login.username", "u", "text", "", "");
+        let with = form_l(Locale::En, "/x", "tok", &req);
+        assert!(with.contains("<p class=\"muted\">* required field</p>"));
+        assert_eq!(with.matches("* required field").count(), 1);
+        assert_eq!(
+            form_l(Locale::En, "/x", "tok", &opt),
+            form("/x", "tok", &opt)
+        );
+    }
+
+    #[test]
+    fn quiet_and_danger_buttons_carry_their_class_and_the_default_stays_plain() {
+        assert!(submit(Locale::En, "login.submit").contains("<button type=\"submit\">"));
+        assert!(submit_quiet(Locale::En, "login.submit").contains("class=\"quiet\""));
+        assert!(submit_danger(Locale::En, "login.submit").contains("class=\"danger\""));
+    }
+
+    #[test]
+    fn a_fieldset_has_a_legend() {
+        let h = fieldset(Locale::En, "login.username", "<p>x</p>");
+        assert!(h.starts_with("<fieldset><legend>"));
+        assert!(h.ends_with("</legend><p>x</p></fieldset>"));
+    }
+
+    #[test]
+    fn every_form_with_a_required_field_gets_the_note_once() {
+        let one =
+            "<form method=\"post\"><p><label>A<span class=\"req\"> *</span></label></p></form>";
+        let plain = "<form method=\"get\"><p>no field</p></form>";
+        let done = format!(
+            "<form>{}<span class=\"req\"></span></form>",
+            required_note(Locale::En)
+        );
+        let out = required_notes(Locale::En, &format!("{one}{plain}{done}"));
+        let note = required_note(Locale::En);
+        assert_eq!(out.matches(&note).count(), 2);
+        assert!(out.starts_with(&format!("<form method=\"post\">{note}<p>")));
+        assert!(out.contains(plain));
+        assert_eq!(required_notes(Locale::En, plain), plain);
+    }
+
+    #[test]
+    fn a_section_empty_state_links_only_for_a_role_that_can_add() {
+        let with = empty_section(
+            Locale::En,
+            true,
+            "servers.empty_title",
+            "servers.empty",
+            "#add-x",
+            "servers.add",
+        );
+        assert!(with.starts_with("<section class=\"empty\"><h3>No servers</h3>"));
+        assert!(with.contains("<a href=\"#add-x\">Add a server</a>"));
+        let without = empty_section(
+            Locale::En,
+            false,
+            "servers.empty_title",
+            "servers.empty",
+            "#add-x",
+            "servers.add",
+        );
+        assert_eq!(without, "<p>No servers yet</p>");
+        assert_eq!(
+            anchored("add-x", "<form></form>"),
+            "<div id=\"add-x\"><form></form></div>"
+        );
     }
 
     #[test]

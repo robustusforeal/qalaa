@@ -28,7 +28,9 @@ use super::backups::human_size;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{
+    alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
+};
 use super::monitoring::utc_text;
 use super::ops_worker::run_cleanup;
 use super::servers::docker_of;
@@ -93,9 +95,17 @@ fn plan_text(l: Locale, inv: &Inventory, plan: &Analysis) -> String {
     )
 }
 
-fn run_rows(l: Locale, runs: &[RunRow]) -> String {
+/// `can_run` says whether the page has a "Clean now" button the empty state may point at.
+fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> String {
     if runs.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "cleanup.runs.empty")));
+        return empty_section(
+            l,
+            can_run,
+            "cleanup.runs.empty_title",
+            "cleanup.runs.empty",
+            "#cleanup-run",
+            "cleanup.run",
+        );
     }
     let rows: String = runs
         .iter()
@@ -173,7 +183,8 @@ fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
         "<h2>{}</h2><p>{}</p>{next}{}",
         esc(&t(l, "cleanup.schedule.title")),
         esc(&t(l, "cleanup.schedule.intro")),
-        form(
+        form_l(
+            l,
             &format!("/servers/{server}/cleanup/schedule"),
             &cx.csrf,
             &inner
@@ -290,15 +301,18 @@ pub async fn get(
         }
         None => body.push_str(&alert(l, "cleanup.error.inventory")),
     }
-    let runnable = inv.as_ref().is_some_and(cleanup::consistent);
-    if can_manage && runnable {
-        body.push_str(&form(
-            &format!("/servers/{id}/cleanup/run"),
-            &cx.csrf,
-            &format!(
-                "<p>{}</p>{}",
-                esc(&t(l, "cleanup.run.confirm")),
-                submit(l, "cleanup.run")
+    let can_run = can_manage && inv.as_ref().is_some_and(cleanup::consistent);
+    if can_run {
+        body.push_str(&anchored(
+            "cleanup-run",
+            &form(
+                &format!("/servers/{id}/cleanup/run"),
+                &cx.csrf,
+                &format!(
+                    "<p>{}</p>{}",
+                    esc(&t(l, "cleanup.run.confirm")),
+                    submit(l, "cleanup.run")
+                ),
             ),
         ));
     }
@@ -313,7 +327,7 @@ pub async fn get(
         }
     }
     let runs = match cleanup_store::list_runs(&st.pool, id, RUNS_SHOWN).await {
-        Ok(runs) => run_rows(l, &runs),
+        Ok(runs) => run_rows(l, can_run, &runs),
         Err(e) => {
             tracing::error!("cleanup runs unavailable: {e}");
             alert(l, "cleanup.error.unavailable")
@@ -513,13 +527,15 @@ mod tests {
                 started_at: 1_767_225_600,
             },
         ];
-        let h = run_rows(Locale::En, &runs);
+        let h = run_rows(Locale::En, false, &runs);
         assert!(h.contains("3 / 1"));
         assert!(h.contains(&esc(&t(Locale::En, "cleanup.code.ssh_failed"))));
         assert!(
             !h.contains(&format!("{}.code.", "cleanup")),
             "the key must be translated"
         );
-        assert!(run_rows(Locale::En, &[]).contains(&esc(&t(Locale::En, "cleanup.runs.empty"))));
+        assert!(
+            run_rows(Locale::En, false, &[]).contains(&esc(&t(Locale::En, "cleanup.runs.empty")))
+        );
     }
 }

@@ -26,7 +26,9 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit, textarea};
+use super::html::{
+    alert, anchored, empty_section, esc, field, form_l, hidden, page, redirect, submit, textarea,
+};
 use super::state::AppState;
 
 const LIST: i64 = 20;
@@ -142,10 +144,25 @@ fn status_label(l: qalaa_core::i18n::Locale, s: &str) -> String {
     esc(&t(l, &format!("builds.status.{s}")))
 }
 
-fn builds_table(cx: &Ctx, rows: &[BuildRow], can_manage: bool) -> String {
+/// `next` is the form below the table that starts the first build, as an anchor and the
+/// key of its link text. It is `None` for a reader who has no such form.
+fn builds_table(
+    cx: &Ctx,
+    rows: &[BuildRow],
+    can_manage: bool,
+    next: Option<(&str, &str)>,
+) -> String {
     let l = cx.locale;
     if rows.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "builds.none")));
+        let (href, action) = next.unwrap_or(("", ""));
+        return empty_section(
+            l,
+            next.is_some(),
+            "builds.empty_title",
+            "builds.none",
+            href,
+            action,
+        );
     }
     let body: String = rows
         .iter()
@@ -399,10 +416,14 @@ fn settings_form(
         esc(&t(l, "builds.field.auto_deploy")),
         submit(l, "builds.save"),
     );
-    form(
-        &format!("/apps/{}/builds/settings", app.id),
-        &cx.csrf,
-        &inner,
+    anchored(
+        "build-settings",
+        &form_l(
+            l,
+            &format!("/apps/{}/builds/settings", app.id),
+            &cx.csrf,
+            &inner,
+        ),
     )
 }
 
@@ -423,7 +444,10 @@ fn run_form(cx: &Ctx, app: &AppRecord, last: Option<&BuildRow>) -> String {
         hidden("key", &key),
         submit(l, "builds.run"),
     );
-    form(&format!("/apps/{}/builds/run", app.id), &cx.csrf, &inner)
+    anchored(
+        "build-run",
+        &form_l(l, &format!("/apps/{}/builds/run", app.id), &cx.csrf, &inner),
+    )
 }
 
 /// The whole page. `error_key` and `shown` redisplay a refused form.
@@ -484,7 +508,16 @@ async fn render(
         ));
     }
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.title"))));
-    body.push_str(&builds_table(cx, &rows, can_manage));
+    let next = if !can_manage {
+        None
+    } else if cfg.is_some() {
+        Some(("#build-run", "builds.run"))
+    } else if !builders.is_empty() {
+        Some(("#build-settings", "builds.setup_action"))
+    } else {
+        None
+    };
+    body.push_str(&builds_table(cx, &rows, can_manage, next));
     page(l, status, "builds.title", &nav(cx), &body)
 }
 
