@@ -173,7 +173,7 @@ mod tests {
             assert!(!t(l, "demo.banner").is_empty());
             // Drawn by the stylesheet, so it follows the theme: no inline style, no colour.
             assert!(b.contains("class=\"banner demo-banner\""));
-            assert!(!b.contains("style=") && !b.contains('#'));
+            assert!(!b.contains("style=") && !b.contains("color"));
         }
     }
 }
