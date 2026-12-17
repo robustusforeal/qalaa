@@ -5,7 +5,7 @@
 //! "upstream":"qalaa-web-1a2b:8080"}]}`. Routes are a list so a duplicate host is a
 //! detectable error and not a silent overwrite.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,27 @@ pub const ERROR_KEYS: &[&str] = &[
     "maintenance.invalid.message",
     "ratelimit.invalid.rps",
     "ratelimit.invalid.burst",
+    "hsts.invalid.max_age",
+    "redirect.invalid.target",
 ];
+
+/// The max ages the panel offers for HSTS, in seconds: five minutes, a day, 30 days, a year.
+/// A header is hard to undo once browsers have seen a long one, so the choice is a short list.
+pub const HSTS_CHOICES: [u32; 4] = [300, 86_400, 2_592_000, 31_536_000];
+/// The longest `max-age` a route file may carry.
+pub const MAX_HSTS_AGE: u32 = 63_072_000;
+
+/// From the form field: empty means off, anything else must be one of `HSTS_CHOICES`.
+pub fn parse_hsts(s: &str) -> Result<Option<u32>, &'static str> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    match s.parse::<u32>() {
+        Ok(n) if HSTS_CHOICES.contains(&n) && s.bytes().all(|b| b.is_ascii_digit()) => Ok(Some(n)),
+        _ => Err("hsts.invalid.max_age"),
+    }
+}
 
 pub const MAX_RATE_RPS: u32 = 10_000;
 pub const MAX_RATE_BURST: u32 = 100_000;
@@ -201,6 +221,10 @@ pub struct Access {
     pub rate: Option<RateLimit>,
     /// Clients refused with 403 whatever else is configured.
     pub block: Vec<Cidr>,
+    /// `Strict-Transport-Security` max age in seconds, added to HTTPS responses.
+    pub hsts: Option<u32>,
+    /// Another configured host this one answers 301 to, with the same path and query.
+    pub redirect: Option<String>,
 }
 
 /// A DNS name the proxy may serve: lowercase, at least two labels, never an IP.
@@ -319,6 +343,10 @@ pub struct Route {
     pub rate: Option<RateLimit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block: Vec<Cidr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hsts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<String>,
 }
 
 mod host_serde {
@@ -400,9 +428,19 @@ impl RouteConfig {
             return Err(ConfigError::TooMany);
         }
         let mut seen = HashSet::new();
+        let by_host: HashMap<&str, &Route> =
+            self.routes.iter().map(|r| (r.host.as_str(), r)).collect();
         for r in &self.routes {
             if !seen.insert(r.host.as_str()) {
                 return Err(ConfigError::Duplicate(r.host.as_str().to_owned()));
+            }
+            // A redirect goes to another configured host that does not redirect itself, so
+            // neither a loop nor a chain can form.
+            let redirect_ok = r.redirect.as_deref().is_none_or(|t| {
+                t != r.host.as_str() && by_host.get(t).is_some_and(|x| x.redirect.is_none())
+            });
+            if !redirect_ok || r.hsts.is_some_and(|n| !(1..=MAX_HSTS_AGE).contains(&n)) {
+                return Err(ConfigError::Entry(r.host.as_str().to_owned()));
             }
             let auth_ok = r
                 .auth
@@ -435,6 +473,8 @@ impl RouteConfig {
                 maintenance: e.access.maintenance.clone(),
                 rate: e.access.rate,
                 block: e.access.block.clone(),
+                hsts: e.access.hsts,
+                redirect: e.access.redirect.clone(),
             });
         }
         routes.sort_by(|a, b| a.host.cmp(&b.host));
@@ -799,6 +839,8 @@ mod tests {
             }),
             rate: Some(RateLimit { rps: 5, burst: 20 }),
             block: parse_cidr_list("198.51.100.0/24").unwrap(),
+            hsts: None,
+            redirect: None,
         };
         let c = RouteConfig::generate(2, &[e.clone()]).unwrap();
         let back = RouteConfig::parse(&c.render()).unwrap();
@@ -901,6 +943,60 @@ mod tests {
         assert!(parse_maintenance_message(&"x".repeat(MAX_MESSAGE_CHARS + 1)).is_err());
         assert!(parse_maintenance_message("a\0b").is_err());
         assert!(valid_auth_user("ops.team@x-1") && !valid_auth_user("a:b") && !valid_auth_user(""));
+    }
+
+    #[test]
+    fn hsts_and_redirect_round_trip_and_unset_ones_leave_no_bytes() {
+        let plain = RouteConfig::generate(1, &[entry("a.example.com", "web-1", 80)])
+            .unwrap()
+            .render();
+        assert_eq!(
+            plain,
+            r#"{"version":1,"routes":[{"host":"a.example.com","upstream":"web-1:80"}]}"#
+        );
+        let mut main = entry("example.com", "web-1", 80);
+        main.access.hsts = Some(86_400);
+        let mut www = entry("www.example.com", "web-1", 80);
+        www.access.redirect = Some("example.com".into());
+        let c = RouteConfig::generate(1, &[main, www]).unwrap();
+        let text = c.render();
+        assert!(text.contains(r#""hsts":86400"#) && text.contains(r#""redirect":"example.com""#));
+        assert_eq!(RouteConfig::parse(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn a_redirect_to_nowhere_itself_or_a_chain_is_refused() {
+        let with = |host: &str, to: Option<&str>| {
+            let mut e = entry(host, "web-1", 80);
+            e.access.redirect = to.map(str::to_owned);
+            e
+        };
+        let a = with("a.example.com", Some("b.example.com"));
+        let b = with("b.example.com", None);
+        assert!(RouteConfig::generate(1, &[a.clone(), b.clone()]).is_ok());
+        // Missing target.
+        assert!(RouteConfig::generate(1, &[a.clone()]).is_err());
+        // To itself.
+        assert!(RouteConfig::generate(1, &[with("a.example.com", Some("a.example.com"))]).is_err());
+        // A loop and a chain.
+        let loop_b = with("b.example.com", Some("a.example.com"));
+        assert!(RouteConfig::generate(1, &[a.clone(), loop_b]).is_err());
+        let c = with("c.example.com", Some("a.example.com"));
+        assert!(RouteConfig::generate(1, &[a, b, c]).is_err());
+    }
+
+    #[test]
+    fn the_hsts_form_accepts_only_the_offered_ages() {
+        assert_eq!(parse_hsts(""), Ok(None));
+        assert_eq!(parse_hsts(" 86400 "), Ok(Some(86_400)));
+        for bad in ["0", "1", "-5", "+300", "31536001", "x", "86400s"] {
+            assert_eq!(parse_hsts(bad), Err("hsts.invalid.max_age"), "{bad}");
+        }
+        let mut e = entry("a.example.com", "web-1", 80);
+        e.access.hsts = Some(0);
+        assert!(RouteConfig::generate(1, &[e.clone()]).is_err());
+        e.access.hsts = Some(MAX_HSTS_AGE + 1);
+        assert!(RouteConfig::generate(1, &[e]).is_err());
     }
 
     #[test]

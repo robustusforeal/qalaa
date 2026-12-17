@@ -17,10 +17,11 @@ use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply::{self, Applied};
 use qalaa_core::proxy_config::{
-    CONFIG_PATH, CertState, Drift, Hostname, MAX_USER_CHARS, ProxyStatus, RateLimit, STATUS_PATH,
-    cidr_list_text, drift, parse_cidr_list, parse_rate_limit, valid_auth_user,
+    CONFIG_PATH, CertState, Drift, HSTS_CHOICES, Hostname, MAX_USER_CHARS, ProxyStatus, RateLimit,
+    STATUS_PATH, cidr_list_text, drift, parse_cidr_list, parse_hsts, parse_rate_limit,
+    valid_auth_user,
 };
-use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow};
+use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow, SetEdge};
 use qalaa_core::runtime::{Runtime, RuntimeError};
 use qalaa_core::store::{self, ServerRecord};
 use serde::Deserialize;
@@ -197,6 +198,8 @@ pub async fn add_post(
         ip_allow: String::new(),
         rate: None,
         ip_block: String::new(),
+        hsts: None,
+        redirect_to: None,
     };
     if verify(&st, id, &row, &server).await == Some(true) {
         audit(
@@ -495,6 +498,76 @@ pub async fn limits_post(
     }
 }
 
+#[derive(Deserialize)]
+pub struct EdgeForm {
+    #[serde(default)]
+    hsts: String,
+    /// The id of the domain to redirect to; empty = no redirect.
+    #[serde(default)]
+    redirect_to: String,
+}
+
+/// What to store, from the form. Errors are i18n keys.
+fn validate_edge(f: &EdgeForm) -> Result<(Option<u32>, Option<Uuid>), &'static str> {
+    let hsts = parse_hsts(&f.hsts)?;
+    let to = f.redirect_to.trim();
+    let target = if to.is_empty() {
+        None
+    } else {
+        Some(Uuid::parse_str(to).map_err(|_| "redirect.invalid.target")?)
+    };
+    Ok((hsts, target))
+}
+
+pub async fn edge_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, did)): Path<(Uuid, Uuid)>,
+    Form(f): Form<EdgeForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let (hsts, to) = match validate_edge(&f) {
+        Ok(v) => v,
+        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+    };
+    let server = match target(&st, &cx, id).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match proxy_store::set_edge(&st.pool, id, did, hsts, to).await {
+        Ok(SetEdge::Done) => {}
+        Ok(SetEdge::NotFound) => return not_found(cx.locale),
+        Ok(SetEdge::Refused) => {
+            return refused(
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "redirect.invalid.target",
+            );
+        }
+        Err(e) => {
+            tracing::error!("saving redirect and hsts failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::DOMAIN_EDGE_SET,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({ "domain": did, "hsts_max_age": hsts, "redirect_to": to }),
+    )
+    .await;
+    match reapply(&st, &cx, who(a), &resource, &server).await {
+        Ok(()) => redirect(&format!("/apps/{id}")),
+        Err(r) => r,
+    }
+}
+
 // ---- the section on the app page --------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -580,8 +653,80 @@ async fn collect(st: &AppState, server: &ServerRecord) -> Result<ProxyView, sqlx
 
 /// What guards the domain, and for managers the form to change it. The stored hash is
 /// never shown; the password field is always empty.
-fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) -> String {
+fn hsts_age_key(n: u32) -> &'static str {
+    match n {
+        300 => "hsts.age.300",
+        86_400 => "hsts.age.86400",
+        2_592_000 => "hsts.age.2592000",
+        _ => "hsts.age.31536000",
+    }
+}
+
+/// The redirect and HSTS form of one domain. A domain can redirect only to a verified
+/// domain of the app that does not redirect, and not when another domain redirects to it.
+fn edge_form(l: Locale, cx: &Ctx, app: Uuid, d: &DomainRow, all: &[DomainRow]) -> String {
+    let age = |n: u32, sel: Option<u32>| {
+        format!(
+            "<option value=\"{n}\"{}>{}</option>",
+            if sel == Some(n) { " selected" } else { "" },
+            esc(&t(l, hsts_age_key(n)))
+        )
+    };
+    let ages: String = HSTS_CHOICES.iter().map(|n| age(*n, d.hsts)).collect();
+    let is_target = all.iter().any(|o| o.redirect_to == Some(d.id));
+    let targets: String = all
+        .iter()
+        .filter(|o| {
+            o.id != d.id
+                && !is_target
+                && ((o.verified && o.redirect_to.is_none()) || d.redirect_to == Some(o.id))
+        })
+        .map(|o| {
+            format!(
+                "<option value=\"{}\"{}>{}</option>",
+                o.id,
+                if d.redirect_to == Some(o.id) {
+                    " selected"
+                } else {
+                    ""
+                },
+                esc(&o.hostname)
+            )
+        })
+        .collect();
+    let inner = format!(
+        "<p><label>{}<br><select name=\"hsts\"><option value=\"\">{}</option>{ages}</select></label></p>\
+         <p><small>{}</small></p>\
+         <p><label>{}<br><select name=\"redirect_to\" dir=\"ltr\"><option value=\"\">{}</option>{targets}</select></label></p>{}",
+        esc(&t(l, "redirect.hsts")),
+        esc(&t(l, "hsts.off")),
+        esc(&t(l, "redirect.warning")),
+        esc(&t(l, "redirect.target")),
+        esc(&t(l, "redirect.none")),
+        submit(l, "redirect.save"),
+    );
+    form(
+        &format!("/apps/{app}/domains/{}/edge", d.id),
+        &cx.csrf,
+        &inner,
+    )
+}
+
+fn access_cell(
+    l: Locale,
+    cx: &Ctx,
+    app: Uuid,
+    can_manage: bool,
+    d: &DomainRow,
+    all: &[DomainRow],
+) -> String {
     let mut parts = Vec::new();
+    if d.hsts.is_some() {
+        parts.push(esc(&t(l, "hsts.on")));
+    }
+    if d.redirect_to.is_some() {
+        parts.push(esc(&t(l, "redirect.on")));
+    }
     if d.basic_auth_user.is_some() {
         parts.push(esc(&t(l, "access.auth.on")));
     }
@@ -662,6 +807,7 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
     );
     format!(
         "{summary}<details><summary>{}</summary>{}</details>\
+         <details><summary>{}</summary>{}</details>\
          <details><summary>{}</summary>{}</details>",
         esc(&t(l, "access.title")),
         form(
@@ -675,6 +821,8 @@ fn access_cell(l: Locale, cx: &Ctx, app: Uuid, can_manage: bool, d: &DomainRow) 
             &cx.csrf,
             &limits_inner
         ),
+        esc(&t(l, "redirect.title")),
+        edge_form(l, cx, app, d, all),
     )
 }
 
@@ -696,7 +844,7 @@ fn domain_rows(
             if let Some(err) = cert.filter(|_| can_manage).and_then(|c| c.error.as_deref()) {
                 cert_cell.push_str(&format!(" <small class=\"mono\" dir=\"ltr\">{}</small>", esc(err)));
             }
-            let access = access_cell(l, cx, app, can_manage, d);
+            let access = access_cell(l, cx, app, can_manage, d, domains);
             let verified = if d.verified { "domains.verified.yes" } else { "domains.verified.no" };
             let actions = if can_manage {
                 let check = if d.verified {
@@ -914,6 +1062,36 @@ mod tests {
             validate_limits(&limits("5", "5", "10.0.0.0/33")).err(),
             Some("access.invalid.cidr")
         );
+    }
+
+    #[test]
+    fn edge_input_is_checked_before_anything_is_stored() {
+        let form = |hsts: &str, to: &str| EdgeForm {
+            hsts: hsts.into(),
+            redirect_to: to.into(),
+        };
+        assert_eq!(validate_edge(&form("", "")), Ok((None, None)));
+        let id = Uuid::new_v4();
+        assert_eq!(
+            validate_edge(&form("86400", &id.to_string())),
+            Ok((Some(86_400), Some(id)))
+        );
+        assert_eq!(validate_edge(&form("7", "")), Err("hsts.invalid.max_age"));
+        assert_eq!(
+            validate_edge(&form("", "not-a-uuid")),
+            Err("redirect.invalid.target")
+        );
+    }
+
+    #[test]
+    fn hsts_age_keys_are_translated() {
+        let ar = parse(AR_JSON).unwrap();
+        let en = parse(EN_JSON).unwrap();
+        for n in HSTS_CHOICES {
+            let k = hsts_age_key(n);
+            assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
+        }
+        assert_eq!(hsts_age_key(300), "hsts.age.300");
     }
 
     #[tokio::test]

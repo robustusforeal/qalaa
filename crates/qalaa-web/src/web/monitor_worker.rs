@@ -192,9 +192,9 @@ pub fn observations(
                     "container_restarts_10m",
                     restart_delta(s.value, lowest.get(&target).copied()),
                 ),
-                m @ ("cpu_pct" | "mem_pct" | "disk_pct" | "container_cpu_pct"
-                | "container_mem_pct" | "container_oom" | "app_health_ok" | "server_up"
-                | "tls_days_left") => (m, s.value),
+                m @ ("cpu_pct" | "mem_pct" | "disk_pct" | "inode_pct" | "load_per_core"
+                | "container_cpu_pct" | "container_mem_pct" | "container_oom"
+                | "app_health_ok" | "server_up" | "tls_days_left") => (m, s.value),
                 _ => return None,
             };
             let (label, app_id) = match &s.entity {

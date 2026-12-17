@@ -14,7 +14,7 @@ use crate::acme::Challenges;
 use crate::ratelimit::RateLimiter;
 use crate::router::{
     AUTH_CHALLENGE, AUTH_FAILURE_WINDOW, AuthCache, Client, Decision, Listener, RETRY_AFTER_SECS,
-    decide, finish_auth, throttle,
+    decide, finish_auth, hsts_value, throttle,
 };
 use crate::routes::{RouteStore, normalize_host};
 use crate::tls::SniCerts;
@@ -209,6 +209,23 @@ impl ProxyHttp for QalaaProxy {
             .map(|i| i.ip().to_string());
         if let Some(ip) = ip {
             upstream_request.insert_header("X-Forwarded-For", ip)?;
+        }
+        Ok(())
+    }
+
+    /// Only the HTTPS listener forwards, so this only ever runs on HTTPS responses.
+    async fn response_filter(
+        &self,
+        session: &mut Session,
+        upstream_response: &mut ResponseHeader,
+        _ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        let host = request_host(session.req_header());
+        let app_sent_one = upstream_response
+            .headers
+            .contains_key("strict-transport-security");
+        if let Some(v) = hsts_value(&self.store.current(), &host, app_sent_one) {
+            upstream_response.insert_header("Strict-Transport-Security", v)?;
         }
         Ok(())
     }

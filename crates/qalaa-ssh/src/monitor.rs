@@ -16,9 +16,10 @@ const PROXY_STATUS: &str = qalaa_core::proxy_config::STATUS_PATH;
 
 const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
      echo '@@stat2'; head -n1 /proc/stat; \
-     echo '@@load'; cat /proc/loadavg; \
+     echo '@@load'; cat /proc/loadavg 2>/dev/null; nproc 2>/dev/null; \
      echo '@@mem'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; \
      echo '@@disk'; df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
+     echo '@@inode'; df -P -i -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
      echo '@@stats'; docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}' 2>/dev/null; \
      echo '@@ctr'; docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}|{{.State.OOMKilled}}' 2>/dev/null; \
      echo '@@health'; ";
@@ -182,11 +183,14 @@ mod tests {
     fn the_script_has_every_section_and_always_exits_zero() {
         let s = metrics_script(&[]).unwrap();
         for tag in [
-            "@@stat1", "@@stat2", "@@load", "@@mem", "@@disk", "@@stats", "@@ctr", "@@health",
-            "@@proxy", "@@end",
+            "@@stat1", "@@stat2", "@@load", "@@mem", "@@disk", "@@inode", "@@stats", "@@ctr",
+            "@@health", "@@proxy", "@@end",
         ] {
             assert!(s.contains(tag), "{tag}");
         }
+        // The core count follows the load line, and inodes use the same mounts as disks.
+        assert!(s.contains("cat /proc/loadavg 2>/dev/null; nproc"));
+        assert!(s.contains("df -P -i -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs"));
         assert!(s.ends_with("exit 0"));
         assert!(s.contains("'.qalaa/proxy/status.json'"));
     }

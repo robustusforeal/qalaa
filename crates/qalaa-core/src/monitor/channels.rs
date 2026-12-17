@@ -17,16 +17,19 @@ pub enum Kind {
     Slack,
     Discord,
     Telegram,
+    /// A topic on an ntfy server, public or self-hosted. The topic address is the secret.
+    Ntfy,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Slack, Kind::Discord, Kind::Telegram];
+    pub const ALL: [Kind; 4] = [Kind::Slack, Kind::Discord, Kind::Telegram, Kind::Ntfy];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Slack => "slack",
             Kind::Discord => "discord",
             Kind::Telegram => "telegram",
+            Kind::Ntfy => "ntfy",
         }
     }
 
@@ -53,6 +56,8 @@ pub enum ChannelError {
     Chat,
     #[error("an address or token is required")]
     Missing,
+    #[error("the address must end with a topic name")]
+    Topic,
 }
 
 impl ChannelError {
@@ -64,7 +69,27 @@ impl ChannelError {
             ChannelError::Token => "channel.invalid.token",
             ChannelError::Chat => "channel.invalid.chat",
             ChannelError::Missing => "channel.invalid.secret_required",
+            ChannelError::Topic => "channel.invalid.topic",
         }
+    }
+}
+
+/// An ntfy topic address: https, any host that passes the usual address rules (a server of
+/// the owner's own included) and one path segment naming the topic. Returns the server root
+/// and the topic. The public-address check still runs before every delivery.
+fn ntfy_parts(secret: &str) -> Result<(String, String), ChannelError> {
+    let s = secret.trim();
+    parse_url(s).map_err(ChannelError::Url)?;
+    let rest = s.strip_prefix("https://").unwrap_or_default();
+    let (authority, topic) = rest.split_once('/').unwrap_or((rest, ""));
+    let topic_ok = (1..=64).contains(&topic.len())
+        && topic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if topic_ok {
+        Ok((format!("https://{authority}/"), topic.to_owned()))
+    } else {
+        Err(ChannelError::Topic)
     }
 }
 
@@ -113,6 +138,7 @@ fn chat_ok(c: &str) -> bool {
 pub fn validate(kind: Kind, secret: &str, chat_id: &str) -> Result<(), ChannelError> {
     match kind {
         Kind::Slack | Kind::Discord => address_ok(kind, secret),
+        Kind::Ntfy => ntfy_parts(secret).map(|_| ()),
         Kind::Telegram => {
             if !token_ok(secret.trim()) {
                 Err(ChannelError::Token)
@@ -192,6 +218,20 @@ pub fn request(
             body: serde_json::json!({ "content": text, "allowed_mentions": { "parse": [] } })
                 .to_string(),
         },
+        Kind::Ntfy => {
+            // ntfy takes a JSON publish at the server root, so the sender's JSON content
+            // type is right and the topic never has to be a path in the request.
+            let (url, topic) = ntfy_parts(secret)?;
+            Request {
+                url,
+                body: serde_json::json!({
+                    "topic": topic,
+                    "title": "Qalaa",
+                    "message": text,
+                })
+                .to_string(),
+            }
+        }
         Kind::Telegram => Request {
             url: format!("https://api.telegram.org/bot{secret}/sendMessage"),
             body: serde_json::json!({
@@ -481,6 +521,54 @@ mod tests {
     }
 
     #[test]
+    fn ntfy_needs_https_and_one_topic_segment() {
+        for ok in [
+            "https://ntfy.sh/my-alerts",
+            "https://push.example.net:8443/Alerts_1",
+            " https://ntfy.sh/abc ",
+        ] {
+            assert_eq!(validate(Kind::Ntfy, ok, ""), Ok(()), "{ok}");
+        }
+        for bad in [
+            "https://ntfy.sh",
+            "https://ntfy.sh/",
+            "https://ntfy.sh/a/b",
+            "https://ntfy.sh/a?x=1",
+            "https://ntfy.sh/..",
+        ] {
+            assert_eq!(
+                validate(Kind::Ntfy, bad, ""),
+                Err(ChannelError::Topic),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            validate(Kind::Ntfy, "http://ntfy.sh/abc", ""),
+            Err(ChannelError::Url(UrlError::Scheme))
+        );
+        assert!(validate(Kind::Ntfy, "https://user:pw@ntfy.sh/abc", "").is_err());
+        assert!(validate(Kind::Ntfy, "https://localhost/abc", "").is_err());
+        assert!(validate(Kind::Ntfy, "https://127.0.0.1/abc", "").is_err());
+    }
+
+    #[test]
+    fn ntfy_publishes_json_to_the_server_root_without_the_topic_in_the_url() {
+        let r = request(
+            Kind::Ntfy,
+            "https://ntfy.sh/secret-topic",
+            "",
+            &ev("firing", "srv"),
+        )
+        .unwrap();
+        assert_eq!(r.url, "https://ntfy.sh/");
+        assert!(!r.url.contains("secret-topic"));
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(v["topic"], "secret-topic");
+        assert!(v["message"].as_str().unwrap().starts_with("FIRING"));
+        assert!(request(Kind::Ntfy, "https://ntfy.sh/a/b", "", &ev("firing", "x")).is_err());
+    }
+
+    #[test]
     fn telegram_needs_a_token_and_a_chat() {
         assert_eq!(validate(Kind::Telegram, TOKEN, "-1001234567890"), Ok(()));
         assert_eq!(validate(Kind::Telegram, TOKEN, "@my_channel"), Ok(()));
@@ -589,6 +677,7 @@ mod tests {
             ChannelError::Token,
             ChannelError::Chat,
             ChannelError::Missing,
+            ChannelError::Topic,
         ] {
             assert!(
                 ar.contains_key(e.key()) && en.contains_key(e.key()),
