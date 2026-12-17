@@ -12,6 +12,7 @@ use crate::deploy::Digest;
 pub const ERROR_KEYS: &[&str] = &[
     "builds.invalid.repo",
     "builds.invalid.branch",
+    "builds.invalid.path",
     "builds.invalid.key",
     "builds.invalid.secret",
     "builds.invalid.checks",
@@ -103,6 +104,23 @@ fn user_ok(u: &str) -> bool {
         && u.chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
+
+/// A folder or file inside the repository, for the build context and the Dockerfile.
+/// Empty means "the default". Relative only: no leading `/` or `-`, no `..`, no `//`, and
+/// only plain characters. The value is quoted again when it is put in a script.
+pub fn parse_repo_path(s: &str) -> Result<String, &'static str> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    if s.len() <= MAX_REPO_PATH && !s.starts_with('/') && path_ok(s) {
+        Ok(s.to_owned())
+    } else {
+        Err("builds.invalid.path")
+    }
+}
+
+pub const MAX_REPO_PATH: usize = 200;
 
 /// A branch name made of plain characters, as git would accept it and the shell would
 /// not treat specially.
@@ -428,6 +446,46 @@ mod tests {
         ] {
             assert_eq!(Branch::parse(bad), Err("builds.invalid.branch"), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn repo_paths_are_relative_and_plain() {
+        assert_eq!(parse_repo_path(""), Ok(String::new()));
+        assert_eq!(parse_repo_path("  "), Ok(String::new()));
+        for ok in [
+            ".",
+            "app",
+            "docker/Dockerfile.prod",
+            "services/web/",
+            " svc/api ",
+            "a_b-c+d/e~f",
+        ] {
+            assert_eq!(parse_repo_path(ok), Ok(ok.trim().to_owned()), "{ok}");
+        }
+        for bad in [
+            "..",
+            "../x",
+            "a/../b",
+            "/etc/passwd",
+            "-f/x",
+            "a//b",
+            "a b",
+            "a;id",
+            "a$(id)",
+            "a`id`",
+            "a'b",
+            "a\"b",
+            "a\nb",
+            "a|b",
+            "a&b",
+            "a*",
+            "a\\b",
+            "\u{627}",
+            &"a".repeat(MAX_REPO_PATH + 1),
+        ] {
+            assert_eq!(parse_repo_path(bad), Err("builds.invalid.path"), "{bad:?}");
+        }
+        assert!(parse_repo_path(&"a".repeat(MAX_REPO_PATH)).is_ok());
     }
 
     #[test]

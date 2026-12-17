@@ -196,6 +196,11 @@ pub struct BuildConfig {
     pub migration_cmd: Option<String>,
     pub migration_db_image: String,
     pub auto_deploy: bool,
+    /// Build context folder inside the repository. Empty: the repository root.
+    pub context_dir: String,
+    /// Dockerfile path inside the repository. Empty: `Dockerfile` in the context.
+    pub dockerfile_path: String,
+    pub fetch_submodules: bool,
 }
 
 fn config_of(r: &PgRow) -> Result<BuildConfig, sqlx::Error> {
@@ -213,13 +218,17 @@ fn config_of(r: &PgRow) -> Result<BuildConfig, sqlx::Error> {
         migration_cmd: r.try_get("migration_cmd")?,
         migration_db_image: r.try_get("migration_db_image")?,
         auto_deploy: r.try_get("auto_deploy")?,
+        context_dir: r.try_get("context_dir")?,
+        dockerfile_path: r.try_get("dockerfile_path")?,
+        fetch_submodules: r.try_get("fetch_submodules")?,
     })
 }
 
 macro_rules! config_cols {
     () => {
         "app_id, repo_url, branch, builder_server_id, hook_secret_enc, deploy_key_enc, checks, \
-         check_timeout_secs, migration_cmd, migration_db_image, auto_deploy"
+         check_timeout_secs, migration_cmd, migration_db_image, auto_deploy, \
+         context_dir, dockerfile_path, fetch_submodules"
     };
 }
 
@@ -275,6 +284,9 @@ pub struct ConfigInput<'a> {
     pub migration_cmd: Option<&'a str>,
     pub migration_db_image: &'a str,
     pub auto_deploy: bool,
+    pub context_dir: &'a str,
+    pub dockerfile_path: &'a str,
+    pub fetch_submodules: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -293,8 +305,9 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
     let checks = serde_json::to_value(c.checks).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     let r = sqlx::query(
         "INSERT INTO app_build_config AS t (app_id, repo_url, branch, builder_server_id, hook_secret_enc,
-             deploy_key_enc, checks, check_timeout_secs, migration_cmd, migration_db_image, auto_deploy)
-         SELECT a.id, $2, $3, $4, COALESCE($5, ''::bytea), $6, $7, $8, $9, $10, $11
+             deploy_key_enc, checks, check_timeout_secs, migration_cmd, migration_db_image, auto_deploy,
+             context_dir, dockerfile_path, fetch_submodules)
+         SELECT a.id, $2, $3, $4, COALESCE($5, ''::bytea), $6, $7, $8, $9, $10, $11, $13, $14, $15
          FROM apps a WHERE a.id = $1
          ON CONFLICT (app_id) DO UPDATE SET
              repo_url = EXCLUDED.repo_url, branch = EXCLUDED.branch,
@@ -303,7 +316,9 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
              deploy_key_enc = CASE WHEN $12 THEN t.deploy_key_enc ELSE EXCLUDED.deploy_key_enc END,
              checks = EXCLUDED.checks, check_timeout_secs = EXCLUDED.check_timeout_secs,
              migration_cmd = EXCLUDED.migration_cmd, migration_db_image = EXCLUDED.migration_db_image,
-             auto_deploy = EXCLUDED.auto_deploy, updated_at = now()",
+             auto_deploy = EXCLUDED.auto_deploy, context_dir = EXCLUDED.context_dir,
+             dockerfile_path = EXCLUDED.dockerfile_path,
+             fetch_submodules = EXCLUDED.fetch_submodules, updated_at = now()",
     )
     .bind(c.app)
     .bind(c.repo_url)
@@ -317,6 +332,9 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
     .bind(c.migration_db_image)
     .bind(c.auto_deploy)
     .bind(keep_key)
+    .bind(c.context_dir)
+    .bind(c.dockerfile_path)
+    .bind(c.fetch_submodules)
     .execute(pool)
     .await;
     match r {

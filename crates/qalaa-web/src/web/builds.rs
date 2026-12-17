@@ -13,7 +13,8 @@ use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::auth::token::new_token;
 use qalaa_core::build::{
     Branch, CommitSha, DEFAULT_DB_IMAGE, DEFAULT_TIMEOUT, RepoUrl, normalize_deploy_key,
-    parse_checks, parse_db_image, parse_timeout, validate_command, validate_hook_secret,
+    parse_checks, parse_db_image, parse_repo_path, parse_timeout, validate_command,
+    validate_hook_secret,
 };
 use qalaa_core::builds::{self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, Saved};
 use qalaa_core::i18n::t;
@@ -50,6 +51,12 @@ pub struct SettingsForm {
     db_image: String,
     /// A checkbox: present only when ticked.
     auto_deploy: Option<String>,
+    #[serde(default)]
+    context_dir: String,
+    #[serde(default)]
+    dockerfile: String,
+    /// A checkbox: present only when ticked.
+    submodules: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +76,9 @@ struct Valid {
     migration: Option<String>,
     db_image: String,
     auto_deploy: bool,
+    context_dir: String,
+    dockerfile: String,
+    submodules: bool,
 }
 
 enum Key {
@@ -122,6 +132,9 @@ fn validate(f: &SettingsForm, has_config: bool, builders: &[Uuid]) -> Result<Val
         migration,
         db_image,
         auto_deploy: f.auto_deploy.is_some(),
+        context_dir: parse_repo_path(&f.context_dir)?,
+        dockerfile: parse_repo_path(&f.dockerfile)?,
+        submodules: f.submodules.is_some(),
     })
 }
 
@@ -195,6 +208,9 @@ struct Shown {
     migration: String,
     db_image: String,
     auto_deploy: bool,
+    context_dir: String,
+    dockerfile: String,
+    submodules: bool,
 }
 
 impl Shown {
@@ -212,6 +228,9 @@ impl Shown {
                 migration: c.migration_cmd.clone().unwrap_or_default(),
                 db_image: c.migration_db_image.clone(),
                 auto_deploy: c.auto_deploy,
+                context_dir: c.context_dir.clone(),
+                dockerfile: c.dockerfile_path.clone(),
+                submodules: c.fetch_submodules,
             },
             None => Self {
                 repo: String::new(),
@@ -222,6 +241,9 @@ impl Shown {
                 migration: String::new(),
                 db_image: DEFAULT_DB_IMAGE.into(),
                 auto_deploy: false,
+                context_dir: String::new(),
+                dockerfile: String::new(),
+                submodules: false,
             },
         }
     }
@@ -236,6 +258,9 @@ impl Shown {
             migration: f.migration.clone(),
             db_image: f.db_image.clone(),
             auto_deploy: f.auto_deploy.is_some(),
+            context_dir: f.context_dir.clone(),
+            dockerfile: f.dockerfile.clone(),
+            submodules: f.submodules.is_some(),
         }
     }
 }
@@ -283,8 +308,29 @@ fn settings_form(
         esc(&t(l, "builds.field.deploy_key")),
         set(cfg.is_some_and(|c| c.deploy_key_enc.is_some()))
     );
+    let extra = format!(
+        "{}{}<p><label><input type=\"checkbox\" name=\"submodules\" value=\"1\"{}> {}</label></p>",
+        field(
+            l,
+            "builds.field.context_dir",
+            "context_dir",
+            "text",
+            &v.context_dir,
+            "maxlength=\"200\" dir=\"ltr\""
+        ),
+        field(
+            l,
+            "builds.field.dockerfile",
+            "dockerfile",
+            "text",
+            &v.dockerfile,
+            "maxlength=\"200\" dir=\"ltr\""
+        ),
+        if v.submodules { " checked" } else { "" },
+        esc(&t(l, "builds.field.submodules")),
+    );
     let inner = format!(
-        "{}{}{}{hint_secret}{}{hint_key}{}<p><label><input type=\"checkbox\" name=\"clear_key\" value=\"1\"> {}</label></p>{}{}{}{}<p><label><input type=\"checkbox\" name=\"auto_deploy\" value=\"1\"{}> {}</label></p>{}",
+        "{}{}{}{hint_secret}{}{hint_key}{}<p><label><input type=\"checkbox\" name=\"clear_key\" value=\"1\"> {}</label></p>{}{}{}{}<p><label><input type=\"checkbox\" name=\"auto_deploy\" value=\"1\"{}> {}</label></p>{extra}{}",
         field(
             l,
             "builds.field.repo",
@@ -543,6 +589,9 @@ pub async fn settings_post(
         migration_cmd: v.migration.as_deref(),
         migration_db_image: &v.db_image,
         auto_deploy: v.auto_deploy,
+        context_dir: &v.context_dir,
+        dockerfile_path: &v.dockerfile,
+        fetch_submodules: v.submodules,
     };
     match builds::save_config(&st.pool, &input).await {
         Ok(Saved::Saved) => {
@@ -556,6 +605,8 @@ pub async fn settings_post(
                     "repo": v.repo.as_str(), "branch": v.branch.as_str(), "builder": v.builder,
                     "checks": v.checks.len(), "migration": v.migration.is_some(),
                     "auto_deploy": v.auto_deploy,
+                    "context_dir": v.context_dir, "dockerfile": v.dockerfile,
+                    "submodules": v.submodules,
                     "secret_changed": v.hook_secret.is_some(),
                     "key": match v.key { Key::Keep => "kept", Key::Set(_) => "set", Key::Clear => "cleared" },
                 }),
@@ -647,6 +698,9 @@ mod tests {
             migration: String::new(),
             db_image: String::new(),
             auto_deploy: None,
+            context_dir: String::new(),
+            dockerfile: String::new(),
+            submodules: None,
         }
     }
 
@@ -661,6 +715,19 @@ mod tests {
         assert_eq!(v.db_image, DEFAULT_DB_IMAGE);
         assert!(v.migration.is_none() && !v.auto_deploy);
         assert!(matches!(v.key, Key::Keep));
+        assert!(v.context_dir.is_empty() && v.dockerfile.is_empty() && !v.submodules);
+    }
+
+    #[test]
+    fn build_paths_and_submodules_are_read_from_the_form() {
+        let mut f = input();
+        f.context_dir = " services/web ".into();
+        f.dockerfile = "docker/Dockerfile.prod".into();
+        f.submodules = Some("1".into());
+        let v = ok(&f, false).ok().unwrap();
+        assert_eq!(v.context_dir, "services/web");
+        assert_eq!(v.dockerfile, "docker/Dockerfile.prod");
+        assert!(v.submodules);
     }
 
     #[test]
@@ -685,7 +752,13 @@ mod tests {
     #[test]
     fn bad_fields_name_their_error() {
         type Edit = fn(&mut SettingsForm);
-        let cases: [(Edit, &str); 6] = [
+        let cases: [(Edit, &str); 9] = [
+            (|f| f.context_dir = "../x".into(), "builds.invalid.path"),
+            (
+                |f| f.dockerfile = "/etc/passwd".into(),
+                "builds.invalid.path",
+            ),
+            (|f| f.dockerfile = "a;id".into(), "builds.invalid.path"),
             (|f| f.repo = "http://x/y".into(), "builds.invalid.repo"),
             (|f| f.branch = "a b".into(), "builds.invalid.branch"),
             (|f| f.timeout = "5".into(), "builds.invalid.timeout"),

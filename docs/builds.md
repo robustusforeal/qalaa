@@ -39,19 +39,40 @@ git push -> POST /hooks/git/<app>   (HMAC-SHA256, replay-safe, rate limited)
    | Time limit | Seconds for each check step and for the migration dry-run (10 to 3600). |
    | Migration command | Optional. See below. |
    | Auto-deploy | Deploy the promoted digest when every step passed. |
+   | Build folder | Optional. A folder inside the repository used as the build context. Empty means the repository root. |
+   | Dockerfile path | Optional. A file inside the repository, given from the repository root (not from the build folder). Empty means `Dockerfile` in the build folder. |
+   | Fetch submodules | Off by default. See below. |
 
-   The build uses the `Dockerfile` at the repository root with the root as the build context.
+   Both paths must be relative: no `..`, no leading `/` or `-`, no `//`, only letters,
+   digits and `. _ / ~ + -`, at most 200 characters. A path that is refused is shown with an
+   error and nothing is saved. Before the build the builder also resolves symbolic links and
+   stops when either path leads outside the repository. With nothing set the build runs
+   `docker build .` at the repository root as before.
 4. **Webhook.** In the git host, add a webhook: payload URL
    `https://<panel>/hooks/git/<app name>`, content type `application/json`, the secret from
-   step 3, and the *push* event only. A `ping` is answered with 200 once the signature is valid.
-   Payloads above 2 MiB are refused.
+   step 3, and the *push* event only. A GitHub `ping` is answered with 200 once the signature
+   is valid. Payloads above 2 MiB are refused. The host is recognised from the request, so
+   the same URL works for all three:
+
+   | Host | Settings | What Qalaa checks |
+   |------|----------|-------------------|
+   | GitHub | Content type `application/json`, the secret, event *Just the push event*. | `X-Hub-Signature-256: sha256=<hex>`, the HMAC-SHA256 of the body. Event `X-GitHub-Event`, delivery `X-GitHub-Delivery`. |
+   | Gitea, Forgejo | Target URL as above, HTTP method POST, content type `application/json`, the secret, trigger *Push events*. | `X-Gitea-Signature: <hex>`, the HMAC-SHA256 of the body with no prefix. Event `X-Gitea-Event: push`, delivery `X-Gitea-Delivery`. |
+   | GitLab | *Settings > Webhooks*, the URL, *Secret token* set to the secret, trigger *Push events*. | `X-Gitlab-Token`, which must equal the secret. Event `X-Gitlab-Event: Push Hook`, delivery `X-Gitlab-Event-UUID` (or `Idempotency-Key`). |
+
+   All three send a JSON body with `ref` (for example `refs/heads/main`) and `after` (the new
+   commit id). Qalaa reads only those two fields, and a deleted branch (an all-zero `after`)
+   builds nothing. GitLab's token is not bound to the body, so use HTTPS for the hook URL.
 
 ## What the webhook does and refuses
 
-- The signature (`X-Hub-Signature-256`) is checked in constant time before anything else.
-  A bad or missing signature is answered with 401 and audited; failures are limited to 10
-  per address per 15 minutes.
-- A repeated `X-GitHub-Delivery` id for the same app queues nothing (the database enforces it).
+- The credential is checked in constant time before anything else. The host is the first
+  one of these headers that is present: `X-Hub-Signature-256` (GitHub), `X-Gitea-Signature`
+  (Gitea), `X-Gitlab-Token` (GitLab). Only that header is judged, so a request that carries
+  several is never accepted because a later one is valid. A bad or missing credential is
+  answered with 401 and audited; failures are limited to 10 per address per 15 minutes.
+- A repeated delivery id (`X-GitHub-Delivery`, `X-Gitea-Delivery` or `X-Gitlab-Event-UUID`)
+  for the same app queues nothing (the database enforces it).
 - At most 5 builds may wait for one app. More are refused with 429.
 - Only one build per app runs at a time (a partial unique index). Builds of different apps
   run side by side, up to `QALAA_BUILD_CONCURRENCY`.
@@ -106,5 +127,12 @@ example htpasswd, then add the address and login on the *Image registries* page.
   a build can use the builder's Docker. Use a dedicated builder server for untrusted code.
 - A manual build needs a full commit id (the field starts with the last one). A push builds
   the new commit by itself.
-- Submodules and other Dockerfile paths are not supported yet.
+- Submodules (opt in, one level deep): after the exact commit is checked out, the builder
+  runs `git submodule update --init` with the same deploy key and checks again that the
+  commit did not change. Every address in `.gitmodules` must be `https://host/path`,
+  `ssh://user@host/path` or `user@host:path` with no password in it and no `..`; anything
+  else (`file:`, `ext::`, `git:`, `http:`, a relative address) stops the build with exit
+  status 15 before anything is fetched, and only the `https` and `ssh` transports are allowed.
+  Submodules of submodules are not fetched. An `https` submodule must be public; an `ssh` one
+  needs the same deploy key to have access and its host key in the builder's `known_hosts`.
 - A build log keeps the newest 64 KiB. Known secret values are blanked from it.

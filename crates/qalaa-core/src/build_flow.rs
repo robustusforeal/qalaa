@@ -48,6 +48,13 @@ pub struct BuildPlan {
     pub check_timeout: Duration,
     pub migration: Option<MigrationPlan>,
     pub auto_deploy: bool,
+    /// Build context folder in the repository. Empty: the root. Checked again where it is
+    /// put in a script.
+    pub context_dir: String,
+    /// Dockerfile path in the repository. Empty: `Dockerfile` in the context.
+    pub dockerfile_path: String,
+    /// Fetch git submodules after the commit is checked out.
+    pub fetch_submodules: bool,
 }
 
 impl BuildPlan {
@@ -496,6 +503,9 @@ mod tests {
                 timeout: Duration::from_secs(60),
             }),
             auto_deploy,
+            context_dir: String::new(),
+            dockerfile_path: String::new(),
+            fetch_submodules: false,
         }
     }
 

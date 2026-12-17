@@ -180,4 +180,64 @@ async fn a_limited_token_sees_and_acts_on_its_app_only() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+
+    // The name filter: a match, no match, an odd name, and an app outside the limit
+    // answers exactly like an unknown name.
+    let by_name = |name: &str| {
+        Request::get(format!("/api/v1/apps?name={name}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (s, j) = call(&st, &g.secret, by_name(&format!("app-{}a", &tag[..10]))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(ids(&j), vec![mine.to_string()]);
+    for name in [
+        format!("app-{}b", &tag[..10]),
+        "no-such-app".to_owned(),
+        "a%20b%3Bc%27%22%2F..".to_owned(),
+        String::new(),
+    ] {
+        let (s, j) = call(&st, &g.secret, by_name(&name)).await;
+        assert_eq!(s, StatusCode::OK, "{name}");
+        assert!(ids(&j).is_empty(), "{name}");
+    }
+
+    // Logs: the other app is a 404, a bad tail is invalid_request, and an app with no
+    // running container says so.
+    let (s, j) = call(
+        &st,
+        &g.secret,
+        Request::get(format!("/api/v1/apps/{other}/logs"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        (s, j["error"]["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+    let (s, j) = call(
+        &st,
+        &g.secret,
+        Request::get(format!("/api/v1/apps/{mine}/logs?tail=99999"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        (s, j["error"]["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_request"))
+    );
+    let (s, j) = call(
+        &st,
+        &g.secret,
+        Request::get(format!("/api/v1/apps/{mine}/logs?tail=5"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        (s, j["error"]["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("no_container"))
+    );
 }

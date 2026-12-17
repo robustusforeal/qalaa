@@ -122,6 +122,23 @@ async fn a_write_needs_no_csrf_token_but_does_need_a_bearer() {
 }
 
 #[tokio::test]
+async fn the_logs_route_and_the_name_filter_need_a_bearer() {
+    let id = Uuid::new_v4();
+    for path in [
+        format!("/api/v1/apps/{id}/logs?tail=10"),
+        "/api/v1/apps?name=web".to_owned(),
+    ] {
+        let (s, _, j) = call(
+            app(state()),
+            Request::get(path).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_error(&j, "unauthorized");
+    }
+}
+
+#[tokio::test]
 async fn router_errors_use_the_same_shape() {
     let (s, _, j) = call(
         app(state()),

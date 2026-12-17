@@ -80,8 +80,8 @@ GitHub Actions users can use the [deploy action](../.github/actions/deploy/READM
 
 ## Gaps
 
-- **`logs`**: the API has no endpoint for container logs, so there is no `qalaa logs`. It needs a server endpoint first.
+- **`logs`**: the API now has `GET /api/v1/apps/{id}/logs` (see [api.md](api.md)), but the CLI has no `qalaa logs` command yet.
 - **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
-- **Apps by name**: commands take ids; the API has no lookup by name.
+- **Apps by name**: commands take ids. The API can now look an app up with `GET /api/v1/apps?name=NAME` (see [api.md](api.md)), but the CLI does not use it yet.
 - **Binaries**: the release workflow builds `qalaa-web` and `qalaa-proxy` for Linux only. Adding `qalaa` there, and macOS and Windows builds, is a follow-up.
 - **OS keychain**: see above.
