@@ -840,3 +840,44 @@ async fn json_prints_the_final_deployment_for_deploy_and_rollback() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["deployment"]["status"], "succeeded");
 }
+
+#[tokio::test]
+async fn a_failed_deployment_with_json_still_fails_but_carries_the_final_json() {
+    let c = cred();
+    let bad = r#"{"deployment":{"id":"d-9","status":"failed","error_code":"health_check"}}"#;
+    let m = mock(vec![
+        (
+            "POST /api/v1/apps/app-1/deploy",
+            vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+        ),
+        (
+            "POST /api/v1/apps/app-1/rollback",
+            vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+        ),
+        ("GET /api/v1/apps/app-1/deployments/d-9", vec![(200, bad)]),
+    ])
+    .await;
+    for line in [
+        format!("deploy app-1 --digest {DIGEST} --wait --json"),
+        "rollback app-1 --deployment d-3 --wait --json".to_string(),
+    ] {
+        let Err(e) = go(&m, &c, &line).await else {
+            panic!("a failed deployment must fail: {line}");
+        };
+        assert_eq!(e.exit_code(), 1);
+        assert!(e.to_string().contains("health_check"), "{e}");
+        let CliError::DeploymentFailed {
+            json: Some(out), ..
+        } = e
+        else {
+            panic!("the final JSON is missing: {line}");
+        };
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["deployment"]["status"], "failed");
+    }
+    // Text mode: the same error and nothing for stdout.
+    let Err(e) = go(&m, &c, &format!("deploy app-1 --digest {DIGEST} --wait")).await else {
+        panic!("a failed deployment must fail");
+    };
+    assert!(matches!(e, CliError::DeploymentFailed { json: None, .. }));
+}

@@ -30,6 +30,10 @@ pub enum CliError {
     },
     #[error("{0}")]
     Failed(String),
+    /// A waited deployment ended as `failed`. `json` is the final answer, set only with
+    /// `--json`: `main` prints it on stdout and still exits 1.
+    #[error("the deployment failed ({code})")]
+    DeploymentFailed { code: String, json: Option<String> },
 }
 
 impl CliError {

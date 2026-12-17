@@ -124,6 +124,7 @@ async fn started(
             &format!("{app_path}/deployments/{}", id(dep)?),
             timeout,
             poll,
+            json,
         )
         .await?;
     }
@@ -151,6 +152,7 @@ async fn wait_for(
     path: &str,
     timeout: Duration,
     poll: Duration,
+    json: bool,
 ) -> Result<Value, CliError> {
     let timed_out = || CliError::Failed("timed out waiting for the deployment".into());
     let start = Instant::now();
@@ -179,7 +181,10 @@ async fn wait_for(
                     "succeeded" => return Ok(v),
                     "failed" => {
                         let code = v["deployment"]["error_code"].as_str().unwrap_or("unknown");
-                        return Err(CliError::Failed(format!("the deployment failed ({code})")));
+                        return Err(CliError::DeploymentFailed {
+                            code: code.to_string(),
+                            json: json.then(|| format!("{v}\n")),
+                        });
                     }
                     _ => {}
                 }
