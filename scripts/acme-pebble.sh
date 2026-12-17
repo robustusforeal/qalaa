@@ -90,7 +90,9 @@ before="$(sha256sum "$dir/certs/$host/fullchain.pem")"
 # proof that a second pass ran, then check that it ordered nothing.
 status_stamp() { stat -c %y "$dir/status.json"; }
 first_stamp="$(status_stamp)"
-second_pass_ran() { [ "$(status_stamp)" != "$first_stamp" ]; }
+# A pass writes the file twice when it orders (pending, then the result), so a new stamp alone
+# can be the mid-pass write: also require the host to be valid again.
+second_pass_ran() { [ "$(status_stamp)" != "$first_stamp" ] && status_valid; }
 wait_for "a second pass rewriting the status file" 90 second_pass_ran
 after="$(sha256sum "$dir/certs/$host/fullchain.pem")"
 [ "$before" = "$after" ] || fail "the certificate was replaced on the second pass"
