@@ -29,7 +29,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{
     alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
@@ -155,6 +155,19 @@ pub async fn mode_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    // The mode covers every app of the server, so a user limited to some apps may not set it.
+    if a.info.scope.is_limited() {
+        audit(
+            &st,
+            who(a),
+            actions::AUTHZ_DENIED,
+            &resource,
+            Outcome::Denied,
+            serde_json::json!({ "needed": "ServerWide" }),
+        )
+        .await;
+        return forbidden(cx.locale);
+    }
     let (mode, entrypoint) = match validate_mode(&f) {
         Ok(v) => v,
         Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),

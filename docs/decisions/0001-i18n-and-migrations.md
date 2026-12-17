@@ -31,6 +31,6 @@ Considered: Diesel migrations (tied to Diesel), refinery (fewer features around 
 
 ## Consequences
 
-- Adding a language means adding one JSON file, one `Locale` variant and one row in `LOCALES` (plus its baseline file).
+- Adding a language means adding one JSON file, one `Locale` variant, an entry in `Locale::ALL`, its `Locale::index` number matching its row in `LOCALES`, and its baseline file. See `docs/translating.md`.
 - No plural or interpolation support yet; keep strings simple.
 - Migrations are forward-only and must be backward compatible (expand, then contract).

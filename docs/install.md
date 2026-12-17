@@ -152,6 +152,8 @@ The complete Caddyfile of a server, with the line the panel gives you and nothin
 import /home/deploy/.qalaa/proxy/Caddyfile
 ```
 
+The panel shows the `import` line with the home folder `/home/<ssh user>` (`/root` for root). If the SSH user's home is elsewhere, use that folder instead; the panel writes under `~/.qalaa/proxy` of whatever the home is.
+
 The generated file has one site block per verified domain:
 
 ```
@@ -172,6 +174,7 @@ or add `networks: [qalaa]` to its Compose service, with `qalaa` declared `extern
 
 Things to know about this mode:
 
+- The panel writes the files with mode 600 (owner only). Caddy or Traefik has to run as the SSH user of the server (or as root) to read them; for another user, grant it read access to the `~/.qalaa/proxy` folder with a group or an ACL that survives rewriting, since a plain `chmod` is undone by the next change.
 - Only plain routes are written. Passwords, allow and block lists, rate limits, maintenance pages, HSTS and redirects are features of `qalaa-proxy`. Applying is refused, with a message, while a domain of that server uses one, so a host is never served without its rule.
 - The panel still checks drift: it compares `routes.json` with the version it applied and the `Caddyfile` with what that version renders to. A change in either shows as drift, and applying repairs it. An apply that changes nothing writes nothing.
 - Switching a server back to "The managed proxy" stops writing the `Caddyfile`; the old file stays where it is.
@@ -190,7 +193,6 @@ http:
       entryPoints:
         - "websecure"
       service: "qalaa_app_example_com"
-      tls: {}
   services:
     qalaa_app_example_com:
       loadBalancer:
@@ -204,13 +206,15 @@ Add this block to the static configuration of Traefik (the page shows it with yo
 entryPoints:
   websecure:
     address: ":443"
+    http:
+      tls: {}
 providers:
   file:
     directory: /home/deploy/.qalaa/proxy
     watch: true
 ```
 
-The file provider loads only `.yml`, `.yaml` and `.toml` files, so `routes.json` beside it is ignored. The routers carry `tls: {}`; the certificate resolver, if you use one, is part of your own static configuration, and Qalaa writes no certificate settings. The rules of the Caddy section apply in the same way: plain routes only, the same drift check, and no rewrite when nothing changed.
+The file provider loads only `.yml`, `.yaml` and `.toml` files, so `routes.json` beside it is ignored. The routers carry no `tls` section, so they inherit the TLS settings of the entrypoint: keep `http.tls` on the entrypoint as shown, and put the certificate resolver, if you use one, under it (`http.tls.certResolver`). Qalaa writes no certificate settings. The rules of the Caddy section apply in the same way: plain routes only, the same drift check, and no rewrite when nothing changed.
 ## Put the panel behind HTTPS
 
 The panel speaks plain HTTP on `127.0.0.1:3000`. Put a TLS reverse proxy in front of it. With Caddy, which gets the certificate by itself, `/etc/caddy/Caddyfile` is:

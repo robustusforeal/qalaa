@@ -44,9 +44,40 @@ pub fn switcher(l: Locale, path: &str, query: &[(String, String)]) -> String {
     )
 }
 
+/// Plain links to `?lang=xx` for the public status page, which may carry no form (its policy
+/// is `form-action 'none'`). The current language is marked.
+pub fn links(l: Locale) -> String {
+    let items: String = Locale::ALL
+        .iter()
+        .map(|o| {
+            format!(
+                " <a href=\"?lang={code}\" lang=\"{code}\" hreflang=\"{code}\"{cur}>{name}</a>",
+                code = o.code(),
+                cur = if *o == l {
+                    " aria-current=\"true\""
+                } else {
+                    ""
+                },
+                name = esc(o.endonym()),
+            )
+        })
+        .collect();
+    format!("<p><small>{items}</small></p>")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_public_links_name_every_language_and_hold_no_form() {
+        let h = links(Locale::En);
+        for o in Locale::ALL {
+            assert!(h.contains(&format!("href=\"?lang={}\"", o.code())), "{h}");
+        }
+        assert!(h.contains("hreflang=\"en\" aria-current=\"true\""));
+        assert!(!h.contains("<form"));
+    }
 
     #[test]
     fn every_language_is_listed_by_its_own_name_and_the_current_one_is_selected() {

@@ -81,7 +81,7 @@ pub fn hint(l: Locale, ssh_user: &str, mode: ReverseProxy, entrypoint: &str) -> 
 /// because only `.yml`, `.yaml` and `.toml` files are loaded.
 fn traefik_static(dir: &str, entrypoint: &str) -> String {
     format!(
-        "entryPoints:\n  {entrypoint}:\n    address: \":443\"\nproviders:\n  file:\n    directory: {dir}\n    watch: true\n"
+        "entryPoints:\n  {entrypoint}:\n    address: \":443\"\n    http:\n      tls: {{}}\nproviders:\n  file:\n    directory: {dir}\n    watch: true\n"
     )
 }
 
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn traefik_shows_the_static_block_with_the_entrypoint() {
         let h = hint(Locale::En, "deploy", ReverseProxy::Traefik, "edge");
-        assert!(h.contains("  edge:\n    address: &quot;:443&quot;"));
+        assert!(h.contains("  edge:\n    address: &quot;:443&quot;\n    http:\n      tls: {}"));
         assert!(h.contains("directory: /home/deploy/.qalaa/proxy"));
         assert!(h.contains("watch: true"));
     }

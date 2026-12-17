@@ -277,12 +277,8 @@ fn link_html(l: &Link, locale: Locale, now: Option<&str>) -> String {
     )
 }
 
-/// The whole sidebar for a signed-in user. It begins with `SIDE_MARK`.
-pub fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &str) -> String {
-    render_with(locale, role, path, &[], setup_left, csrf)
-}
-
-/// Like `render`, and the language form keeps these query pairs of the page.
+/// The whole sidebar for a signed-in user. It begins with `SIDE_MARK`. The language form
+/// keeps `query`, the other query pairs of the page.
 pub fn render_with(
     locale: Locale,
     role: Role,
@@ -367,6 +363,10 @@ pub async fn script_get() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &str) -> String {
+        render_with(locale, role, path, &[], setup_left, csrf)
+    }
     use std::collections::HashSet;
 
     fn hrefs() -> Vec<&'static str> {

@@ -90,6 +90,9 @@ async fn restore<R: Runtime>(rt: &R, prev: &ConfigRow, mode: ReverseProxy, entry
     let _ = rt.write_file(CONFIG_PATH, prev.json.as_bytes()).await;
     if let Some(path) = mode.derived_path()
         && let Ok(cfg) = RouteConfig::parse(&prev.json)
+        // The previous routes may carry rules an external proxy cannot enforce: leave that
+        // file alone rather than put an unprotected copy of them in front of it.
+        && first_unsupported(&cfg).is_none()
         && let Some(text) = mode.render(&cfg, entrypoint)
     {
         let _ = rt.write_file(path, text.as_bytes()).await;

@@ -138,7 +138,7 @@ pub fn render_traefik(cfg: &RouteConfig, entrypoint: &str) -> String {
     for r in &routes {
         let n = name_of(r);
         out.push_str(&format!(
-            "    {n}:\n      rule: \"Host(`{}`)\"\n      entryPoints:\n        - \"{entry}\"\n      service: \"{n}\"\n      tls: {{}}\n",
+            "    {n}:\n      rule: \"Host(`{}`)\"\n      entryPoints:\n        - \"{entry}\"\n      service: \"{n}\"\n",
             r.host.as_str()
         ));
     }

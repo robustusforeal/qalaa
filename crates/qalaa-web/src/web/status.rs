@@ -108,7 +108,7 @@ pub fn render_public(l: Locale, p: &PublicPage) -> String {
         dir = l.dir(),
         title = esc(&p.title),
         note = esc(&t(l, "status.note")),
-        switch = super::lang_switch::switcher(l, "", &[]),
+        switch = super::lang_switch::links(l),
     )
 }
 
