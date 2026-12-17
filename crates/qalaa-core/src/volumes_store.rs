@@ -84,10 +84,15 @@ pub async fn add(
     if paths.iter().any(|p| paths_overlap(p, path)) {
         return Ok(AddOutcome::Overlap);
     }
+    let volume = docker_name(&app_name, name);
+    // Managed databases own every `qalaa-db-*` volume (see `database::volume_name`).
+    if volume.starts_with("qalaa-db-") {
+        return Ok(AddOutcome::Taken);
+    }
     let inserted = sqlx::query(
         "INSERT INTO app_volumes (volume, app_id, name, mount_path) VALUES ($1, $2, $3, $4)",
     )
-    .bind(docker_name(&app_name, name))
+    .bind(volume)
     .bind(app)
     .bind(name)
     .bind(path)
@@ -122,12 +127,23 @@ pub async fn remove(pool: &PgPool, app: Uuid, name: &str) -> Result<bool, sqlx::
 }
 
 /// Deletes the app row (its volume rows and everything else follow by cascade). False when
-/// the app is already gone.
-pub async fn delete_app(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM apps WHERE id = $1")
-        .bind(app)
-        .execute(pool)
-        .await?
-        .rows_affected()
+/// the app is gone, a deploy is pending or running, or the serving container is not
+/// `container` any more (a deploy finished while the server was being cleaned): the caller
+/// must then not report the app as deleted.
+pub async fn delete_app(
+    pool: &PgPool,
+    app: Uuid,
+    container: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "DELETE FROM apps WHERE id = $1 AND current_container IS NOT DISTINCT FROM $2
+         AND NOT EXISTS (SELECT 1 FROM deployments
+                         WHERE app_id = $1 AND status IN ('pending', 'running'))",
+    )
+    .bind(app)
+    .bind(container)
+    .execute(pool)
+    .await?
+    .rows_affected()
         == 1)
 }

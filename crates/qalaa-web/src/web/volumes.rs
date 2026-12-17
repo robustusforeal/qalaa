@@ -408,8 +408,22 @@ pub async fn delete_post(
         .await;
         return page_with(StatusCode::BAD_GATEWAY, "volumes.delete.failed");
     }
-    match volumes_store::delete_app(&st.pool, id).await {
-        Ok(_) => {
+    // Conditional on the container and on no running deploy: if a deploy started or finished
+    // while the server was cleaned, nothing is deleted and the operator retries.
+    match volumes_store::delete_app(&st.pool, id, app.current_container.as_deref()).await {
+        Ok(false) => {
+            audit(
+                &st,
+                who(a),
+                actions::APP_DELETE,
+                &resource,
+                Outcome::Failure,
+                detail,
+            )
+            .await;
+            page_with(StatusCode::CONFLICT, "volumes.delete.busy")
+        }
+        Ok(true) => {
             audit(
                 &st,
                 who(a),

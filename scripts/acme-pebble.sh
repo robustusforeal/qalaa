@@ -65,7 +65,7 @@ status_valid() {
 }
 
 served_matches_file() {
-  served="$(echo | openssl s_client -connect "$https" -servername "$host" 2> /dev/null \
+  served="$(echo | timeout 5 openssl s_client -connect "$https" -servername "$host" 2> /dev/null \
     | openssl x509 -noout -fingerprint -sha256 2> /dev/null || true)"
   stored="$(openssl x509 -in "$dir/certs/$host/fullchain.pem" -noout -fingerprint -sha256)"
   [ -n "$served" ] && [ "$served" = "$stored" ]
@@ -86,8 +86,12 @@ wait_for "the HTTPS listener serving the new certificate for SNI $host" 30 serve
 [ "$(stored_count)" = "1" ] || fail "expected one issued certificate, got $(stored_count)"
 before="$(sha256sum "$dir/certs/$host/fullchain.pem")"
 
-# The loop wakes every 30 s. After one more pass nothing may have been ordered again.
-sleep 40
+# The loop wakes every 30 s and rewrites the status file on each pass. Wait for that rewrite as
+# proof that a second pass ran, then check that it ordered nothing.
+status_stamp() { stat -c %y "$dir/status.json"; }
+first_stamp="$(status_stamp)"
+second_pass_ran() { [ "$(status_stamp)" != "$first_stamp" ]; }
+wait_for "a second pass rewriting the status file" 90 second_pass_ran
 after="$(sha256sum "$dir/certs/$host/fullchain.pem")"
 [ "$before" = "$after" ] || fail "the certificate was replaced on the second pass"
 [ "$(stored_count)" = "1" ] || fail "a second pass ordered another certificate"

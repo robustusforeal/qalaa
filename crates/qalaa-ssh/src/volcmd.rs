@@ -40,7 +40,7 @@ impl SshDocker {
     /// not exist is not an error.
     pub async fn volume_remove(&self, volume: &str) -> Result<(), RuntimeError> {
         match self.run(&volume_rm(volume)?).await {
-            Err(e) if e.to_string().contains("No such volume") => Ok(()),
+            Err(e) if e.to_string().to_lowercase().contains("no such volume") => Ok(()),
             other => other.map(drop),
         }
     }

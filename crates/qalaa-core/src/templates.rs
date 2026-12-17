@@ -326,8 +326,9 @@ mod tests {
             assert!(!e.password_var().is_empty(), "{e:?} secret variable");
             assert!(crate::database::volume_name("x").starts_with("qalaa-db-"));
         }
-        // 7 app templates and 3 databases: a small catalogue, as the page promises.
-        assert!((6..=10).contains(&(TEMPLATES.len() + Engine::ALL.len())));
+        // 8 app templates and 3 databases: still a small catalogue. The bound is only a
+        // sanity range, not a UI limit.
+        assert!((6..=12).contains(&(TEMPLATES.len() + Engine::ALL.len())));
     }
 
     #[test]

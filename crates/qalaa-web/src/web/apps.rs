@@ -399,6 +399,16 @@ pub async fn new_post(
     let resource = format!("app:{id}");
     match outcome {
         Ok(CreateOutcome::Created) => {
+            // A template's volumes are part of the app: without them it would run with no
+            // data directory, so a failure undoes the creation (no deploy exists yet).
+            if let Some(tpl) = v.template
+                && !add_template_volumes(&st, who(a), id, tpl).await
+            {
+                if let Err(e) = volumes_store::delete_app(&st.pool, id, None).await {
+                    tracing::error!("app {id} left behind after a volume failure: {e}");
+                }
+                return again(StatusCode::CONFLICT, "volumes.conflict.taken");
+            }
             let keys: Vec<&str> = v.env.iter().map(|(k, _)| k.as_str()).collect();
             audit(
                 &st,
@@ -415,9 +425,6 @@ pub async fn new_post(
             if let Err(e) = app_env::record_names(&st.pool, id, &keys).await {
                 tracing::error!("env names of app {id} not recorded: {e}");
             }
-            if let Some(tpl) = v.template {
-                add_template_volumes(&st, who(a), id, tpl).await;
-            }
             redirect(&format!("/apps/{id}"))
         }
         Ok(CreateOutcome::DuplicateName) => again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
@@ -431,14 +438,14 @@ pub async fn new_post(
     }
 }
 
-/// Creates the volumes a template asks for. A failure is logged and audited, never silent:
-/// the app exists, so the operator can add the volume by hand from its page.
+/// Creates the volumes a template asks for. A failure is logged and audited, never silent,
+/// and stops at the first one. True when every volume exists.
 async fn add_template_volumes(
     st: &AppState,
     actor: Option<(Uuid, Role)>,
     id: Uuid,
     tpl: &Template,
-) {
+) -> bool {
     for (name, path) in tpl.volumes {
         let outcome = volumes_store::add(&st.pool, id, name, path).await;
         let ok = matches!(outcome, Ok(AddOutcome::Added));
@@ -458,7 +465,11 @@ async fn add_template_volumes(
             serde_json::json!({ "name": name, "path": path, "template": tpl.id }),
         )
         .await;
+        if !ok {
+            return false;
+        }
     }
+    true
 }
 
 // ---- detail ----------------------------------------------------------------

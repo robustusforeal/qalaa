@@ -141,8 +141,14 @@ async fn deleting_the_app_removes_its_volume_rows() {
             .unwrap(),
         AddOutcome::Added
     );
-    assert!(volumes_store::delete_app(&pool, app).await.unwrap());
-    assert!(!volumes_store::delete_app(&pool, app).await.unwrap());
+    // A serving container the caller did not know about blocks the delete.
+    assert!(
+        !volumes_store::delete_app(&pool, app, Some("other"))
+            .await
+            .unwrap()
+    );
+    assert!(volumes_store::delete_app(&pool, app, None).await.unwrap());
+    assert!(!volumes_store::delete_app(&pool, app, None).await.unwrap());
     assert!(volumes_store::list(&pool, app).await.unwrap().is_empty());
     drop_server(&pool, server).await;
 }
