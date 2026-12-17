@@ -7,15 +7,16 @@
 //! <dir>/certs/<host>/privkey.pem   private key (mode 600)
 //! ```
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qalaa_core::proxy_config::Hostname;
 
 use crate::files::write_atomic;
 
-/// Let's Encrypt certificates last 90 days. Renewing at 60 leaves a month for retries.
-pub const RENEW_AFTER: Duration = Duration::from_secs(60 * 24 * 3600);
+/// A certificate with this long or less left is renewed, which leaves a month for retries.
+pub const RENEW_BEFORE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 #[derive(Debug, Clone)]
 pub struct CertDir {
@@ -73,19 +74,82 @@ impl CertDir {
         Ok(())
     }
 
-    /// When the certificate was written, or `None` if there is none.
-    pub fn issued_at(&self, host: &str) -> Option<SystemTime> {
-        let chain = self.chain_file(host).ok()?;
+    /// The validity dates of the stored leaf certificate, or `None` if there is no key, no
+    /// chain, or the chain cannot be read. No file time is looked at.
+    pub fn validity(&self, host: &str) -> Option<Validity> {
         self.key_file(host).ok()?.metadata().ok()?;
-        chain.metadata().ok()?.modified().ok()
+        leaf_validity(&std::fs::read(self.chain_file(host).ok()?).ok()?)
     }
 
+    /// A missing or unreadable certificate is issued again; a readable one is renewed when
+    /// it has `RENEW_BEFORE` or less left.
     pub fn needs_issue(&self, host: &str, now: SystemTime) -> bool {
-        match self.issued_at(host) {
-            None => true,
-            Some(t) => now.duration_since(t).is_ok_and(|age| age >= RENEW_AFTER),
-        }
+        self.validity(host)
+            .is_none_or(|v| v.not_after <= epoch(now) + RENEW_BEFORE.as_secs())
     }
+
+    /// Deletes the directory (key and chain) of every host that is not in `keep`. Only real
+    /// directories named like a host are touched, so a stray file or a link is left alone.
+    /// Returns the host names removed.
+    pub fn remove_unlisted<'a>(&self, keep: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let keep: HashSet<String> = keep
+            .into_iter()
+            .filter_map(|h| Hostname::parse(h).ok())
+            .map(|h| h.as_str().to_owned())
+            .collect();
+        let Ok(entries) = std::fs::read_dir(self.root.join("certs")) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            if !is_dir || Hostname::parse(&name).is_err() || keep.contains(&name) {
+                continue;
+            }
+            match std::fs::remove_dir_all(entry.path()) {
+                Ok(()) => removed.push(name),
+                Err(e) => tracing::error!("certificate directory of {name} not removed: {e}"),
+            }
+        }
+        removed
+    }
+}
+
+/// Validity of a certificate, seconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validity {
+    pub not_before: u64,
+    pub not_after: u64,
+}
+
+/// Reads notBefore and notAfter of the first (leaf) certificate of a PEM chain.
+pub fn leaf_validity(chain_pem: &[u8]) -> Option<Validity> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(chain_pem).ok()?;
+    let cert = pem.parse_x509().ok()?;
+    let v = cert.validity();
+    Some(Validity {
+        not_before: u64::try_from(v.not_before.timestamp()).ok()?,
+        not_after: u64::try_from(v.not_after.timestamp()).ok()?,
+    })
+}
+
+fn epoch(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A self-signed certificate for `host` valid from 2030-01-01 to 2030-04-01.
+/// Returns (chain pem, key pem).
+#[cfg(test)]
+pub(crate) fn test_pem(host: &str) -> (String, String) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap();
+    params.not_before = rcgen::date_time_ymd(2030, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2030, 4, 1);
+    let cert = params.self_signed(&key).unwrap();
+    (cert.pem(), key.serialize_pem())
 }
 
 #[cfg(test)]
@@ -117,20 +181,54 @@ mod tests {
         );
     }
 
+    /// `days` before the certificate's notAfter (negative: after it).
+    fn days_left(v: Validity, days: i64) -> SystemTime {
+        let end = UNIX_EPOCH + Duration::from_secs(v.not_after);
+        let d = Duration::from_secs(days.unsigned_abs() * 86_400);
+        if days >= 0 { end - d } else { end + d }
+    }
+
     #[test]
-    fn a_missing_cert_needs_issuing_and_a_fresh_one_does_not() {
+    fn renewal_follows_the_certificate_expiry_with_thirty_days_left() {
         let d = scratch_dir("certs");
         let c = CertDir::new(&d);
-        let now = SystemTime::now();
-        assert!(c.needs_issue("a.example.com", now));
+        let h = "a.example.com";
+        assert!(c.needs_issue(h, SystemTime::now()), "missing");
+        let (chain, key) = test_pem(h);
+        c.store(h, &chain, &key).unwrap();
+        let v = c.validity(h).unwrap();
+        assert_eq!(v.not_after - v.not_before, 90 * 86_400);
+        assert!(!c.needs_issue(h, days_left(v, 45)));
+        assert!(c.needs_issue(h, days_left(v, 20)));
+        assert!(c.needs_issue(h, days_left(v, -1)));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_chain_is_issued_again() {
+        let d = scratch_dir("certsbad");
+        let c = CertDir::new(&d);
         c.store("a.example.com", "CHAIN", "KEY").unwrap();
-        assert!(!c.needs_issue("a.example.com", now));
-        assert!(!c.needs_issue("a.example.com", now + RENEW_AFTER - Duration::from_secs(60)));
-        assert!(c.needs_issue("a.example.com", now + RENEW_AFTER + Duration::from_secs(60)));
-        assert_eq!(
-            std::fs::read_to_string(c.chain_file("a.example.com").unwrap()).unwrap(),
-            "CHAIN"
-        );
+        assert!(c.validity("a.example.com").is_none());
+        assert!(c.needs_issue("a.example.com", SystemTime::now()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_host_that_left_the_config_loses_its_directory_and_the_others_stay() {
+        let d = scratch_dir("certsgc");
+        let c = CertDir::new(&d);
+        for h in ["live.example.com", "gone.example.com"] {
+            let (chain, key) = test_pem(h);
+            c.store(h, &chain, &key).unwrap();
+        }
+        std::fs::write(d.join("certs").join("stray.txt"), "x").unwrap();
+        let removed = c.remove_unlisted(["LIVE.example.com"]);
+        assert_eq!(removed, vec!["gone.example.com".to_owned()]);
+        assert!(!d.join("certs").join("gone.example.com").exists());
+        assert!(c.validity("live.example.com").is_some());
+        assert!(d.join("certs").join("stray.txt").exists());
+        assert!(c.remove_unlisted(["live.example.com"]).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

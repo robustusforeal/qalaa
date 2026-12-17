@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use qalaa_core::auth::token::{ct_eq, hash_token, new_token};
@@ -155,6 +155,14 @@ fn harden(resp: &mut Response) {
     );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
+    );
+    h.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
         header::REFERRER_POLICY,
         // not no-referrer: Chromium then sends `Origin: null` on same-origin form POSTs.
         HeaderValue::from_static("same-origin"),
@@ -295,6 +303,13 @@ mod tests {
             "default-src 'none'; script-src 'self'"
         );
         assert_eq!(own.headers()[header::X_FRAME_OPTIONS], "DENY");
+        for r in [&plain, &own] {
+            assert_eq!(
+                r.headers()["permissions-policy"],
+                "camera=(), microphone=(), geolocation=(), payment=()"
+            );
+            assert_eq!(r.headers()["cross-origin-opener-policy"], "same-origin");
+        }
     }
 
     #[test]

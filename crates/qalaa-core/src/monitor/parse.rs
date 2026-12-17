@@ -376,16 +376,23 @@ mod tests {
 
     #[test]
     fn certificate_days_come_from_the_proxy_status_file() {
-        let issued = 1_700_000_000u64;
+        let expires = 1_700_000_000u64;
         let out = format!(
             "@@proxy\n{{\"config_version\":3,\"certs\":[\
-             {{\"host\":\"a.example.com\",\"state\":\"valid\",\"issued_at\":{issued},\"error\":null}},\
-             {{\"host\":\"b.example.com\",\"state\":\"pending\",\"issued_at\":null,\"error\":null}}]}}\n"
+             {{\"host\":\"a.example.com\",\"state\":\"valid\",\"issued_at\":1,\"expires_at\":{expires},\"error\":null}},\
+             {{\"host\":\"b.example.com\",\"state\":\"pending\",\"issued_at\":null,\"expires_at\":null,\"error\":null}}]}}\n"
         );
-        let now = i64::try_from(issued).unwrap() + 80 * 86_400;
+        let now = i64::try_from(expires).unwrap() - 10 * 86_400;
         let v = parse_snapshot(&out, now);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].entity, Entity::Tls("a.example.com".into()));
         assert!((v[0].value - 10.0).abs() < 1e-9, "{}", v[0].value);
+    }
+
+    #[test]
+    fn an_old_status_file_without_expiry_gives_no_certificate_sample() {
+        let out = "@@proxy\n{\"config_version\":3,\"certs\":[\
+                   {\"host\":\"a.example.com\",\"state\":\"valid\",\"issued_at\":1700000000,\"error\":null}]}\n";
+        assert!(parse_snapshot(out, 1_700_000_000).is_empty());
     }
 }

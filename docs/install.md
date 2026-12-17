@@ -187,6 +187,31 @@ To check the setup, open a log page and press **Follow**, then make the app writ
 
 There is no automatic downgrade. To go back, restore the database backup and install the older version.
 
+## Recover a locked-out account
+
+Two-factor sign-in is required for every role. If the only Owner loses the phone and the recovery codes, nobody inside the panel can reset them. The way back is a command on the panel host, which already holds the database:
+
+```
+# script install: root reads the private env file, then the command runs as the qalaa user
+sudo sh -c 'set -a; . /etc/qalaa/qalaa.env; set +a; exec runuser -u qalaa -- qalaa-web reset-2fa --user NAME'
+# Docker
+docker exec qalaa qalaa-web reset-2fa --user NAME
+```
+
+It needs `QALAA_DATABASE_URL` (or the `_FILE` variant) in its environment, as above. The env file stays root-only (mode 600). For that user it:
+
+1. Clears the second factor and deletes the recovery codes and every session. The password, role and history are kept.
+2. Writes a system audit row (`user.2fa_reset`) in the same transaction, so a reset that cannot be recorded does not happen and the command reports an error. The token is never written to the log.
+3. Prints a one-time recovery token. Hand it to the user over a channel you trust.
+
+The user opens `/recover` on the panel, enters the token, and sets up the authenticator app again. That page only starts the same enrol session the setup token and an invite start, so a password alone still cannot choose a second factor. The token works once, expires after one hour, and a new run replaces an older token. Using it is also written to the audit log.
+
+What it cannot do:
+
+- It is not available from the web. Whoever can run it on the host (and reach the database) can lock out any account, so protect the host as you protect the database.
+- It does not reset the password. If the password is lost as well, the command does not help.
+- It does not recover the secret key or an unreadable database. See [Back up the key](#back-up-the-key).
+
 ## Uninstall
 
 ```

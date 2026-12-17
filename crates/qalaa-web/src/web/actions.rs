@@ -1,6 +1,8 @@
 //! Audit action names. Kept apart from UI text on purpose.
 
 pub const SETUP_OWNER: &str = "setup.owner_created";
+pub const USER_2FA_RESET: &str = "user.2fa_reset";
+pub const RECOVER_ENROL: &str = "user.recover_enrol";
 pub const LOGIN_SUCCESS: &str = "login.success";
 pub const LOGIN_FAILURE: &str = "login.failure";
 pub const LOGIN_RATE_LIMITED: &str = "login.rate_limited";

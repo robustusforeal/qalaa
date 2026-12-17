@@ -155,20 +155,53 @@ pub async fn start_session(
 ) -> Result<String, ()> {
     let id = new_token().map_err(|_| ())?;
     let csrf = new_token().map_err(|_| ())?;
+    revoke_previous(st, previous).await?;
+    store::create_session(&st.pool, &hash_token(&id), user, stage, &csrf)
+        .await
+        .map_err(|e| tracing::error!("create session failed: {e}"))?;
+    Ok(session_cookie(st, &id))
+}
+
+/// `start_session` for a full session right after a second-factor check. It fails when the
+/// user's factor was reset meanwhile, so a sign-in in flight cannot outlive the reset.
+pub async fn start_factor_session(
+    st: &AppState,
+    user: Uuid,
+    previous: Option<&Authed>,
+) -> Result<String, ()> {
+    let id = new_token().map_err(|_| ())?;
+    let csrf = new_token().map_err(|_| ())?;
+    revoke_previous(st, previous).await?;
+    match store::create_factor_session(&st.pool, &hash_token(&id), user, &csrf).await {
+        Ok(true) => Ok(session_cookie(st, &id)),
+        Ok(false) => {
+            tracing::warn!("session refused: the second factor was reset during sign-in");
+            Err(())
+        }
+        Err(e) => {
+            tracing::error!("create session failed: {e}");
+            Err(())
+        }
+    }
+}
+
+async fn revoke_previous(st: &AppState, previous: Option<&Authed>) -> Result<(), ()> {
     if let Some(p) = previous {
         store::revoke_session(&st.pool, &p.id_hash)
             .await
             .map_err(|e| tracing::error!("revoke failed: {e}"))?;
     }
-    store::create_session(&st.pool, &hash_token(&id), user, stage, &csrf)
-        .await
-        .map_err(|e| tracing::error!("create session failed: {e}"))?;
-    Ok(cookie(
+    Ok(())
+}
+
+/// The cookie that carries the session id `id`.
+pub fn session_cookie(st: &AppState, id: &str) -> String {
+    cookie(
         SESSION_COOKIE,
-        &id,
+        id,
         st.cfg.cookie_secure,
         st.cfg.absolute_timeout.as_secs(),
-    ))
+    )
 }
 
 pub fn clear_session_cookie(st: &AppState) -> String {

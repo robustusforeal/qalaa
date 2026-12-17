@@ -100,12 +100,8 @@ pub fn cutoffs(now: i64) -> Cutoffs {
     }
 }
 
-/// Let's Encrypt certificates last 90 days.
-// shortcut: the end date is the issue time plus 90 days, not read from the certificate.
-// Upgrade when the proxy can serve certificates from another CA.
-const CERT_LIFETIME_SECS: i64 = 90 * 86_400;
-
-/// Days left on every valid certificate named in the proxy's `status.json`.
+/// Days left on every valid certificate named in the proxy's `status.json`, from the
+/// certificate's own expiry date. A status file without `expires_at` gives no sample.
 pub fn proxy_tls_samples(status_json: &str, now: i64) -> Vec<(String, f64)> {
     use crate::proxy_config::{CertState, ProxyStatus};
     let Some(status) = ProxyStatus::parse(status_json) else {
@@ -116,8 +112,7 @@ pub fn proxy_tls_samples(status_json: &str, now: i64) -> Vec<(String, f64)> {
         .into_iter()
         .filter(|c| c.state == CertState::Valid && c.host.len() <= 253)
         .filter_map(|c| {
-            let issued = i64::try_from(c.issued_at?).ok()?;
-            let left = issued + CERT_LIFETIME_SECS - now;
+            let left = i64::try_from(c.expires_at?).ok()? - now;
             Some((c.host, left as f64 / 86_400.0))
         })
         .collect()

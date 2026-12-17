@@ -71,6 +71,7 @@ use axum::routing::{get, post};
 
 pub use alerts::Alerts;
 pub use appearance::load as load_appearance;
+pub use auth::reset_second_factor;
 pub use ctx::{Authed, Ctx, cookie, origin_ok, pick_ip};
 pub use state::{AppState, Config};
 
@@ -101,6 +102,7 @@ pub fn routes() -> Router<AppState> {
         .route("/home", get(home::get))
         .route("/home/dismiss", post(home::dismiss_post))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
+        .route("/recover", get(auth::recover_get).post(auth::recover_post))
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/login/oidc", get(oidc_login::start_get))
         .route("/login/oidc/callback", get(oidc_login::callback_get))

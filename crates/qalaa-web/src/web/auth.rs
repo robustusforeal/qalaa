@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{
     audit, clear_session_cookie, internal, nav, need_enrol, need_pending, not_found,
-    pending_target, start_session, who, with_cookies,
+    pending_target, session_cookie, start_factor_session, start_session, who, with_cookies,
 };
 use super::ctx::Ctx;
 use super::html::{alert, esc, field, form, page, redirect, submit};
@@ -327,6 +327,139 @@ pub async fn setup_post(
     }
 }
 
+// ---- recovery of a locked-out account --------------------------------------
+
+/// How long the token printed by `qalaa-web reset-2fa` can be used.
+const RECOVERY_TTL_SECS: f64 = 3600.0;
+
+/// `qalaa-web reset-2fa --user NAME`, run on the panel host. Clears the user's second factor,
+/// recovery codes and sessions, writes a system audit row, and returns the one-time token
+/// that starts an enrol session on `/recover`. The password is not touched and cannot
+/// enrol a factor by itself.
+pub async fn reset_second_factor(pool: &sqlx::PgPool, username: &str) -> Result<String, String> {
+    let username = normalize_username(username).map_err(|_| "not a valid username".to_owned())?;
+    let token = qalaa_core::auth::token::new_token().map_err(|_| "no random token".to_owned())?;
+    // The audit row commits with the reset: if it cannot be written nothing changes.
+    let reset = store::reset_second_factor(
+        pool,
+        &username,
+        &hash_token(&token),
+        RECOVERY_TTL_SECS,
+        actions::USER_2FA_RESET,
+    )
+    .await
+    .map_err(|e| format!("database error, nothing was changed: {e}"))?;
+    if reset.is_none() {
+        return Err(format!("no user named '{username}'"));
+    }
+    Ok(token)
+}
+
+#[derive(Deserialize)]
+pub struct RecoverForm {
+    token: String,
+}
+
+fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
+    let l = cx.locale;
+    let inner = format!(
+        "<p>{}</p>{}{}{}",
+        esc(&t(l, "account_recover.intro")),
+        error_key.map(|k| alert(l, k)).unwrap_or_default(),
+        field(
+            l,
+            "account_recover.token",
+            "token",
+            "password",
+            "",
+            "required autocomplete=\"off\""
+        ),
+        submit(l, "account_recover.submit"),
+    );
+    page(
+        l,
+        status,
+        "account_recover.title",
+        &nav(cx),
+        &form("/recover", &cx.csrf, &inner),
+    )
+}
+
+pub async fn recover_get(Extension(cx): Extension<Ctx>) -> Response {
+    recover_page(&cx, StatusCode::OK, None)
+}
+
+/// Trades a one-time recovery token for an enrol-stage session, the same session the setup
+/// token and an invite start. It never signs anyone in: the user still enrols a new factor.
+pub async fn recover_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<RecoverForm>,
+) -> Response {
+    // Per client only. The token is 256 random bits, so guessing is hopeless, and a shared
+    // key would let any visitor lock a real recovery out. A bad token keeps its slot.
+    let ik = format!("recover-ip:{}", cx.ip);
+    if st.ip_limiter.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
+        return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
+    }
+    let (Ok(id_token), Ok(csrf)) = (
+        qalaa_core::auth::token::new_token(),
+        qalaa_core::auth::token::new_token(),
+    ) else {
+        st.ip_limiter.refund(&ik);
+        return internal(cx.locale);
+    };
+    // Token and session are stored together: a failed insert leaves the token unspent.
+    let redeemed = store::redeem_enrol_token(
+        &st.pool,
+        &hash_token(f.token.trim()),
+        &hash_token(&id_token),
+        &csrf,
+    )
+    .await;
+    match redeemed {
+        Ok(Some(id)) => {
+            st.ip_limiter.refund(&ik);
+            if let Some(p) = cx.session.as_ref()
+                && let Err(e) = store::revoke_session(&st.pool, &p.id_hash).await
+            {
+                tracing::error!("revoke failed: {e}");
+            }
+            audit(
+                &st,
+                None,
+                actions::RECOVER_ENROL,
+                "users",
+                Outcome::Success,
+                serde_json::json!({ "user": id.to_string() }),
+            )
+            .await;
+            with_cookies(redirect("/2fa/enrol"), &[session_cookie(&st, &id_token)])
+        }
+        Ok(None) => {
+            audit(
+                &st,
+                None,
+                actions::RECOVER_ENROL,
+                "users",
+                Outcome::Failure,
+                serde_json::json!({}),
+            )
+            .await;
+            recover_page(
+                &cx,
+                StatusCode::UNAUTHORIZED,
+                Some("account_recover.bad_token"),
+            )
+        }
+        Err(e) => {
+            st.ip_limiter.refund(&ik);
+            tracing::error!("recovery token check failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
 // ---- login -----------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -487,7 +620,7 @@ pub async fn verify_post(
                 serde_json::json!({}),
             )
             .await;
-            match start_session(&st, a.info.user_id, Stage::Full, Some(a)).await {
+            match start_factor_session(&st, a.info.user_id, Some(a)).await {
                 Ok(c) => with_cookies(redirect("/"), &[c]),
                 Err(()) => internal(cx.locale),
             }
@@ -706,7 +839,7 @@ pub async fn enrol_post(
         serde_json::json!({}),
     )
     .await;
-    let cookie = match start_session(&st, user.id, Stage::Full, Some(a)).await {
+    let cookie = match start_factor_session(&st, user.id, Some(a)).await {
         Ok(c) => c,
         Err(()) => return internal(cx.locale),
     };

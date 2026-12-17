@@ -17,7 +17,7 @@ mod server {
         pool: &sqlx::PgPool,
         vault: &SecretBox,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if !Config::from_env().demo {
+        if !Config::from_env()?.demo {
             return Err("demo-seed needs QALAA_DEMO=1".into());
         }
         if !demo::seed::is_demo_database(pool).await? {
@@ -30,17 +30,39 @@ mod server {
         Ok(())
     }
 
+    /// `qalaa-web reset-2fa --user NAME`: the way back in for an account that lost its phone
+    /// and its recovery codes. Run on the panel host, which holds the database. Clears that
+    /// user's second factor, recovery codes and sessions, writes an audit row, and prints a
+    /// one-time token for `/recover`.
+    async fn reset_2fa(user: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let url = Secret::load("QALAA_DATABASE_URL")?;
+        let pool = qalaa_core::db::connect(&url).await?;
+        qalaa_core::db::migrate(&pool).await?;
+        let token = web::reset_second_factor(&pool, user).await?;
+        println!(
+            "Two-factor sign-in of '{user}' was cleared. Its recovery codes and sessions were deleted.\n\
+             Recovery token (works once, valid for one hour):\n\n  {token}\n\n\
+             Give it to the user. They open /recover on the panel, enter it, and set up the authenticator app again."
+        );
+        Ok(())
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Cli {
         Run,
         PrintVersion,
         PrintHelp,
+        Reset2fa(String),
         Unknown(String),
     }
 
-    /// Reads the first argument only. Pure, so it needs no environment and no database.
+    /// Reads the arguments. Pure, so it needs no environment and no database.
     pub(super) fn parse_args(args: &[String]) -> Cli {
         match args.first().map(String::as_str) {
+            Some("reset-2fa") => match args {
+                [_, flag, user] if flag.as_str() == "--user" => Cli::Reset2fa(user.clone()),
+                _ => Cli::Unknown("reset-2fa (usage: reset-2fa --user NAME)".into()),
+            },
             None | Some("demo-seed") => Cli::Run,
             Some("--version" | "-V") => Cli::PrintVersion,
             Some("--help" | "-h") => Cli::PrintHelp,
@@ -53,6 +75,10 @@ Qalaa panel: a self-hosted web panel for deploying and watching apps on your own
 
 Usage: qalaa-web [--version | --help]
        qalaa-web demo-seed
+       qalaa-web reset-2fa --user NAME
+
+reset-2fa clears the second factor of a locked-out user and prints a one-time token for
+/recover. Run it on the panel host. See docs/install.md.
 
 Listens on QALAA_BIND (default 127.0.0.1:3000).
 
@@ -64,8 +90,10 @@ See docs/configuration.md for everything else.";
 
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut reset_user = None;
         match parse_args(&args) {
             Cli::Run => {}
+            Cli::Reset2fa(user) => reset_user = Some(user),
             Cli::PrintVersion => {
                 println!("qalaa-web {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -84,6 +112,10 @@ See docs/configuration.md for everything else.";
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .init();
 
+        if let Some(user) = reset_user {
+            return reset_2fa(&user).await;
+        }
+
         let url = Secret::load("QALAA_DATABASE_URL")?;
         // 32 random bytes, base64. From the environment or QALAA_SECRET_KEY_FILE, never argv.
         let vault = SecretBox::from_secret(&Secret::load("QALAA_SECRET_KEY")?)?;
@@ -98,7 +130,7 @@ See docs/configuration.md for everything else.";
         // Loopback by default: put a TLS proxy in front before exposing the panel.
         let bind = std::env::var("QALAA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
         let addr: SocketAddr = bind.parse()?;
-        let cfg = Config::from_env();
+        let cfg = Config::from_env()?;
         cfg.validate(addr)?;
 
         if cfg.demo {
@@ -186,6 +218,18 @@ mod tests {
     fn flags_are_told_apart_before_anything_is_read() {
         assert_eq!(parse_args(&args(&[])), Cli::Run);
         assert_eq!(parse_args(&args(&["demo-seed"])), Cli::Run);
+        assert_eq!(
+            parse_args(&args(&["reset-2fa", "--user", "boss"])),
+            Cli::Reset2fa("boss".into())
+        );
+        for bad in [
+            &["reset-2fa"][..],
+            &["reset-2fa", "boss"],
+            &["reset-2fa", "--user"],
+            &["reset-2fa", "--user", "a", "b"],
+        ] {
+            assert!(matches!(parse_args(&args(bad)), Cli::Unknown(_)), "{bad:?}");
+        }
         assert_eq!(parse_args(&args(&["--version"])), Cli::PrintVersion);
         assert_eq!(parse_args(&args(&["-V"])), Cli::PrintVersion);
         assert_eq!(parse_args(&args(&["--help"])), Cli::PrintHelp);

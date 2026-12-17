@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt,
@@ -14,7 +14,7 @@ use instant_acme::{
 };
 use qalaa_core::proxy_config::{CertState, CertStatus, ProxyStatus};
 
-use crate::certs::CertDir;
+use crate::certs::{CertDir, Validity};
 use crate::files::write_atomic;
 use crate::routes::RouteStore;
 
@@ -165,10 +165,6 @@ async fn order(
     Ok((chain, key))
 }
 
-fn epoch(t: SystemTime) -> u64 {
-    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 /// Per-host results, turned into the file the panel reads.
 #[derive(Default)]
 pub struct Board {
@@ -177,13 +173,20 @@ pub struct Board {
 }
 
 impl Board {
-    fn set(&mut self, host: &str, state: CertState, issued_at: Option<u64>, error: Option<String>) {
+    fn set(
+        &mut self,
+        host: &str,
+        state: CertState,
+        validity: Option<Validity>,
+        error: Option<String>,
+    ) {
         self.hosts.insert(
             host.to_owned(),
             CertStatus {
                 host: host.to_owned(),
                 state,
-                issued_at,
+                issued_at: validity.map(|v| v.not_before),
+                expires_at: validity.map(|v| v.not_after),
                 error,
             },
         );
@@ -201,9 +204,9 @@ impl Board {
         self.set(host, CertState::Failed, None, Some(why));
     }
 
-    pub fn valid(&mut self, host: &str, issued_at: SystemTime) {
+    pub fn valid(&mut self, host: &str, validity: Validity) {
         self.last_failure.remove(host);
-        self.set(host, CertState::Valid, Some(epoch(issued_at)), None);
+        self.set(host, CertState::Valid, Some(validity), None);
     }
 
     pub fn pending(&mut self, host: &str) {
@@ -248,11 +251,18 @@ pub async fn run(
         let active = store.current();
         let mut hosts: Vec<String> = active.hosts().map(str::to_owned).collect();
         hosts.sort();
+        // Version 0 means no route file has been loaded yet: that is not "no hosts", so
+        // nothing is deleted until a real config is active.
+        if active.version() > 0 {
+            for host in dir.remove_unlisted(hosts.iter().map(String::as_str)) {
+                tracing::info!("certificate removed for {host}: no longer in the route config");
+            }
+        }
         let now_sys = SystemTime::now();
         for host in &hosts {
             if !dir.needs_issue(host, now_sys) {
-                if let Some(t) = dir.issued_at(host) {
-                    board.valid(host, t);
+                if let Some(v) = dir.validity(host) {
+                    board.valid(host, v);
                 }
                 continue;
             }
@@ -287,7 +297,14 @@ pub async fn run(
                     Ok(()) => {
                         tracing::info!("certificate stored for {host}");
                         on_issued(host);
-                        board.valid(host, SystemTime::now());
+                        match dir.validity(host) {
+                            Some(v) => board.valid(host, v),
+                            None => board.failed(
+                                host,
+                                Instant::now(),
+                                "stored certificate cannot be read".into(),
+                            ),
+                        }
                     }
                     Err(e) => board.failed(host, Instant::now(), format!("store: {e}")),
                 },
@@ -305,6 +322,11 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const V: Validity = Validity {
+        not_before: 1_900_000_000,
+        not_after: 1_907_776_000,
+    };
 
     #[test]
     fn challenge_token_is_the_part_before_the_dot() {
@@ -331,7 +353,7 @@ mod tests {
         b.failed("a.example.com", t0, "boom".into());
         assert!(!b.may_try("a.example.com", t0 + Duration::from_secs(60)));
         assert!(b.may_try("a.example.com", t0 + RETRY_AFTER_FAILURE));
-        b.valid("a.example.com", SystemTime::now());
+        b.valid("a.example.com", V);
         assert!(b.may_try("a.example.com", t0));
     }
 
@@ -351,8 +373,9 @@ mod tests {
         let d = crate::files::scratch_dir("status");
         let dir = CertDir::new(&d);
         let mut b = Board::default();
-        b.valid("a.example.com", SystemTime::now());
+        b.valid("a.example.com", V);
         let s = b.snapshot(3, &["a.example.com".to_owned()]);
+        assert_eq!(s.certs[0].expires_at, Some(V.not_after));
         write_status(&dir, &s);
         let text = std::fs::read_to_string(dir.status_file()).unwrap();
         assert_eq!(ProxyStatus::parse(&text), Some(s));

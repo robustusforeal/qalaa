@@ -56,20 +56,36 @@ impl SniCerts {
     }
 
     /// (Re)loads one host's certificate from the volume. A broken file keeps the old one.
+    /// A host that is no longer routed is not loaded (an order that finished after its host
+    /// was removed must not bring the key back), and the route check runs under the same
+    /// lock as the insert so `reload_all` cannot interleave between them.
     pub fn reload(&self, host: &str) {
         match load(&self.dir, host) {
             Ok(l) => {
-                self.loaded
+                let mut loaded = self
+                    .loaded
                     .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(host.to_owned(), Arc::new(l));
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if self.store.current().route(host).is_some() {
+                    loaded.insert(host.to_owned(), Arc::new(l));
+                } else {
+                    loaded.remove(host);
+                    tracing::info!("certificate for {host} not loaded: host is no longer routed");
+                }
             }
             Err(e) => tracing::warn!("certificate for {host} not loaded: {e}"),
         }
     }
 
+    /// Loads every active host and drops the loaded certificate of any host that left the
+    /// config, so its key no longer stays in memory and its name no longer gets an answer.
     pub fn reload_all(&self) {
-        for h in self.store.current().hosts() {
+        let active = self.store.current();
+        self.loaded
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|h, _| active.route(h).is_some());
+        for h in active.hosts() {
             self.reload(h);
         }
     }
@@ -102,5 +118,64 @@ impl TlsAccept for SniCerts {
         if let Err(e) = set {
             tracing::error!("certificate for {name} could not be set: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::certs::test_pem;
+    use crate::files::scratch_dir;
+
+    fn routes(version: u64, hosts: &[&str]) -> String {
+        let r: Vec<String> = hosts
+            .iter()
+            .map(|h| format!(r#"{{"host":"{h}","upstream":"web:80"}}"#))
+            .collect();
+        format!(r#"{{"version":{version},"routes":[{}]}}"#, r.join(","))
+    }
+
+    #[test]
+    fn a_removed_host_loses_its_directory_and_stops_being_served() {
+        let d = scratch_dir("tlsgc");
+        let dir = CertDir::new(&d);
+        let store = Arc::new(RouteStore::new());
+        let sni = SniCerts::new(dir.clone(), store.clone());
+        for h in ["live.example.com", "gone.example.com"] {
+            let (chain, key) = test_pem(h);
+            dir.store(h, &chain, &key).unwrap();
+        }
+        store.load_text(&routes(1, &["live.example.com", "gone.example.com"]));
+        sni.reload_all();
+        assert!(sni.get("live.example.com").is_some() && sni.get("gone.example.com").is_some());
+
+        store.load_text(&routes(2, &["live.example.com"]));
+        sni.reload_all();
+        let removed = dir.remove_unlisted(store.current().hosts());
+        assert_eq!(removed, vec!["gone.example.com".to_owned()]);
+        assert!(sni.get("gone.example.com").is_none());
+        assert!(sni.get("live.example.com").is_some());
+        assert!(
+            dir.chain_file("gone.example.com")
+                .is_ok_and(|p| !p.exists())
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_order_finishing_after_its_host_left_does_not_bring_the_key_back() {
+        let d = scratch_dir("tlslate");
+        let dir = CertDir::new(&d);
+        let store = Arc::new(RouteStore::new());
+        let sni = SniCerts::new(dir.clone(), store.clone());
+        let (chain, key) = test_pem("late.example.com");
+        dir.store("late.example.com", &chain, &key).unwrap();
+        store.load_text(&routes(1, &["other.example.com"]));
+        sni.reload("late.example.com");
+        assert!(sni.get("late.example.com").is_none());
+        store.load_text(&routes(2, &["late.example.com"]));
+        sni.reload("late.example.com");
+        assert!(sni.get("late.example.com").is_some());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
