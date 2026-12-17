@@ -203,6 +203,7 @@ pub fn field_err(
         "<p><label>{label}<br><input type=\"{kind}\" name=\"{name}\" value=\"{value}\" {extra}{attrs}></label>{msg}</p>",
         label = label_text(locale, label_key, extra),
         value = esc(value),
+        name = esc(name),
     )
 }
 
@@ -211,6 +212,7 @@ pub fn textarea(locale: Locale, label_key: &str, name: &str, value: &str, extra:
         "<p><label>{label}<br><textarea name=\"{name}\" rows=\"6\" cols=\"60\" {extra}>{value}</textarea></label></p>",
         label = label_text(locale, label_key, extra),
         value = esc(value),
+        name = esc(name),
     )
 }
 
