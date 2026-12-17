@@ -439,7 +439,9 @@ mod tests {
         let lower = format!("sha256:{}", "ab01".repeat(16));
         assert!(check_digest(&lower).is_ok());
         let upper = lower.to_uppercase().replace("SHA256", "sha256");
-        let e = check_digest(&upper).unwrap_err();
+        let Err(e) = check_digest(&upper) else {
+            panic!("an upper case digest must be refused");
+        };
         assert!(e.to_string().contains("lower case"), "{e}");
         assert_eq!(e.exit_code(), 2);
     }
