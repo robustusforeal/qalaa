@@ -186,8 +186,18 @@ jobs:
           set -eu
           docker run -d --name challtestsrv --network host "$CHALLTESTSRV_IMAGE" \
             -defaultIPv4 127.0.0.1 -defaultIPv6 "" -http01 "" -https01 "" -tlsalpn01 "" -doh ""
+          # Without an order profile Pebble picks one at random, and its "shortlived" profile
+          # makes a certificate the proxy rightly renews on the next pass. Keep only the 90 day
+          # default profile so the run is the same every time.
+          docker create --name pebble-cfg "$PEBBLE_IMAGE" > /dev/null
+          docker cp pebble-cfg:/test/config/pebble-config.json "$RUNNER_TEMP/pebble-config.json"
+          docker rm pebble-cfg > /dev/null
+          jq -e '.pebble.profiles = {default: .pebble.profiles.default}' \
+            "$RUNNER_TEMP/pebble-config.json" > "$RUNNER_TEMP/pebble-one-profile.json"
+          chmod 644 "$RUNNER_TEMP/pebble-one-profile.json"
           docker run -d --name pebble --network host \
             -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
+            -v "$RUNNER_TEMP/pebble-one-profile.json:/test/config/pebble-config.json:ro" \
             "$PEBBLE_IMAGE" -config test/config/pebble-config.json -dnsserver 127.0.0.1:8053
           docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble.minica.pem"
           n=0
