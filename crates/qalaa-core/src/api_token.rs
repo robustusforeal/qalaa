@@ -92,7 +92,8 @@ pub async fn find_for_auth(
 ) -> Result<Option<AuthToken>, sqlx::Error> {
     let Some(r) = sqlx::query(
         "SELECT t.id, t.user_id, t.role, u.role AS user_role, u.app_limit, t.token_hash,
-                (t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now())) AS usable
+                (t.revoked_at IS NULL AND u.disabled_at IS NULL
+                 AND (t.expires_at IS NULL OR t.expires_at > now())) AS usable
          FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = $1",
     )
     .bind(hash.as_slice())

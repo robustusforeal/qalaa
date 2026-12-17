@@ -29,7 +29,7 @@ pub(super) fn ip_key(cx: &Ctx) -> String {
     format!("ip:{}", cx.ip)
 }
 
-fn user_key(username: &str) -> String {
+pub(super) fn user_key(username: &str) -> String {
     let u: String = username
         .trim()
         .to_ascii_lowercase()
@@ -330,7 +330,7 @@ pub async fn setup_post(
 // ---- recovery of a locked-out account --------------------------------------
 
 /// How long the token printed by `qalaa-web reset-2fa` can be used.
-const RECOVERY_TTL_SECS: f64 = 3600.0;
+pub(super) const RECOVERY_TTL_SECS: f64 = 3600.0;
 
 /// `qalaa-web reset-2fa --user NAME`, run on the panel host. Clears the user's second factor,
 /// recovery codes and sessions, writes a system audit row, and returns the one-time token
@@ -506,8 +506,10 @@ pub async fn login_post(
             return internal(cx.locale);
         }
     };
+    // A disabled account fails exactly like a wrong password, after the same hashing work.
+    let disabled = user.as_ref().is_some_and(|u| u.disabled);
     let ok = match &user {
-        Some(u) => password::verify(&f.password, &u.password_hash),
+        Some(u) => password::verify(&f.password, &u.password_hash) && !u.disabled,
         None => {
             password::verify_dummy(&f.password);
             false
@@ -522,7 +524,7 @@ pub async fn login_post(
             actions::LOGIN_FAILURE,
             "login",
             Outcome::Failure,
-            serde_json::json!({ "account": account, "stage": "password" }),
+            serde_json::json!({ "account": account, "stage": "password", "disabled": disabled }),
         )
         .await;
         return login_page(&st, &cx, StatusCode::UNAUTHORIZED, Some("login.error")).await;

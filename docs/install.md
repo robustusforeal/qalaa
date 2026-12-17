@@ -206,7 +206,19 @@ It needs `QALAA_DATABASE_URL` (or the `_FILE` variant) in its environment, as ab
 
 The user opens `/recover` on the panel, enters the token, and sets up the authenticator app again. That page only starts the same enrol session the setup token and an invite start, so a password alone still cannot choose a second factor. The token works once, expires after one hour, and a new run replaces an older token. Using it is also written to the audit log.
 
-What it cannot do:
+### Reset another user's second factor from the panel
+
+An Owner can do the same for any Admin or Viewer on the Users page ("Reset two-factor"). It asks the Owner to confirm with a password or code first (valid for five minutes, as for the terminal), clears the factor, recovery codes and sessions of that user, and shows the one-time token once. The user enters it on `/recover`. The audit row `user.2fa_reset` names the Owner and the target user. The Owner account is refused here, including your own: for an Owner use the host command above.
+
+### Disable a user
+
+The Users page also has "Disable" and "Enable". A disabled user keeps the account, the role and every audit row, but cannot sign in by password, invitation, recovery token or company sign-in. Disabling ends the user's sessions and revokes their API tokens (enabling does not bring the tokens back). The Owner account cannot be disabled. The audit rows are `user.disable` and `user.enable`.
+
+### Change your own password
+
+Any signed-in user can open "Password" in the sidebar (`/settings/password`) and enter the current password, the new one twice and a fresh two-factor code. A wrong password or code gives the same message as a failed sign-in and counts toward the same rate limit. On success every other session of that user ends, and `user.password_change` is written to the audit log (never the passwords).
+
+What the host command cannot do:
 
 - It is not available from the web. Whoever can run it on the host (and reach the database) can lock out any account, so protect the host as you protect the database.
 - It does not reset the password. If the password is lost as well, the command does not help.

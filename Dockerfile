@@ -27,6 +27,10 @@ COPY --from=build /src/target/release/qalaa-proxy /usr/local/bin/qalaa-proxy
 # interfaces, and the published port should still sit behind a TLS proxy.
 ENV QALAA_BIND=0.0.0.0:3000
 EXPOSE 3000
+# The image has no shell and no curl, so the panel checks itself: the flag asks GET /healthz on
+# QALAA_BIND. When this image runs the proxy instead, turn the check off (--no-healthcheck).
+HEALTHCHECK --interval=30s --timeout=8s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/qalaa-web", "--healthcheck"]
 # Non-root user of the distroless image (uid 65532).
 USER nonroot
 ENTRYPOINT ["/usr/local/bin/qalaa-web"]

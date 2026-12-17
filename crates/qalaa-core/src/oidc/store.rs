@@ -218,16 +218,19 @@ pub async fn find_user_by_email(
     pool: &PgPool,
     email: &str,
 ) -> Result<Option<Existing>, sqlx::Error> {
-    let Some(r) = sqlx::query("SELECT id, role FROM users WHERE email = $1")
-        .bind(email)
-        .fetch_optional(pool)
-        .await?
+    let Some(r) = sqlx::query(
+        "SELECT id, role, disabled_at IS NOT NULL AS disabled FROM users WHERE email = $1",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await?
     else {
         return Ok(None);
     };
     Ok(Some(Existing {
         id: r.try_get("id")?,
         role: role_col(&r, "role")?,
+        disabled: r.try_get("disabled")?,
     }))
 }
 

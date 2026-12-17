@@ -25,6 +25,12 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_PUBLIC_URL` | no | none | Address of the panel, such as `https://qalaa.example.com`, used for the link inside alert mail. |
 | `RUST_LOG` | no | `info` | Log filter in the standard `tracing` syntax, for example `info` or `qalaa_web=debug`. |
 
+## Health check
+
+`GET /healthz` needs no cookie and sets none. It answers `200` with `{"status":"ok"}` when a trivial database query works, and `503` with `{"status":"unavailable"}` otherwise. It shows no version and no host name.
+
+`qalaa-web --healthcheck` calls that route on `QALAA_BIND` (a wildcard address such as `0.0.0.0` is checked on loopback) and exits `0` on a 200 answer and `1` otherwise. It reads no database URL and no key. The Docker image uses it as its `HEALTHCHECK`, because the image has no shell and no curl.
+
 Secrets are never passed as command line arguments. The `_FILE` forms exist so a secret can live in a root-only file or a container secret instead of the process environment.
 
 Session lifetimes are fixed in code, not configurable: 30 minutes idle, 12 hours absolute, invitations valid for 72 hours.

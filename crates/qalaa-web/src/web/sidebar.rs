@@ -206,6 +206,13 @@ static GROUPS: [Group; 4] = [
                 needs: None,
                 also: &[],
             },
+            Link {
+                href: "/settings/password",
+                key: "nav.password",
+                icon: "M6 11h12v9H6zM8 11V8a4 4 0 1 1 8 0v3",
+                needs: None,
+                also: &[],
+            },
         ],
     },
 ];
@@ -405,6 +412,7 @@ mod tests {
             "/settings/appearance",
             "/settings/tokens",
             "/settings/sessions",
+            "/settings/password",
             "/home",
             "/databases",
         ] {
@@ -469,6 +477,7 @@ mod tests {
             "/backups",
             "/monitoring",
             "/settings/sessions",
+            "/settings/password",
         ] {
             assert!(h.contains(&format!("href=\"{shown}\"")), "{shown}");
         }
