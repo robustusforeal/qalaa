@@ -8,7 +8,7 @@
 
 use sqlx::{PgPool, Row};
 
-use super::webhook::{AlertEvent, UrlError, parse_url};
+use super::webhook::{AlertEvent, UrlError, is_public_ip, parse_url};
 use crate::auth::AuthError;
 use crate::auth::crypto::SecretBox;
 
@@ -79,7 +79,13 @@ impl ChannelError {
 /// and the topic. The public-address check still runs before every delivery.
 fn ntfy_parts(secret: &str) -> Result<(String, String), ChannelError> {
     let s = secret.trim();
-    parse_url(s).map_err(ChannelError::Url)?;
+    let parsed = parse_url(s).map_err(ChannelError::Url)?;
+    // A private or loopback address (or a name for one) is refused at save time too.
+    if parsed.host.eq_ignore_ascii_case("localhost")
+        || parsed.literal.is_some_and(|ip| !is_public_ip(ip))
+    {
+        return Err(ChannelError::Url(UrlError::Private));
+    }
     let rest = s.strip_prefix("https://").unwrap_or_default();
     let (authority, topic) = rest.split_once('/').unwrap_or((rest, ""));
     let topic_ok = (1..=64).contains(&topic.len())

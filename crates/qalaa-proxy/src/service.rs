@@ -43,6 +43,7 @@ fn request_host(req: &RequestHeader) -> String {
 
 async fn respond(
     session: &mut Session,
+    hsts: Option<&str>,
     status: u16,
     content_type: &'static str,
     body: String,
@@ -53,6 +54,9 @@ async fn respond(
     h.insert_header("Content-Length", body.len().to_string())?;
     for (k, v) in extra {
         h.insert_header(*k, v.as_str())?;
+    }
+    if let Some(v) = hsts {
+        h.insert_header("Strict-Transport-Security", v)?;
     }
     session.write_response_header(Box::new(h), false).await?;
     session
@@ -112,6 +116,12 @@ impl ProxyHttp for QalaaProxy {
             &self.limiter,
             std::time::Instant::now(),
         );
+        // Answers made here (redirect, auth, rate limit, maintenance) carry HSTS too, on HTTPS only.
+        let hsts = if matches!(self.listener, Listener::Https) {
+            hsts_value(&self.store.current(), &host, false)
+        } else {
+            None
+        };
         if matches!(d, Decision::Authenticate { .. }) {
             // Argon2 takes tens of milliseconds: keep it off the async workers.
             let cache = self.auth_cache.clone();
@@ -130,11 +140,16 @@ impl ProxyHttp for QalaaProxy {
                 return Ok(false);
             }
             Decision::Authenticate { .. } => unreachable_decision(session).await?,
-            Decision::Health(body) => respond(session, 200, "application/json", body, &[]).await?,
-            Decision::Challenge(ka) => respond(session, 200, "text/plain", ka, &[]).await?,
+            Decision::Health(body) => {
+                respond(session, hsts.as_deref(), 200, "application/json", body, &[]).await?
+            }
+            Decision::Challenge(ka) => {
+                respond(session, hsts.as_deref(), 200, "text/plain", ka, &[]).await?
+            }
             Decision::Redirect(to) => {
                 respond(
                     session,
+                    hsts.as_deref(),
                     301,
                     "text/plain",
                     String::new(),
@@ -143,29 +158,77 @@ impl ProxyHttp for QalaaProxy {
                 .await?
             }
             Decision::NotFound => {
-                respond(session, 404, "text/plain", "not found\n".into(), &[]).await?
+                respond(
+                    session,
+                    hsts.as_deref(),
+                    404,
+                    "text/plain",
+                    "not found\n".into(),
+                    &[],
+                )
+                .await?
             }
             Decision::Forbidden => {
-                respond(session, 403, "text/plain", "forbidden\n".into(), &[]).await?
+                respond(
+                    session,
+                    hsts.as_deref(),
+                    403,
+                    "text/plain",
+                    "forbidden\n".into(),
+                    &[],
+                )
+                .await?
             }
             Decision::Unauthorized => {
                 let h = [("WWW-Authenticate", AUTH_CHALLENGE.to_owned())];
-                respond(session, 401, "text/plain", "unauthorized\n".into(), &h).await?
+                respond(
+                    session,
+                    hsts.as_deref(),
+                    401,
+                    "text/plain",
+                    "unauthorized\n".into(),
+                    &h,
+                )
+                .await?
             }
             Decision::TooManyRequests => {
                 let h = [("Retry-After", AUTH_FAILURE_WINDOW.as_secs().to_string())];
-                respond(session, 429, "text/plain", "too many attempts\n".into(), &h).await?
+                respond(
+                    session,
+                    hsts.as_deref(),
+                    429,
+                    "text/plain",
+                    "too many attempts\n".into(),
+                    &h,
+                )
+                .await?
             }
             Decision::RateLimited { retry_after_secs } => {
                 let h = [("Retry-After", retry_after_secs.to_string())];
-                respond(session, 429, "text/plain", "too many requests\n".into(), &h).await?
+                respond(
+                    session,
+                    hsts.as_deref(),
+                    429,
+                    "text/plain",
+                    "too many requests\n".into(),
+                    &h,
+                )
+                .await?
             }
             Decision::Maintenance(html) => {
                 let h = [
                     ("Retry-After", RETRY_AFTER_SECS.to_string()),
                     ("Cache-Control", "no-store".to_owned()),
                 ];
-                respond(session, 503, "text/html; charset=utf-8", html, &h).await?
+                respond(
+                    session,
+                    hsts.as_deref(),
+                    503,
+                    "text/html; charset=utf-8",
+                    html,
+                    &h,
+                )
+                .await?
             }
         }
         Ok(true)
@@ -234,7 +297,15 @@ impl ProxyHttp for QalaaProxy {
 /// `finish_auth` never leaves `Authenticate` behind; if it somehow did, fail closed.
 async fn unreachable_decision(session: &mut Session) -> Result<()> {
     let h = [("WWW-Authenticate", AUTH_CHALLENGE.to_owned())];
-    respond(session, 401, "text/plain", "unauthorized\n".into(), &h).await
+    respond(
+        session,
+        None,
+        401,
+        "text/plain",
+        "unauthorized\n".into(),
+        &h,
+    )
+    .await
 }
 
 /// Where everything lives, from the environment.

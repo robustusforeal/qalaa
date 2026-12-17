@@ -842,7 +842,7 @@ mod tests {
             hsts: None,
             redirect: None,
         };
-        let c = RouteConfig::generate(2, &[e.clone()]).unwrap();
+        let c = RouteConfig::generate(2, std::slice::from_ref(&e)).unwrap();
         let back = RouteConfig::parse(&c.render()).unwrap();
         assert_eq!(back, c);
         // Changing only the rules is a change: the proxy must get a new version.
@@ -858,7 +858,10 @@ mod tests {
                 user: user.into(),
                 hash: hash.into(),
             });
-            assert!(RouteConfig::generate(1, &[e.clone()]).is_err(), "{user}");
+            assert!(
+                RouteConfig::generate(1, std::slice::from_ref(&e)).is_err(),
+                "{user}"
+            );
         }
         assert!(
             RouteConfig::parse(
@@ -975,7 +978,7 @@ mod tests {
         let b = with("b.example.com", None);
         assert!(RouteConfig::generate(1, &[a.clone(), b.clone()]).is_ok());
         // Missing target.
-        assert!(RouteConfig::generate(1, &[a.clone()]).is_err());
+        assert!(RouteConfig::generate(1, std::slice::from_ref(&a)).is_err());
         // To itself.
         assert!(RouteConfig::generate(1, &[with("a.example.com", Some("a.example.com"))]).is_err());
         // A loop and a chain.
@@ -994,7 +997,7 @@ mod tests {
         }
         let mut e = entry("a.example.com", "web-1", 80);
         e.access.hsts = Some(0);
-        assert!(RouteConfig::generate(1, &[e.clone()]).is_err());
+        assert!(RouteConfig::generate(1, std::slice::from_ref(&e)).is_err());
         e.access.hsts = Some(MAX_HSTS_AGE + 1);
         assert!(RouteConfig::generate(1, &[e]).is_err());
     }

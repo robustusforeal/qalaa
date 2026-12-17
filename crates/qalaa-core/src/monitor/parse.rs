@@ -88,9 +88,9 @@ fn loadavg_1m(line: &str) -> Option<f64> {
         return None;
     };
     let load = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
-    load(five)?;
-    load(fifteen)?;
-    procs.contains('/').then_some(())?;
+    if !procs.contains('/') || load(five).is_none() || load(fifteen).is_none() {
+        return None;
+    }
     load(one)
 }
 
