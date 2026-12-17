@@ -439,8 +439,9 @@ async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment(
     assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled'",
+        "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled' AND detail->>'account' = $1",
     )
+    .bind("pending1")
     .fetch_one(&e.pool)
     .await
     .unwrap();
@@ -768,4 +769,345 @@ async fn a_recovery_token_is_not_spent_when_its_session_cannot_be_stored() {
             .unwrap(),
         Some(id)
     );
+}
+
+/// Marks every cookie of the client as having just proved its user again.
+async fn reauth(e: &Env, c: &Client) {
+    for v in c.jar.values() {
+        store::mark_reauth(&e.pool, &hash_token(v)).await.unwrap();
+    }
+}
+
+/// The text inside the first `<code dir="ltr">` of a page.
+fn shown_token(body: &str) -> String {
+    let start = body.find("<code dir=\"ltr\">").unwrap() + "<code dir=\"ltr\">".len();
+    body[start..start + body[start..].find("</code>").unwrap()].to_owned()
+}
+
+async fn recovery_code_of(e: &Env, id: Uuid) -> String {
+    let code = totp::new_recovery_codes().unwrap().remove(0);
+    sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES ($1, $2)")
+        .bind(id)
+        .bind(totp::recovery_hash(&code).as_slice())
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    code
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
+    let e = env().await;
+    let (boss, bsecret) = make_user(&e, "boss", Role::Owner).await;
+    let (ada, asecret) = make_user(&e, "ada", Role::Admin).await;
+    let mut ada_c = full_login(&e, "ada", &asecret).await;
+    assert_eq!(ada_c.get("/").await.status, StatusCode::OK);
+    let g = qalaa_core::api_token::generate().unwrap();
+    qalaa_core::api_token::create(&e.pool, ada, "ci", Role::Admin, &g, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let usable = |e: &Env| {
+        let pool = e.pool.clone();
+        let hash = g.hash;
+        async move {
+            qalaa_core::api_token::find_for_auth(&pool, &hash)
+                .await
+                .unwrap()
+                .unwrap()
+                .usable
+        }
+    };
+    assert!(usable(&e).await);
+    // An account that never finished enrolling, for the invite path.
+    sqlx::query("INSERT INTO users (username, password_hash, role) VALUES ('bob', $1, 'viewer')")
+        .bind(password::hash(pw()).unwrap())
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let bob: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'bob'")
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+
+    let mut owner = full_login(&e, "boss", &bsecret).await;
+    owner.get("/users").await;
+    for id in [ada, bob] {
+        let r = owner.post(&format!("/users/{id}/disable"), &[]).await;
+        assert_eq!(r.location(), "/users");
+    }
+
+    // The session and the API token stop working at once.
+    assert_ne!(ada_c.get("/").await.status, StatusCode::OK);
+    assert!(!usable(&e).await);
+    // Password sign-in fails like a wrong password.
+    let mut c = Client::new(&e.state);
+    assert_eq!(c.login("ada", pw()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get("/2fa/verify").await.location(), "/login");
+    // No session can be started after the factor check, by a recovery token, or by an invite.
+    assert!(
+        !store::create_factor_session(&e.pool, &hash_token("late"), ada, "csrf")
+            .await
+            .unwrap()
+    );
+    // Any session kind (the OIDC and password paths use this one) is refused too.
+    assert!(
+        !store::create_session(
+            &e.pool,
+            &hash_token("late2"),
+            ada,
+            store::Stage::Full,
+            "csrf"
+        )
+        .await
+        .unwrap()
+    );
+    let token = qalaa_web::web::reset_second_factor(&e.pool, "ada")
+        .await
+        .unwrap();
+    c.get("/recover").await;
+    assert_eq!(
+        c.post("/recover", &[("token", &token)]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    store::create_invite(&e.pool, boss, Role::Viewer, &hash_token("inv"), 3600.0)
+        .await
+        .unwrap();
+    assert_eq!(
+        store::accept_invite(&e.pool, &hash_token("inv"), "bob", "phc-other")
+            .await
+            .unwrap(),
+        store::InviteOutcome::UsernameTaken
+    );
+    // The company sign-in sees the flag.
+    assert!(
+        qalaa_core::oidc::store::set_user_email(&e.pool, ada, Some("ada@corp.example"))
+            .await
+            .unwrap()
+    );
+    let found = qalaa_core::oidc::store::find_user_by_email(&e.pool, "ada@corp.example")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(found.disabled);
+
+    // The row and its audit trail stay; enabling lets the user in again, tokens stay revoked.
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE id = $1")
+        .bind(ada)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let r = owner.post(&format!("/users/{ada}/enable"), &[]).await;
+    assert_eq!(r.location(), "/users");
+    assert!(!usable(&e).await);
+    // The account is usable again (checked in the store: a password sign-in here would write a
+    // `not_enrolled` audit row, because the host reset above cleared the factor).
+    assert!(
+        !store::find_user(&e.pool, ada)
+            .await
+            .unwrap()
+            .unwrap()
+            .disabled
+    );
+
+    // The Owner can never be disabled, from the page or from the store.
+    assert!(!store::set_user_disabled(&e.pool, boss, true).await.unwrap());
+    let r = owner.post(&format!("/users/{boss}/disable"), &[]).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(owner.get("/").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_user_changes_their_own_password_and_other_sessions_end() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "ada", Role::Admin).await;
+    let mut c = full_login(&e, "ada", &secret).await;
+    // A second session of the same user.
+    assert!(
+        store::create_factor_session(&e.pool, &hash_token("other"), id, "csrf")
+            .await
+            .unwrap()
+    );
+    let new_pw = qalaa_core::auth::token::new_token().unwrap();
+    let code = recovery_code_of(&e, id).await;
+    assert_eq!(c.get("/settings/password").await.status, StatusCode::OK);
+
+    // A wrong current password, a wrong code and a mismatch change nothing.
+    let wrong = qalaa_core::auth::token::new_token().unwrap();
+    let r = c
+        .post(
+            "/settings/password",
+            &[
+                ("current", &wrong),
+                ("password", &new_pw),
+                ("confirm", &new_pw),
+                ("code", &code),
+            ],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = c
+        .post(
+            "/settings/password",
+            &[
+                ("current", pw()),
+                ("password", &new_pw),
+                ("confirm", &new_pw),
+                ("code", "not-a-code"),
+            ],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = c
+        .post(
+            "/settings/password",
+            &[
+                ("current", pw()),
+                ("password", &new_pw),
+                ("confirm", "different-password-1"),
+                ("code", &code),
+            ],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
+    assert!(password::verify(pw(), &u.password_hash));
+
+    // A hash that is no longer the stored one changes nothing and ends nothing.
+    assert_eq!(
+        store::change_password(&e.pool, id, "not-the-stored-hash", "phc-x", &[0u8; 32])
+            .await
+            .unwrap(),
+        None
+    );
+    let still: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(still, 2);
+
+    // The right ones change it and end the other session, not this one.
+    let r = c
+        .post(
+            "/settings/password",
+            &[
+                ("current", pw()),
+                ("password", &new_pw),
+                ("confirm", &new_pw),
+                ("code", &code),
+            ],
+        )
+        .await;
+    assert_eq!(r.location(), "/settings/password?changed=1");
+    let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
+    assert!(password::verify(&new_pw, &u.password_hash));
+    assert!(!password::verify(pw(), &u.password_hash));
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "only the session that changed the password is left");
+    assert_eq!(c.get("/").await.status, StatusCode::OK);
+    // The code worked once, and no password reached the audit log.
+    assert_eq!(
+        c.post(
+            "/settings/password",
+            &[
+                ("current", &new_pw),
+                ("password", pw()),
+                ("confirm", pw()),
+                ("code", &code),
+            ],
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    let logged: String = sqlx::query_scalar(
+        "SELECT string_agg(detail::text, ' ') FROM audit_log WHERE action = 'user.password_change'",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert!(!logged.contains(&new_pw) && !logged.contains(pw()));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
+    let e = env().await;
+    let (boss, bsecret) = make_user(&e, "boss", Role::Owner).await;
+    let (ada, asecret) = make_user(&e, "ada", Role::Admin).await;
+    let (vic, vsecret) = make_user(&e, "vic", Role::Viewer).await;
+    let enrolled = |id: Uuid| {
+        let pool = e.pool.clone();
+        async move {
+            store::find_user(&pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .totp_enrolled
+        }
+    };
+
+    // Admins and viewers cannot call the route.
+    for (name, secret) in [("ada", &asecret), ("vic", &vsecret)] {
+        let mut c = full_login(&e, name, secret).await;
+        c.get("/").await;
+        let r = c.post(&format!("/users/{vic}/reset-2fa"), &[]).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{name}");
+    }
+    assert!(enrolled(vic).await);
+
+    // The Owner is first asked to confirm, and nothing changes yet.
+    let mut owner = full_login(&e, "boss", &bsecret).await;
+    owner.get("/users").await;
+    let r = owner.post(&format!("/users/{vic}/reset-2fa"), &[]).await;
+    assert!(r.body.contains("/terminal/reauth"));
+    assert!(enrolled(vic).await);
+
+    // After the confirmation it clears the factor and the sessions and shows one token.
+    reauth(&e, &owner).await;
+    let r = owner.post(&format!("/users/{vic}/reset-2fa"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let token = shown_token(&r.body);
+    assert!(!enrolled(vic).await);
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(vic)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    // The database is shared with other tests (host resets write `system` rows): pick this one.
+    let (kind, detail): (String, String) = sqlx::query_as(
+        "SELECT actor_kind, detail::text FROM audit_log
+         WHERE action = 'user.2fa_reset' AND detail->>'user' = $1 AND actor_id = $2",
+    )
+    .bind(vic.to_string())
+    .bind(boss.to_string())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "user");
+    assert!(detail.contains(&vic.to_string()) && !detail.contains(&token));
+    // The token starts the usual enrol session.
+    let mut c = Client::new(&e.state);
+    c.get("/recover").await;
+    assert_eq!(
+        c.post("/recover", &[("token", &token)]).await.location(),
+        "/2fa/enrol"
+    );
+
+    // Never an Owner account, not even the caller's own, and never a missing user.
+    for target in [boss, Uuid::new_v4()] {
+        let r = owner.post(&format!("/users/{target}/reset-2fa"), &[]).await;
+        assert_eq!(r.status, StatusCode::CONFLICT);
+    }
+    assert!(enrolled(boss).await);
+    assert!(enrolled(ada).await);
 }

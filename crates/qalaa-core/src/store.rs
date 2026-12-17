@@ -21,6 +21,8 @@ pub struct UserRow {
     pub totp_secret_enc: Option<Vec<u8>>,
     pub totp_enrolled: bool,
     pub totp_last_step: i64,
+    /// Switched off by an Owner: no sign-in path accepts the account.
+    pub disabled: bool,
 }
 
 fn user_of(r: &PgRow) -> Result<UserRow, sqlx::Error> {
@@ -32,6 +34,7 @@ fn user_of(r: &PgRow) -> Result<UserRow, sqlx::Error> {
         totp_secret_enc: r.try_get("totp_secret_enc")?,
         totp_enrolled: r.try_get("enrolled")?,
         totp_last_step: r.try_get("totp_last_step")?,
+        disabled: r.try_get("disabled")?,
     })
 }
 
@@ -39,7 +42,8 @@ macro_rules! user_select {
     ($tail:literal) => {
         concat!(
             "SELECT id, username, password_hash, role, totp_secret_enc, ",
-            "totp_enrolled_at IS NOT NULL AS enrolled, totp_last_step FROM users ",
+            "totp_enrolled_at IS NOT NULL AS enrolled, totp_last_step, ",
+            "disabled_at IS NOT NULL AS disabled FROM users ",
             $tail
         )
     };
@@ -83,11 +87,13 @@ pub struct UserListItem {
     pub scope: AppScope,
     /// Links the account to a company sign-in. Optional.
     pub email: Option<String>,
+    pub disabled: bool,
 }
 
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error> {
     sqlx::query(
-        "SELECT id, username, role, app_limit, email, totp_enrolled_at IS NOT NULL AS enrolled \
+        "SELECT id, username, role, app_limit, email, totp_enrolled_at IS NOT NULL AS enrolled, \
+                disabled_at IS NOT NULL AS disabled \
          FROM users ORDER BY username",
     )
     .fetch_all(pool)
@@ -101,9 +107,77 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>, sqlx::Error>
             totp_enrolled: r.try_get("enrolled")?,
             scope: AppScope::from_column(r.try_get("app_limit")?),
             email: r.try_get("email")?,
+            disabled: r.try_get("disabled")?,
         })
     })
     .collect()
+}
+
+/// Switches a non-owner account off or on. Switching off ends the user's sessions, one-time
+/// tokens and API tokens in the same transaction; the row and everything that points at it
+/// stay. The Owner row is never touched. Repeating a switch is harmless. Returns false if no
+/// such non-owner user exists.
+pub async fn set_user_disabled(
+    pool: &PgPool,
+    id: Uuid,
+    disabled: bool,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let query = if disabled {
+        "UPDATE users SET disabled_at = COALESCE(disabled_at, now()) \
+         WHERE id = $1 AND role <> 'owner'"
+    } else {
+        "UPDATE users SET disabled_at = NULL WHERE id = $1 AND role <> 'owner'"
+    };
+    let n = sqlx::query(query)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if n == 1 && disabled {
+        for sql in [
+            "DELETE FROM sessions WHERE user_id = $1",
+            "DELETE FROM enrol_tokens WHERE user_id = $1",
+            "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+        ] {
+            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(n == 1)
+}
+
+/// Replaces the user's password hash and ends every session except `keep` (the one that
+/// asked for the change). `old_hash` is the hash the caller verified: the update applies only
+/// if it is still the stored one, so a password changed meanwhile is never overwritten.
+/// Returns how many other sessions ended, or `None` (nothing changed, nothing ended) if the
+/// user is gone or the stored hash is no longer `old_hash`.
+pub async fn change_password(
+    pool: &PgPool,
+    user: Uuid,
+    old_hash: &str,
+    password_hash: &str,
+    keep: &[u8],
+) -> Result<Option<u64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let n = sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
+        .bind(user)
+        .bind(old_hash)
+        .bind(password_hash)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if n != 1 {
+        return Ok(None);
+    }
+    let ended = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2")
+        .bind(user)
+        .bind(keep)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(Some(ended))
 }
 
 /// Limits a non-owner user to `scope`, or lifts the limit, and ends that user's sessions so
@@ -261,26 +335,33 @@ pub struct SessionInfo {
     pub scope: AppScope,
 }
 
+/// Stores a session for `user_id`. It stores nothing, and returns false, if the user is
+/// disabled: the user row is read `FOR SHARE`, so a concurrent disable either runs after this
+/// insert (and deletes the session) or before it (and this insert finds nothing). A session
+/// can therefore never survive a disable and come back after a later enable.
 pub async fn create_session(
     pool: &PgPool,
     id_hash: &[u8],
     user_id: Uuid,
     stage: Stage,
     csrf_token: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
         .execute(pool)
         .await?;
-    sqlx::query(
-        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token) VALUES ($1, $2, $3, $4)",
+    let n = sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
+         SELECT $1::bytea, id, $3::text, $4::text FROM users
+         WHERE id = $2 AND disabled_at IS NULL FOR SHARE",
     )
     .bind(id_hash)
     .bind(user_id)
     .bind(stage.as_str())
     .bind(csrf_token)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(n == 1)
 }
 
 /// Starts a full session for someone who just proved their second factor. Unlike
@@ -300,7 +381,7 @@ pub async fn create_factor_session(
     let n = sqlx::query(
         "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
          SELECT $1::bytea, id, 'full', $3::text FROM users
-         WHERE id = $2 AND totp_enrolled_at IS NOT NULL FOR SHARE",
+         WHERE id = $2 AND totp_enrolled_at IS NOT NULL AND disabled_at IS NULL FOR SHARE",
     )
     .bind(id_hash)
     .bind(user_id)
@@ -321,7 +402,7 @@ pub async fn touch_session(
 ) -> Result<Option<SessionInfo>, sqlx::Error> {
     let row = sqlx::query(
         "UPDATE sessions s SET last_seen_at = now() FROM users u
-         WHERE s.user_id = u.id AND s.id_hash = $1
+         WHERE s.user_id = u.id AND s.id_hash = $1 AND u.disabled_at IS NULL
            AND s.last_seen_at > now() - make_interval(secs => $2)
            AND s.created_at   > now() - make_interval(secs => $3)
          RETURNING s.user_id, u.username, u.role, s.stage, s.csrf_token, u.app_limit,
@@ -585,12 +666,61 @@ pub async fn reset_second_factor(
     ttl_secs: f64,
     audit_action: &str,
 ) -> Result<Option<(Uuid, Role)>, sqlx::Error> {
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(username)
+        .fetch_optional(pool)
+        .await?;
+    match id {
+        Some(id) => reset_factor(pool, id, ResetBy::Host, token_hash, ttl_secs, audit_action).await,
+        None => Ok(None),
+    }
+}
+
+/// Who asked for a second-factor reset, as the audit row records it.
+#[derive(Debug, Clone, Copy)]
+enum ResetBy {
+    /// `qalaa-web reset-2fa` on the panel host. May reset any account.
+    Host,
+    /// An Owner in the panel. Never reaches an Owner account, not even their own.
+    Owner(Uuid),
+}
+
+/// The panel's version of `reset_second_factor`: an Owner clears a non-owner user's second
+/// factor by id. `None` if no such non-owner user exists (an Owner account is refused).
+pub async fn reset_second_factor_by_owner(
+    pool: &PgPool,
+    owner: Uuid,
+    target: Uuid,
+    token_hash: &[u8],
+    ttl_secs: f64,
+    audit_action: &str,
+) -> Result<Option<(Uuid, Role)>, sqlx::Error> {
+    reset_factor(
+        pool,
+        target,
+        ResetBy::Owner(owner),
+        token_hash,
+        ttl_secs,
+        audit_action,
+    )
+    .await
+}
+
+async fn reset_factor(
+    pool: &PgPool,
+    target: Uuid,
+    by: ResetBy,
+    token_hash: &[u8],
+    ttl_secs: f64,
+    audit_action: &str,
+) -> Result<Option<(Uuid, Role)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
         "UPDATE users SET totp_secret_enc = NULL, totp_enrolled_at = NULL, totp_last_step = 0
-         WHERE username = $1 RETURNING id, role",
+         WHERE id = $1 AND ($2 OR role <> 'owner') RETURNING id, role",
     )
-    .bind(username)
+    .bind(target)
+    .bind(matches!(by, ResetBy::Host))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {
@@ -614,10 +744,14 @@ pub async fn reset_second_factor(
     .bind(ttl_secs)
     .execute(&mut *tx)
     .await?;
+    let (actor_kind, actor_id, actor_role) = match by {
+        ResetBy::Host => ("system", "host-cli".to_owned(), None),
+        ResetBy::Owner(o) => ("user", o.to_string(), Some(Role::Owner)),
+    };
     let ev = crate::audit::AuditEvent {
-        actor_kind: "system",
-        actor_id: "host-cli".to_owned(),
-        actor_role: None,
+        actor_kind,
+        actor_id,
+        actor_role,
         action: audit_action.to_owned(),
         resource: "users".to_owned(),
         outcome: crate::audit::Outcome::Success,
@@ -638,12 +772,24 @@ pub async fn redeem_enrol_token(
     csrf_token: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let user: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE enrol_tokens t SET used_at = now()
-         FROM users u
+    // Lock the user row first (shared, only if enabled and not enrolled): a concurrent disable
+    // or host reset then either finishes before this check or waits until this commits.
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM enrol_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now()
-           AND u.id = t.user_id AND u.totp_enrolled_at IS NULL
-         RETURNING t.user_id",
+           AND u.totp_enrolled_at IS NULL AND u.disabled_at IS NULL
+         FOR SHARE OF u",
+    )
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owner.is_none() {
+        return Ok(None);
+    }
+    let user: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE enrol_tokens SET used_at = now()
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+         RETURNING user_id",
     )
     .bind(token_hash)
     .fetch_optional(&mut *tx)
@@ -730,7 +876,7 @@ pub async fn accept_invite(
     let reset: Option<Uuid> = sqlx::query_scalar(
         "UPDATE users SET password_hash = $2, role = $3, totp_secret_enc = NULL, totp_last_step = 0
          WHERE username = $1 AND totp_enrolled_at IS NULL AND role <> 'owner'
-           AND password_hash <> '!' AND email IS NULL
+           AND password_hash <> '!' AND email IS NULL AND disabled_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM enrol_tokens WHERE user_id = users.id)
          RETURNING id",
     )

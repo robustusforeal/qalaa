@@ -151,10 +151,14 @@ pub struct Rules {
 pub struct Existing {
     pub id: Uuid,
     pub role: Role,
+    /// Switched off by an Owner.
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// The account was disabled by an Owner.
+    Disabled,
     /// The email's domain is not in the list.
     Domain,
     /// No such user and auto-join is off for the domain.
@@ -166,6 +170,7 @@ pub enum Refusal {
 impl Refusal {
     pub fn code(self) -> &'static str {
         match self {
+            Refusal::Disabled => "user_disabled",
             Refusal::Domain => "domain_not_allowed",
             Refusal::Unknown => "unknown_user",
             Refusal::Owner => "owner_is_local_only",
@@ -214,6 +219,7 @@ pub fn decide(
     };
     match existing {
         Some(u) if u.role == Role::Owner => Decision::Refuse(Refusal::Owner),
+        Some(u) if u.disabled => Decision::Refuse(Refusal::Disabled),
         Some(u) => Decision::SignIn(u.id),
         None if rule.auto_join => Decision::Create(resolve_role(rules, groups)),
         None => Decision::Refuse(Refusal::Unknown),
@@ -302,10 +308,20 @@ mod tests {
         let me = Some(Existing {
             id,
             role: Role::Admin,
+            disabled: false,
         });
         assert_eq!(
             decide(&rules(), "a@corp.example", &[], me),
             Decision::SignIn(id)
+        );
+        let off = Some(Existing {
+            id,
+            role: Role::Admin,
+            disabled: true,
+        });
+        assert_eq!(
+            decide(&rules(), "a@corp.example", &[], off),
+            Decision::Refuse(Refusal::Disabled)
         );
         assert_eq!(
             decide(&rules(), "a@partner.example", &[], me),
@@ -326,6 +342,7 @@ mod tests {
         let me = Some(Existing {
             id: Uuid::new_v4(),
             role: Role::Viewer,
+            disabled: false,
         });
         assert_eq!(
             decide(&rules(), "a@elsewhere.example", &[], me),
@@ -367,6 +384,7 @@ mod tests {
         let owner = Some(Existing {
             id: Uuid::new_v4(),
             role: Role::Owner,
+            disabled: false,
         });
         assert_eq!(
             decide(&rules(), "boss@corp.example", &g(&["ops"]), owner),

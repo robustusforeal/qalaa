@@ -16,11 +16,14 @@ use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, InviteOutcome, Stage};
+use qalaa_core::terminal::{self, Deny};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::common::{audit, authorize, internal, nav, not_found, start_session, who, with_cookies};
+use super::common::{
+    audit, authorize, forbidden, internal, nav, not_found, start_session, who, with_cookies,
+};
 use super::ctx::Ctx;
 use super::html::{alert, esc, field, form, page, redirect, submit};
 use super::state::AppState;
@@ -59,18 +62,41 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             let change = if u.role == Role::Owner {
                 "-".to_owned()
             } else {
-                form(
-                    &format!("/users/{}/role", u.id),
-                    &cx.csrf,
-                    &format!(
-                        "{}<button type=\"submit\">{}</button>",
-                        role_select(l, "role", Some(u.role)),
-                        esc(&t(l, "users.change_role"))
+                let (switch_path, switch_label) = if u.disabled {
+                    ("enable", "users.enable")
+                } else {
+                    ("disable", "users.disable")
+                };
+                format!(
+                    "{}{}{}",
+                    form(
+                        &format!("/users/{}/role", u.id),
+                        &cx.csrf,
+                        &format!(
+                            "{}<button type=\"submit\">{}</button>",
+                            role_select(l, "role", Some(u.role)),
+                            esc(&t(l, "users.change_role"))
+                        ),
+                    ),
+                    form(
+                        &format!("/users/{}/{switch_path}", u.id),
+                        &cx.csrf,
+                        &submit(l, switch_label),
+                    ),
+                    form(
+                        &format!("/users/{}/reset-2fa", u.id),
+                        &cx.csrf,
+                        &submit(l, "users.reset_2fa"),
                     ),
                 )
             };
+            let status = if u.disabled {
+                "users.status_disabled"
+            } else {
+                "users.status_active"
+            };
             format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&u.username),
                 email_cell(&cx, u),
                 esc(&t(l, &format!("role.{}", u.role.as_str()))),
@@ -83,6 +109,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                     }
                 )),
                 apps_cell(l, u),
+                esc(&t(l, status)),
                 change
             )
         })
@@ -97,13 +124,14 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         ),
     );
     let body = format!(
-        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
+        "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
          <h3>{}</h3><p>{}</p>{invite}",
         esc(&t(l, "login.username")),
         esc(&t(l, "users.col.email")),
         esc(&t(l, "users.col.role")),
         esc(&t(l, "users.col.factor")),
         esc(&t(l, "users.col.apps")),
+        esc(&t(l, "users.col.status")),
         esc(&t(l, "users.invite_title")),
         esc(&t(l, "users.invite_help")),
     );
@@ -451,6 +479,129 @@ pub async fn role_post(
         Err(e) => {
             tracing::error!("set role failed: {e}");
             internal(cx.locale)
+        }
+    }
+}
+
+/// Switches a user off (ends sessions, revokes API tokens) or on again. Owner only. The Owner
+/// account is refused, so the panel always keeps someone who can sign in.
+async fn set_disabled(st: AppState, cx: Ctx, id: Uuid, disabled: bool) -> Response {
+    let resource = format!("user:{id}");
+    let a = match authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match store::set_user_disabled(&st.pool, id, disabled).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                if disabled {
+                    actions::USER_DISABLE
+                } else {
+                    actions::USER_ENABLE
+                },
+                &resource,
+                Outcome::Success,
+                serde_json::json!({}),
+            )
+            .await;
+            redirect("/users")
+        }
+        // No such user, or the Owner.
+        Ok(false) => page(
+            cx.locale,
+            StatusCode::CONFLICT,
+            "users.title",
+            &nav(&cx),
+            &alert(cx.locale, "users.status_err"),
+        ),
+        Err(e) => {
+            tracing::error!("set user disabled failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+pub async fn disable_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    set_disabled(st, cx, id, true).await
+}
+
+pub async fn enable_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    set_disabled(st, cx, id, false).await
+}
+
+/// Clears a user's second factor and sessions and shows a one-time recovery token for the
+/// Owner to hand over (the same token `/recover` takes after a host-side reset). Owner only,
+/// and only within five minutes of the Owner proving who they are again. An Owner account
+/// is refused here, so the Owner cannot reset their own factor from the panel.
+pub async fn reset_2fa_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("user:{id}");
+    let a = match authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    match store::reauth_age_secs(&st.pool, &a.id_hash).await {
+        Ok(age) => match terminal::guard(a.info.role, age) {
+            Ok(()) => {}
+            Err(Deny::NotOwner) => return forbidden(l),
+            Err(Deny::NeedReauth) => {
+                return super::terminal::reauth_page(&cx, "/users", None, StatusCode::OK);
+            }
+        },
+        Err(e) => {
+            tracing::error!("re-authentication age not read: {e}");
+            return internal(l);
+        }
+    }
+    let Ok(token) = new_token() else {
+        return internal(l);
+    };
+    let done = store::reset_second_factor_by_owner(
+        &st.pool,
+        a.info.user_id,
+        id,
+        &hash_token(&token),
+        super::auth::RECOVERY_TTL_SECS,
+        actions::USER_2FA_RESET,
+    )
+    .await;
+    match done {
+        // The token itself is never written to the audit log.
+        Ok(Some(_)) => {
+            let body = format!(
+                "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/users\">{}</a></p>",
+                esc(&t(l, "users.reset_done")),
+                esc(&token),
+                esc(&t(l, "users.reset_use")),
+                esc(&t(l, "nav.users")),
+            );
+            page(l, StatusCode::OK, "users.reset_title", &nav(&cx), &body)
+        }
+        // No such user, or an Owner account.
+        Ok(None) => page(
+            l,
+            StatusCode::CONFLICT,
+            "users.title",
+            &nav(&cx),
+            &alert(l, "users.reset_err"),
+        ),
+        Err(e) => {
+            tracing::error!("owner 2fa reset failed: {e}");
+            internal(l)
         }
     }
 }

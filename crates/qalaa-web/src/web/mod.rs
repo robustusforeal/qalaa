@@ -24,6 +24,7 @@ mod demo;
 mod deploy;
 mod domains;
 mod health;
+mod healthz;
 mod home;
 mod home_table;
 mod hooks;
@@ -43,6 +44,7 @@ mod oidc_login;
 mod oidc_settings;
 mod ops_worker;
 mod outgoing;
+mod password_change;
 mod recovery;
 mod recovery_worker;
 mod registries;
@@ -73,6 +75,7 @@ pub use alerts::Alerts;
 pub use appearance::load as load_appearance;
 pub use auth::reset_second_factor;
 pub use ctx::{Authed, Ctx, cookie, origin_ok, pick_ip};
+pub use healthz::probe as healthcheck;
 pub use state::{AppState, Config};
 
 const FAVICON: &str = include_str!("../../../../docs/assets/logo.svg");
@@ -301,9 +304,16 @@ pub fn routes() -> Router<AppState> {
             post(sessions::end_others_post),
         )
         .route("/settings/sessions/{handle}/end", post(sessions::end_post))
+        .route(
+            "/settings/password",
+            get(password_change::get).post(password_change::post),
+        )
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
         .route("/users/{id}/role", post(users::role_post))
+        .route("/users/{id}/disable", post(users::disable_post))
+        .route("/users/{id}/enable", post(users::enable_post))
+        .route("/users/{id}/reset-2fa", post(users::reset_2fa_post))
         .route("/users/{id}/email", post(users::email_post))
         .route(
             "/users/{id}/apps",
@@ -321,6 +331,7 @@ pub fn routes() -> Router<AppState> {
 /// host has no cookie, and the HMAC signature is checked by the handler itself.
 pub fn hook_routes() -> Router<AppState> {
     Router::new()
+        .route("/healthz", get(healthz::get))
         .route("/hooks/git/{app}", post(hooks::git_post))
         .route("/status/{slug}", get(status::public_get))
 }

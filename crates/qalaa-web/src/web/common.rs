@@ -153,13 +153,33 @@ pub async fn start_session(
     stage: Stage,
     previous: Option<&Authed>,
 ) -> Result<String, ()> {
+    start_session_checked(st, user, stage, previous)
+        .await?
+        .ok_or(())
+}
+
+/// Like `start_session`, but `Ok(None)` says the user is disabled (no session was stored), so
+/// a caller can answer with a refusal instead of a server error.
+pub async fn start_session_checked(
+    st: &AppState,
+    user: Uuid,
+    stage: Stage,
+    previous: Option<&Authed>,
+) -> Result<Option<String>, ()> {
     let id = new_token().map_err(|_| ())?;
     let csrf = new_token().map_err(|_| ())?;
     revoke_previous(st, previous).await?;
-    store::create_session(&st.pool, &hash_token(&id), user, stage, &csrf)
-        .await
-        .map_err(|e| tracing::error!("create session failed: {e}"))?;
-    Ok(session_cookie(st, &id))
+    match store::create_session(&st.pool, &hash_token(&id), user, stage, &csrf).await {
+        Ok(true) => Ok(Some(session_cookie(st, &id))),
+        Ok(false) => {
+            tracing::warn!("session refused: the user is disabled");
+            Ok(None)
+        }
+        Err(e) => {
+            tracing::error!("create session failed: {e}");
+            Err(())
+        }
+    }
 }
 
 /// `start_session` for a full session right after a second-factor check. It fails when the

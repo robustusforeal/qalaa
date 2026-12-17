@@ -53,6 +53,7 @@ mod server {
         PrintVersion,
         PrintHelp,
         Reset2fa(String),
+        Healthcheck,
         Unknown(String),
     }
 
@@ -64,6 +65,7 @@ mod server {
                 _ => Cli::Unknown("reset-2fa (usage: reset-2fa --user NAME)".into()),
             },
             None | Some("demo-seed") => Cli::Run,
+            Some("--healthcheck") if args.len() == 1 => Cli::Healthcheck,
             Some("--version" | "-V") => Cli::PrintVersion,
             Some("--help" | "-h") => Cli::PrintHelp,
             Some(other) => Cli::Unknown(other.to_owned()),
@@ -74,8 +76,12 @@ mod server {
 Qalaa panel: a self-hosted web panel for deploying and watching apps on your own servers.
 
 Usage: qalaa-web [--version | --help]
+       qalaa-web --healthcheck
        qalaa-web demo-seed
        qalaa-web reset-2fa --user NAME
+
+--healthcheck asks the running panel on QALAA_BIND for GET /healthz and exits 0 if it answers
+200, 1 otherwise. It needs no database or key. Use it as the container HEALTHCHECK.
 
 reset-2fa clears the second factor of a locked-out user and prints a one-time token for
 /recover. Run it on the panel host. See docs/install.md.
@@ -101,6 +107,15 @@ See docs/configuration.md for everything else.";
             Cli::PrintHelp => {
                 println!("{HELP}");
                 return Ok(());
+            }
+            Cli::Healthcheck => {
+                let bind = std::env::var("QALAA_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
+                let addr: SocketAddr = bind.parse()?;
+                if web::healthcheck(addr).await {
+                    return Ok(());
+                }
+                eprintln!("unhealthy: no 200 answer from /healthz on {addr}");
+                std::process::exit(1);
             }
             Cli::Unknown(a) => return Err(format!("unknown argument '{a}' (try --help)").into()),
         }
@@ -230,6 +245,11 @@ mod tests {
         ] {
             assert!(matches!(parse_args(&args(bad)), Cli::Unknown(_)), "{bad:?}");
         }
+        assert_eq!(parse_args(&args(&["--healthcheck"])), Cli::Healthcheck);
+        assert!(matches!(
+            parse_args(&args(&["--healthcheck", "x"])),
+            Cli::Unknown(_)
+        ));
         assert_eq!(parse_args(&args(&["--version"])), Cli::PrintVersion);
         assert_eq!(parse_args(&args(&["-V"])), Cli::PrintVersion);
         assert_eq!(parse_args(&args(&["--help"])), Cli::PrintHelp);

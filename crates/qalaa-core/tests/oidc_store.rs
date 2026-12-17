@@ -167,7 +167,8 @@ async fn users_are_found_by_email_and_an_owner_is_never_created() {
         find_user_by_email(&pool, &email).await.unwrap(),
         Some(Existing {
             id,
-            role: Role::Viewer
+            role: Role::Viewer,
+            disabled: false
         })
     );
     assert_eq!(create_user(&pool, &email, Role::Admin).await.unwrap(), None);

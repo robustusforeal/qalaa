@@ -69,7 +69,8 @@ fn with_terminal_csp(mut r: Response) -> Response {
 pub fn safe_next(next: &str) -> &str {
     let ok = (next.starts_with("/terminal")
         || next.starts_with("/backups/files/")
-        || (next.starts_with("/servers/") && next.ends_with("/recover")))
+        || (next.starts_with("/servers/") && next.ends_with("/recover"))
+        || next == "/users")
         && next.len() <= 300
         && !next.contains("//")
         && !next.contains("..")
