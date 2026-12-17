@@ -165,7 +165,7 @@ pub async fn post(
             return internal(cx.locale);
         }
     }
-    match store::change_password(&st.pool, user.id, &phc, &a.id_hash).await {
+    match store::change_password(&st.pool, user.id, &user.password_hash, &phc, &a.id_hash).await {
         Ok(Some(ended)) => {
             refund(&st, &ik, &uk);
             audit(
@@ -179,8 +179,18 @@ pub async fn post(
             .await;
             redirect("/settings/password?changed=1")
         }
-        Ok(None) => not_found(cx.locale),
+        // The password changed since it was read (another request won): nothing was written.
+        Ok(None) => {
+            refund(&st, &ik, &uk);
+            password_page(
+                &cx,
+                StatusCode::CONFLICT,
+                Some("password_change.stale"),
+                false,
+            )
+        }
         Err(e) => {
+            refund(&st, &ik, &uk); // a server fault is not a guess; the spent code stays spent
             tracing::error!("password change failed: {e}");
             internal(cx.locale)
         }

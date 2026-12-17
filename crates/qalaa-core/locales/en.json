@@ -1371,5 +1371,6 @@
   "password_change.new": "New password",
   "password_change.code": "Two-factor code",
   "password_change.submit": "Change password",
+  "password_change.stale": "The password was changed by another request in the meantime. Nothing was saved. Try again.",
   "password_change.done": "The password was changed. Your other sessions ended."
 }

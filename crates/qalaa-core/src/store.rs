@@ -148,16 +148,21 @@ pub async fn set_user_disabled(
 }
 
 /// Replaces the user's password hash and ends every session except `keep` (the one that
-/// asked for the change). Returns how many other sessions ended, or `None` if no such user.
+/// asked for the change). `old_hash` is the hash the caller verified: the update applies only
+/// if it is still the stored one, so a password changed meanwhile is never overwritten.
+/// Returns how many other sessions ended, or `None` (nothing changed, nothing ended) if the
+/// user is gone or the stored hash is no longer `old_hash`.
 pub async fn change_password(
     pool: &PgPool,
     user: Uuid,
+    old_hash: &str,
     password_hash: &str,
     keep: &[u8],
 ) -> Result<Option<u64>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let n = sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+    let n = sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
         .bind(user)
+        .bind(old_hash)
         .bind(password_hash)
         .execute(&mut *tx)
         .await?
@@ -330,26 +335,33 @@ pub struct SessionInfo {
     pub scope: AppScope,
 }
 
+/// Stores a session for `user_id`. It stores nothing, and returns false, if the user is
+/// disabled: the user row is read `FOR SHARE`, so a concurrent disable either runs after this
+/// insert (and deletes the session) or before it (and this insert finds nothing). A session
+/// can therefore never survive a disable and come back after a later enable.
 pub async fn create_session(
     pool: &PgPool,
     id_hash: &[u8],
     user_id: Uuid,
     stage: Stage,
     csrf_token: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
         .execute(pool)
         .await?;
-    sqlx::query(
-        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token) VALUES ($1, $2, $3, $4)",
+    let n = sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
+         SELECT $1::bytea, id, $3::text, $4::text FROM users
+         WHERE id = $2 AND disabled_at IS NULL FOR SHARE",
     )
     .bind(id_hash)
     .bind(user_id)
     .bind(stage.as_str())
     .bind(csrf_token)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(n == 1)
 }
 
 /// Starts a full session for someone who just proved their second factor. Unlike
@@ -760,12 +772,24 @@ pub async fn redeem_enrol_token(
     csrf_token: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let user: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE enrol_tokens t SET used_at = now()
-         FROM users u
+    // Lock the user row first (shared, only if enabled and not enrolled): a concurrent disable
+    // or host reset then either finishes before this check or waits until this commits.
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM enrol_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now()
-           AND u.id = t.user_id AND u.totp_enrolled_at IS NULL AND u.disabled_at IS NULL
-         RETURNING t.user_id",
+           AND u.totp_enrolled_at IS NULL AND u.disabled_at IS NULL
+         FOR SHARE OF u",
+    )
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owner.is_none() {
+        return Ok(None);
+    }
+    let user: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE enrol_tokens SET used_at = now()
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+         RETURNING user_id",
     )
     .bind(token_hash)
     .fetch_optional(&mut *tx)

@@ -1371,5 +1371,6 @@
   "password_change.new": "كلمة المرور الجديدة",
   "password_change.code": "رمز المصادقة الثنائية",
   "password_change.submit": "تغيير كلمة المرور",
+  "password_change.stale": "تم تغيير كلمة المرور بطلب آخر في الأثناء ولم يُحفظ شيء. حاول مرة أخرى.",
   "password_change.done": "تم تغيير كلمة المرور وانتهت جلساتك الأخرى."
 }

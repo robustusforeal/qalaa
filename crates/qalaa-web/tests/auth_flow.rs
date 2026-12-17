@@ -851,6 +851,18 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
             .await
             .unwrap()
     );
+    // Any session kind (the OIDC and password paths use this one) is refused too.
+    assert!(
+        !store::create_session(
+            &e.pool,
+            &hash_token("late2"),
+            ada,
+            store::Stage::Full,
+            "csrf"
+        )
+        .await
+        .unwrap()
+    );
     let token = qalaa_web::web::reset_second_factor(&e.pool, "ada")
         .await
         .unwrap();
@@ -963,6 +975,20 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
     let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
     assert!(password::verify(pw(), &u.password_hash));
+
+    // A hash that is no longer the stored one changes nothing and ends nothing.
+    assert_eq!(
+        store::change_password(&e.pool, id, "not-the-stored-hash", "phc-x", &[0u8; 32])
+            .await
+            .unwrap(),
+        None
+    );
+    let still: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(still, 2);
 
     // The right ones change it and end the other session, not this one.
     let r = c
