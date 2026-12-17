@@ -270,14 +270,14 @@ pub fn render(latest: &[LatestSample], names: &Names, counts: &PanelCounts) -> S
     if !deliveries.is_empty() {
         family(
             &mut out,
-            "qalaa_alert_deliveries_total",
-            "counter",
-            "Alert deliveries, by channel and result.",
+            "qalaa_alert_deliveries",
+            "gauge",
+            "Alert deliveries on record (a resend or history cleanup can lower it), by channel and result.",
         );
         for (channel, result, n) in deliveries {
             let _ = writeln!(
                 out,
-                "qalaa_alert_deliveries_total{{channel=\"{channel}\",result=\"{result}\"}} {n}"
+                "qalaa_alert_deliveries{{channel=\"{channel}\",result=\"{result}\"}} {n}"
             );
         }
     }
@@ -417,8 +417,8 @@ mod tests {
         let page = render(&[], &names(), &counts);
         assert!(page.contains("qalaa_deployments{status=\"failed\"} 2\n"));
         assert!(page.contains("qalaa_deployments{status=\"succeeded\"} 7\n"));
-        assert!(page.contains("# TYPE qalaa_alert_deliveries_total counter\n"));
-        assert!(page.contains("qalaa_alert_deliveries_total{channel=\"email\",result=\"ok\"} 5\n"));
+        assert!(page.contains("# TYPE qalaa_alert_deliveries gauge\n"));
+        assert!(page.contains("qalaa_alert_deliveries{channel=\"email\",result=\"ok\"} 5\n"));
         assert!(page.contains("qalaa_last_successful_backup_age_seconds 3600\n"));
         assert!(!page.contains("x\"y") && !page.contains("a b"));
         let none = render(&[], &names(), &PanelCounts::default());

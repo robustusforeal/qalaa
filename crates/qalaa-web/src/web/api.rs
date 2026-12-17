@@ -775,7 +775,9 @@ pub fn routes() -> Router<AppState> {
         .layer(middleware::map_response(finish));
     let metrics = Router::new()
         .route("/metrics", get(metrics_get))
-        .layer(middleware::map_response(finish));
+        // route_layer, not layer: a layer would also wrap this router's fallback, and the
+        // merge would then give every unknown panel path the JSON error shape.
+        .route_layer(middleware::map_response(finish));
     Router::new().nest("/api/v1", v1).merge(metrics)
 }
 

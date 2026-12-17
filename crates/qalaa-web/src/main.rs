@@ -101,7 +101,10 @@ mod server {
         }
         let url = Secret::load("QALAA_DATABASE_URL")?;
         let pool = qalaa_core::db::connect(&url).await?;
-        qalaa_core::db::migrate(&pool).await?;
+        // A check must write nothing, so only a real rotation brings the schema up to date.
+        if !check {
+            qalaa_core::db::migrate(&pool).await?;
+        }
         let mode = if check {
             rotate::Mode::Check
         } else {

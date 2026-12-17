@@ -125,9 +125,7 @@ fn mask_run<'a>(
 fn mask_userinfo<'a>(out: &mut String, marker: &str, after: &'a str) -> &'a str {
     out.push_str(marker);
     let end = after
-        .find(|c: char| {
-            c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '\\' | '<' | '>')
-        })
+        .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\\' | '<' | '>'))
         .unwrap_or(after.len());
     let authority = &after[..end];
     match authority.rfind('@') {
