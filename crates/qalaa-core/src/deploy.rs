@@ -224,6 +224,8 @@ pub struct ContainerSpec {
     pub memory: String,
     /// `docker run --cpus` value from `limits::parse_cpus`, empty = no limit.
     pub cpus: String,
+    /// Named volumes to mount, created before the container starts. Empty for most apps.
+    pub mounts: Vec<crate::volumes::Mount>,
 }
 
 /// Where the health probe goes. The container has no published port, so the probe runs

@@ -2,9 +2,9 @@
 //! pre-fills the normal new-app form: the operator still picks the server and enters the
 //! image digest, so a template can never deploy anything the manual form could not.
 //!
-//! Deploys run one container with no volume mounts, so every entry here is a stateless
-//! app that is fine to replace on each deploy. Apps that need persistent storage
-//! (Gitea, Vaultwarden, n8n, Uptime Kuma) wait until volumes are supported. The three
+//! Most entries are stateless apps that are fine to replace on each deploy. An entry with
+//! `volumes` gets those named volumes when the app is created (see `volumes`), so its data
+//! survives deploys and rollbacks. The three
 //! database engines are the exception: they are templates too, created by the managed
 //! database path (`database::Engine`), which gives each a named volume and a generated
 //! password. The template page lists both.
@@ -38,6 +38,8 @@ pub struct Template {
     pub port: u16,
     pub health: &'static str,
     pub env: &'static [EnvVar],
+    /// Named volumes to create and mount, as (name, path in the container).
+    pub volumes: &'static [(&'static str, &'static str)],
 }
 
 pub const TEMPLATES: &[Template] = &[
@@ -50,6 +52,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "v1.12.0",
         port: 80,
         health: "/health",
+        volumes: &[],
         env: &[],
     },
     Template {
@@ -61,6 +64,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "1.31.7-alpine",
         port: 8080,
         health: "/",
+        volumes: &[],
         env: &[],
     },
     Template {
@@ -72,6 +76,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "2024.10.22-7ca5933",
         port: 80,
         health: "/",
+        volumes: &[],
         env: &[],
     },
     Template {
@@ -83,6 +88,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "32.8.3",
         port: 8080,
         health: "/",
+        volumes: &[],
         env: &[],
     },
     Template {
@@ -94,6 +100,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "2.26.0",
         port: 8080,
         health: "/status/200",
+        volumes: &[],
         env: &[],
     },
     Template {
@@ -105,6 +112,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "v1.34.1",
         port: 8025,
         health: "/livez",
+        volumes: &[],
         env: &[EnvVar {
             key: "MP_UI_AUTH",
             kind: EnvKind::Secret,
@@ -119,6 +127,7 @@ pub const TEMPLATES: &[Template] = &[
         tag: "2026.12.6-410179429",
         port: 8080,
         health: "/healthz",
+        volumes: &[],
         env: &[
             EnvVar {
                 key: "SEARXNG_SECRET",
@@ -127,6 +136,35 @@ pub const TEMPLATES: &[Template] = &[
             EnvVar {
                 key: "SEARXNG_LIMITER",
                 kind: EnvKind::Plain("false"),
+            },
+        ],
+    },
+    Template {
+        id: "wordpress",
+        name: "WordPress",
+        desc_en: "A website and blog engine. Create a MySQL database first and set its host, name, user and password here. Uploads and themes are kept in a volume.",
+        desc_ar: "نظام لإدارة المواقع والمدونات. أنشئ قاعدة بيانات MySQL أولًا ثم أدخل هنا مضيفها واسمها ومستخدمها وكلمة مرورها. تُحفظ الرفوعات والقوالب في وحدة تخزين.",
+        repo: "wordpress",
+        tag: "6.8-apache",
+        port: 80,
+        health: "/wp-login.php",
+        volumes: &[("content", "/var/www/html/wp-content")],
+        env: &[
+            EnvVar {
+                key: "WORDPRESS_DB_HOST",
+                kind: EnvKind::Plain("qalaa-db-wp-db"),
+            },
+            EnvVar {
+                key: "WORDPRESS_DB_NAME",
+                kind: EnvKind::Plain("wp"),
+            },
+            EnvVar {
+                key: "WORDPRESS_DB_USER",
+                kind: EnvKind::Plain("wp"),
+            },
+            EnvVar {
+                key: "WORDPRESS_DB_PASSWORD",
+                kind: EnvKind::Secret,
             },
         ],
     },
@@ -217,6 +255,28 @@ mod tests {
             );
         }
         assert!(TEMPLATES.len() >= 7);
+    }
+
+    #[test]
+    fn template_volumes_are_valid_and_wordpress_is_stateful() {
+        for t in TEMPLATES {
+            let mut names = std::collections::HashSet::new();
+            for (name, path) in t.volumes {
+                assert!(
+                    crate::volumes::parse_volume_name(name).is_ok(),
+                    "{} volume",
+                    t.id
+                );
+                assert!(
+                    crate::volumes::parse_mount_path(path).is_ok(),
+                    "{} path",
+                    t.id
+                );
+                assert!(names.insert(*name), "{} repeats a volume", t.id);
+            }
+        }
+        assert_eq!(find("wordpress").unwrap().volumes.len(), 1);
+        assert!(find("whoami").unwrap().volumes.is_empty());
     }
 
     #[test]

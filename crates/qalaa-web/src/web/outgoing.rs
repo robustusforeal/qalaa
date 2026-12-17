@@ -24,7 +24,7 @@ use super::alerts_page::shown_address;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, page, redirect};
+use super::html::{alert, err_if, esc, field_err, form, page, redirect};
 use super::monitor_notify::{SystemResolver, new_secret_hex, post_json_status};
 use super::monitoring::utc_text;
 use super::state::AppState;
@@ -231,7 +231,16 @@ fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView]) -> String {
     out
 }
 
-fn add_form(l: Locale, cx: &Ctx) -> String {
+/// Every refusal of the address, which the `url` field owns.
+const URL_ERRORS: [&str; 5] = [
+    "webhook.invalid.scheme",
+    "webhook.invalid.syntax",
+    "webhook.invalid.host",
+    "webhook.invalid.private",
+    "webhook.invalid.resolve",
+];
+
+fn add_form(l: Locale, cx: &Ctx, error: Option<&str>) -> String {
     let boxes: String = EVENTS
         .iter()
         .map(|e| {
@@ -243,13 +252,14 @@ fn add_form(l: Locale, cx: &Ctx) -> String {
         .collect();
     let inner = format!(
         "{}<fieldset><legend>{}</legend>{boxes}</fieldset><p><button type=\"submit\">{}</button></p>",
-        field(
+        field_err(
             l,
             "webhook.url",
             "url",
             "url",
             "",
-            "required autocomplete=\"off\" placeholder=\"https://\""
+            "required autocomplete=\"off\" placeholder=\"https://\"",
+            err_if(error, &URL_ERRORS)
         ),
         esc(&t(l, "hooks.events")),
         esc(&t(l, "hooks.add")),
@@ -317,7 +327,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error: Option<&str>
         esc(&t(l, "hooks.list")),
         hooks_block(l, cx, &hooks),
         esc(&t(l, "hooks.new")),
-        add_form(l, cx),
+        add_form(l, cx, error),
         esc(&t(l, "hooks.history")),
         deliveries_block(l, cx, &rows),
     );
@@ -470,6 +480,28 @@ pub async fn resend_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_error_marks_the_url_field_and_other_errors_do_not() {
+        let cx = Ctx {
+            locale: Locale::En,
+            csrf: "tok".into(),
+            ip: "203.0.113.9".into(),
+            side: Default::default(),
+            session: None,
+        };
+        for key in URL_ERRORS {
+            let h = add_form(Locale::En, &cx, Some(key));
+            assert!(
+                h.contains("aria-invalid=\"true\" aria-describedby=\"url-err\""),
+                "{key}"
+            );
+            assert!(h.contains("<span id=\"url-err\""), "{key}");
+        }
+        let other = add_form(Locale::En, &cx, Some("hooks.invalid.limit"));
+        assert!(!other.contains("aria-invalid"));
+        assert!(!add_form(Locale::En, &cx, None).contains("aria-describedby"));
+    }
 
     #[test]
     fn only_the_listed_audit_rows_become_events() {

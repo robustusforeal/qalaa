@@ -346,3 +346,14 @@ The alert goes through the existing rules and channels, per check: the metric `s
 is sent as 1 when a check passes and 0 while it warns. The failing value is sent again at every check while the warning lasts, so nothing hangs on a one-off hand-off: a restart, a rule-read error or a failed alert-history write delays the alert to the next check (at most 6 hours) and raises it then only if the warning is still present (a restart while a notice is being sent can also drop that notice); and a rule with a duration can see that the warning lasted. An unknown check sends nothing. An alert fires once and resolves
 when the check passes again. A warning is reported at every check (the rule engine sends one alert while it lasts), so it also alerts on the first run and a rule with a duration can see that it lasted. Audit: `security.run` (button) and
 `security.finish` (every run, with the number of warnings).
+
+## Certificates: the ACME path is tested in CI
+
+The `tls_days_left` metric and the cert column rely on the proxy's own ACME loop, so CI runs that loop for real. The `acme-pebble` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) starts [Pebble](https://github.com/letsencrypt/pebble) (a small test CA) and its test DNS from images pinned by digest, then runs `scripts/acme-pebble.sh` against a debug build of `qalaa-proxy` with `QALAA_ACME_DIRECTORY` set to Pebble, `QALAA_ACME_CA_ROOT` set to Pebble's root and `QALAA_ACME_TOS_AGREED=1`, and one route. The job fails unless:
+
+- `status.json` reports the host `valid` with an issue and an expiry time (within 120 seconds);
+- `certs/<host>/fullchain.pem` exists and `privkey.pem` has mode 600;
+- an HTTPS connection with that SNI is served exactly that certificate (within 30 seconds);
+- after one more pass of the loop (it wakes every 30 seconds) the certificate file is unchanged and the log shows one order only.
+
+The whole job is limited to 15 minutes. To run it by hand, start Pebble the way the job does, then `cargo build -p qalaa-proxy` and `sh scripts/acme-pebble.sh target/debug/qalaa-proxy /path/to/pebble.minica.pem`. It binds `127.0.0.1:5002` and `127.0.0.1:8443`. Raise the pinned digests together with a Pebble release. `QALAA_ACME_CA_ROOT` exists for this test and is not meant for production.

@@ -149,7 +149,60 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: ShellCheck
-        run: shellcheck -s sh install.sh scripts/proxy-update.sh deploy/demo/check.sh
+        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh
+
+  # The whole ACME path of the proxy against a local test CA: account, order, the HTTP-01
+  # answer on the HTTP listener, the stored chain and key, the SNI certificate, and a second
+  # pass that renews nothing. Pebble and its test DNS run from images pinned by digest on the
+  # host network; the checks are in scripts/acme-pebble.sh. Bounded by the 15 minute limit.
+  acme-pebble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # ghcr.io/letsencrypt/pebble and pebble-challtestsrv, tag 2.10.3.
+      PEBBLE_IMAGE: ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
+      CHALLTESTSRV_IMAGE: ghcr.io/letsencrypt/pebble-challtestsrv@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: acme
+
+      - name: System libraries for the proxy (OpenSSL)
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+
+      - name: Build the proxy
+        run: cargo build --locked -p qalaa-proxy
+
+      # Every name resolves to this machine, so Pebble reaches the proxy on port 5002.
+      # No nonce rejections and no validation delay: the run must be the same every time.
+      - name: Start the test CA and its DNS
+        run: |
+          set -eu
+          docker run -d --name challtestsrv --network host "$CHALLTESTSRV_IMAGE" \
+            -defaultIPv4 127.0.0.1 -defaultIPv6 "" -http01 "" -https01 "" -tlsalpn01 "" -doh ""
+          docker run -d --name pebble --network host \
+            -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
+            "$PEBBLE_IMAGE" -config test/config/pebble-config.json -dnsserver 127.0.0.1:8053
+          docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble.minica.pem"
+          n=0
+          until curl -fsS --cacert "$RUNNER_TEMP/pebble.minica.pem" https://localhost:14000/dir > /dev/null; do
+            n=$((n + 1))
+            [ "$n" -le 30 ] || { echo "::error::Pebble did not start"; docker logs pebble; exit 1; }
+            sleep 1
+          done
+
+      - name: ACME loop against Pebble
+        run: sh scripts/acme-pebble.sh target/debug/qalaa-proxy "$RUNNER_TEMP/pebble.minica.pem"
+
+      - name: Pebble log
+        if: failure()
+        run: docker logs pebble
 
   # Builds every fuzz target (fuzz/, its own workspace) and runs each for a minute.
   fuzz:

@@ -21,7 +21,9 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, form, hidden, page, redirect, submit, submit_danger};
+use super::html::{
+    alert, err_attrs, err_msg, esc, form, hidden, page, redirect, submit, submit_danger,
+};
 use super::sparkline::sparkline;
 use super::state::AppState;
 
@@ -332,6 +334,28 @@ fn labelled(l: Locale, key: &str, control: &str) -> String {
     format!("<p><label>{}<br>{control}</label></p>", esc(&t(l, key)))
 }
 
+/// Like `labelled`, for a control named `name` that owns the error key `own`. When the form
+/// failed with that key the control is marked invalid and a message follows it. `control` is
+/// one of our own elements, so its first `>` closes the opening tag.
+fn labelled_err(
+    l: Locale,
+    key: &str,
+    name: &str,
+    control: &str,
+    own: &str,
+    error: Option<&str>,
+) -> String {
+    if error != Some(own) {
+        return labelled(l, key, control);
+    }
+    let marked = control.replacen('>', &format!("{}>", err_attrs(name)), 1);
+    format!(
+        "<p><label>{}<br>{marked}</label>{}</p>",
+        esc(&t(l, key)),
+        err_msg(l, name, own)
+    )
+}
+
 fn number_input(name: &str, value: &str, step: &str) -> String {
     format!(
         "<input type=\"number\" name=\"{}\" value=\"{}\" step=\"{step}\" required>",
@@ -397,33 +421,62 @@ fn rule_form_html(
     let inner = format!(
         "{}{}{}{}{}{}{}{}{}",
         error.map(|k| alert(l, k)).unwrap_or_default(),
-        labelled(
+        labelled_err(
             l,
             "monitoring.form.metric",
-            &select("metric", &metrics, "cpu_pct")
+            "metric",
+            &select("metric", &metrics, "cpu_pct"),
+            "monitoring.invalid.metric",
+            error
         ),
-        labelled(l, "monitoring.form.op", &select("op", &ops, "gt")),
-        labelled(
+        labelled_err(
+            l,
+            "monitoring.form.op",
+            "op",
+            &select("op", &ops, "gt"),
+            "monitoring.invalid.op",
+            error
+        ),
+        labelled_err(
             l,
             "monitoring.form.threshold",
-            &number_input("threshold", "90", "any")
+            "threshold",
+            &number_input("threshold", "90", "any"),
+            "monitoring.invalid.threshold",
+            error
         ),
-        labelled(
+        labelled_err(
             l,
             "monitoring.form.for",
-            &number_input("for_minutes", "5", "1")
+            "for_minutes",
+            &number_input("for_minutes", "5", "1"),
+            "monitoring.invalid.duration",
+            error
         ),
-        labelled(
+        labelled_err(
             l,
             "monitoring.form.severity",
-            &select("severity", &sev, "warning")
+            "severity",
+            &select("severity", &sev, "warning"),
+            "monitoring.invalid.severity",
+            error
         ),
-        labelled(
+        labelled_err(
             l,
             "monitoring.form.cooldown",
-            &number_input("cooldown_minutes", "30", "1")
+            "cooldown_minutes",
+            &number_input("cooldown_minutes", "30", "1"),
+            "monitoring.invalid.cooldown",
+            error
         ),
-        labelled(l, "monitoring.form.scope", &select("scope", &scopes, "all")),
+        labelled_err(
+            l,
+            "monitoring.form.scope",
+            "scope",
+            &select("scope", &scopes, "all"),
+            "monitoring.invalid.scope",
+            error
+        ),
         submit(l, "monitoring.form.add"),
     );
     format!(
@@ -788,6 +841,32 @@ mod tests {
         );
         assert!(s.contains("name=\"a&quot;b\""));
         assert!(s.contains("&lt;X&gt;") && s.contains("value=\"y\" selected"));
+    }
+
+    #[test]
+    fn a_rule_error_marks_only_its_own_control() {
+        let sel = select("op", &[("gt".into(), "a".into())], "gt");
+        let hit = labelled_err(
+            Locale::En,
+            "monitoring.form.op",
+            "op",
+            &sel,
+            "monitoring.invalid.op",
+            Some("monitoring.invalid.op"),
+        );
+        assert!(
+            hit.contains("<select name=\"op\" aria-invalid=\"true\" aria-describedby=\"op-err\">")
+        );
+        assert!(hit.contains("<span id=\"op-err\""));
+        let miss = labelled_err(
+            Locale::En,
+            "monitoring.form.op",
+            "op",
+            &sel,
+            "monitoring.invalid.op",
+            Some("monitoring.invalid.scope"),
+        );
+        assert_eq!(miss, labelled(Locale::En, "monitoring.form.op", &sel));
     }
 
     #[test]

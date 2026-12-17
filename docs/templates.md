@@ -6,7 +6,9 @@ catalogue. It is compiled into the panel and never fetched.
 ## Apps
 
 Seven stateless apps (a test web server, a static page server, a diagram editor, and
-similar). Picking one opens the normal new-app form pre-filled with the image repository,
+similar) and one stateful app, WordPress, which gets a named volume for its uploads and themes
+(see [volumes.md](volumes.md)). WordPress needs a MySQL database: create one from the Databases
+page first and enter its host, name, user and password in the form. Picking one opens the normal new-app form pre-filled with the image repository,
 port, health path and environment. You still choose the name and the server and paste the
 digest of the pinned tag, so a template can never deploy anything the manual form could not.
 Variables marked as generated (for example a secret key) get a fresh random value from the
@@ -21,9 +23,8 @@ data, no published port, and a generated password shown once.
 
 ## Not included
 
-Apps that need a persistent volume of their own (an uptime monitor, a file sync service
-and similar) are not offered yet, because the app deploy path runs one container without
-volume mounts. They will be added when app volumes exist.
+Only WordPress is stateful so far. More stateful entries only need a `volumes` line in the
+template, because the deploy path already mounts app volumes.
 
 ## Adding or changing a template
 

@@ -9,8 +9,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use instant_acme::{
-    Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt,
-    NewAccount, NewOrder, OrderStatus, RetryPolicy,
+    Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
+    LetsEncrypt, NewAccount, NewOrder, OrderStatus, RetryPolicy,
 };
 use qalaa_core::proxy_config::{CertState, CertStatus, ProxyStatus};
 
@@ -62,6 +62,10 @@ pub struct AcmeConfig {
     pub email: Option<String>,
     /// Let's Encrypt's subscriber agreement. The operator must accept it explicitly.
     pub tos_agreed: bool,
+    /// A PEM file with the one root the CA directory is checked against, for a test CA such
+    /// as Pebble. When set it replaces the built-in roots for the connection to the CA, so
+    /// it is for tests only. Unset in production.
+    pub ca_root: Option<String>,
 }
 
 impl AcmeConfig {
@@ -72,7 +76,16 @@ impl AcmeConfig {
                 .unwrap_or_else(|| LetsEncrypt::Production.url().to_owned()),
             email: get("QALAA_ACME_EMAIL"),
             tos_agreed: matches!(get("QALAA_ACME_TOS_AGREED").as_deref(), Some("1" | "true")),
+            ca_root: get("QALAA_ACME_CA_ROOT"),
         }
+    }
+
+    fn builder(&self) -> Result<AccountBuilder, String> {
+        let built = match &self.ca_root {
+            Some(path) => Account::builder_with_root(path),
+            None => Account::builder(),
+        };
+        built.map_err(|e| e.to_string())
     }
 }
 
@@ -81,16 +94,16 @@ async fn account(cfg: &AcmeConfig, dir: &CertDir) -> Result<Account, String> {
     if let Ok(text) = std::fs::read_to_string(&file) {
         let creds: AccountCredentials =
             serde_json::from_str(&text).map_err(|e| format!("account file: {e}"))?;
-        let builder = Account::builder().map_err(|e| e.to_string())?;
-        return builder
+        return cfg
+            .builder()?
             .from_credentials(creds)
             .await
             .map_err(|e| e.to_string());
     }
     let contact: Vec<String> = cfg.email.iter().map(|e| format!("mailto:{e}")).collect();
     let contact: Vec<&str> = contact.iter().map(String::as_str).collect();
-    let (account, creds) = Account::builder()
-        .map_err(|e| e.to_string())?
+    let (account, creds) = cfg
+        .builder()?
         .create(
             &NewAccount {
                 contact: &contact,
@@ -327,6 +340,17 @@ mod tests {
         not_before: 1_900_000_000,
         not_after: 1_907_776_000,
     };
+
+    #[test]
+    fn a_missing_ca_root_file_is_an_error_not_a_fallback_to_the_public_roots() {
+        let cfg = AcmeConfig {
+            directory: "https://localhost:14000/dir".into(),
+            email: None,
+            tos_agreed: true,
+            ca_root: Some("/nonexistent/qalaa-test-root.pem".into()),
+        };
+        assert!(cfg.builder().is_err());
+    }
 
     #[test]
     fn challenge_token_is_the_part_before_the_dot() {

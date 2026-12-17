@@ -234,19 +234,10 @@ pub fn field_err(
     extra: &str,
     err_key: Option<&str>,
 ) -> String {
-    let (attrs, msg) = match err_key {
-        Some(k) => {
-            let id = format!("{}-err", esc(name));
-            (
-                format!(" aria-invalid=\"true\" aria-describedby=\"{id}\""),
-                format!(
-                    "<span id=\"{id}\" class=\"err ferr\">{}</span>",
-                    esc(&t(locale, k))
-                ),
-            )
-        }
-        None => (String::new(), String::new()),
-    };
+    let attrs = err_key.map(|_| err_attrs(name)).unwrap_or_default();
+    let msg = err_key
+        .map(|k| err_msg(locale, name, k))
+        .unwrap_or_default();
     format!(
         "<p><label>{label}<br><input type=\"{kind}\" name=\"{name}\" value=\"{value}\" {extra}{attrs}></label>{msg}</p>",
         label = label_text(locale, label_key, extra),
@@ -255,9 +246,42 @@ pub fn field_err(
     )
 }
 
-pub fn textarea(locale: Locale, label_key: &str, name: &str, value: &str, extra: &str) -> String {
+/// The attributes that mark a control invalid and point at its message `{name}-err`.
+pub fn err_attrs(name: &str) -> String {
     format!(
-        "<p><label>{label}<br><textarea name=\"{name}\" rows=\"6\" cols=\"60\" {extra}>{value}</textarea></label></p>",
+        " aria-invalid=\"true\" aria-describedby=\"{}-err\"",
+        esc(name)
+    )
+}
+
+/// The message beside a control in error, with the id `err_attrs` points at.
+pub fn err_msg(locale: Locale, name: &str, key: &str) -> String {
+    format!(
+        "<span id=\"{}-err\" class=\"err ferr\">{}</span>",
+        esc(name),
+        esc(&t(locale, key))
+    )
+}
+
+pub fn textarea(locale: Locale, label_key: &str, name: &str, value: &str, extra: &str) -> String {
+    textarea_err(locale, label_key, name, value, extra, None)
+}
+
+/// Like `textarea`, with the same error marking as `field_err`.
+pub fn textarea_err(
+    locale: Locale,
+    label_key: &str,
+    name: &str,
+    value: &str,
+    extra: &str,
+    err_key: Option<&str>,
+) -> String {
+    let attrs = err_key.map(|_| err_attrs(name)).unwrap_or_default();
+    let msg = err_key
+        .map(|k| err_msg(locale, name, k))
+        .unwrap_or_default();
+    format!(
+        "<p><label>{label}<br><textarea name=\"{name}\" rows=\"6\" cols=\"60\" {extra}{attrs}>{value}</textarea></label>{msg}</p>",
         label = label_text(locale, label_key, extra),
         value = esc(value),
         name = esc(name),
@@ -478,6 +502,25 @@ mod tests {
         assert_eq!(
             ok,
             field(Locale::En, "login.password", "pw", "password", "", "")
+        );
+    }
+
+    #[test]
+    fn a_textarea_in_error_points_at_its_message() {
+        let h = textarea_err(
+            Locale::En,
+            "login.username",
+            "j<s",
+            "",
+            "required",
+            Some("import.error.json"),
+        );
+        assert!(h.contains("aria-invalid=\"true\" aria-describedby=\"j&lt;s-err\">"));
+        assert!(h.contains("</textarea></label><span id=\"j&lt;s-err\" class=\"err ferr\">"));
+        assert!(!h.contains("j<s"));
+        assert_eq!(
+            textarea_err(Locale::En, "login.username", "n", "v", "", None),
+            textarea(Locale::En, "login.username", "n", "v", "")
         );
     }
 

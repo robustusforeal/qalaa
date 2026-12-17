@@ -9,7 +9,18 @@ digest, roll back and read a deployment's status. It calls only endpoints that e
 cargo build --release -p qalaa-cli      # target/release/qalaa
 ```
 
-No OpenSSL: TLS is rustls. Prebuilt binaries are not part of the releases yet (see Gaps).
+No OpenSSL: TLS is rustls.
+
+Prebuilt binaries come with every release, each with its line in `SHA256SUMS` (verify them as in [release.md](release.md)):
+
+| File | Platform |
+|------|----------|
+| `qalaa-cli-X.Y.Z-macos-aarch64.tar.gz` | macOS on Apple silicon |
+| `qalaa-cli-X.Y.Z-macos-x86_64.tar.gz` | macOS on Intel |
+| `qalaa-cli-X.Y.Z-windows-x86_64.zip` | Windows 64-bit (`qalaa.exe`) |
+| `qalaa-X.Y.Z-linux-x86_64.tar.gz`, `qalaa-X.Y.Z-linux-aarch64.tar.gz` | Linux: `qalaa` sits next to `qalaa-web` and `qalaa-proxy` |
+
+The release build starts each archive once with `qalaa --help` before it keeps it. The installer script installs the panel and the proxy only; it does not install `qalaa`.
 
 ## Configuration
 
@@ -101,5 +112,5 @@ GitHub Actions users can use the [deploy action](../.github/actions/deploy/READM
 
 - **`logs`**: the API now has `GET /api/v1/apps/{id}/logs` (see [api.md](api.md)), but the CLI has no `qalaa logs` command yet.
 - **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
-- **Binaries**: the release workflow builds `qalaa-web` and `qalaa-proxy` for Linux only. Adding `qalaa` there, and macOS and Windows builds, is a follow-up.
+- **Binaries**: not signed separately on macOS or Windows (no notarization or Authenticode). The checksum list is signed, see [release.md](release.md). The installer script does not install `qalaa`.
 - **OS keychain**: opt-in through the `keychain` feature, see above. The release builds do not include it.

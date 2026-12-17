@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
+use super::html::{alert, err_if, esc, field_err, form, hidden, page, redirect, submit};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -189,15 +189,16 @@ fn port_form(
         esc(&t(l, "containers.adopt.need_port")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         hidden("container", container),
-        field(
+        field_err(
             l,
             "apps.field.port",
             "port",
             "number",
             &posted.port,
-            "required min=\"1\" max=\"65535\""
+            "required min=\"1\" max=\"65535\"",
+            err_if(error_key, &["apps.invalid.port"])
         ),
-        field(
+        field_err(
             l,
             "apps.field.health",
             "health",
@@ -207,7 +208,8 @@ fn port_form(
             } else {
                 &posted.health
             },
-            "maxlength=\"200\" dir=\"ltr\""
+            "maxlength=\"200\" dir=\"ltr\"",
+            err_if(error_key, &["apps.invalid.health"])
         ),
         submit(l, "containers.adopt"),
     );
@@ -456,6 +458,27 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         let h = body_of(r).await;
         assert!(h.contains("name=\"port\"") && h.contains("value=\"/\""));
-        assert!(!h.contains("role=\"alert\""));
+        assert!(!h.contains("role=\"alert\"") && !h.contains("aria-invalid"));
+    }
+
+    #[tokio::test]
+    async fn a_port_or_health_error_marks_its_own_field() {
+        let posted = AdoptForm {
+            container: "web".into(),
+            port: "x".into(),
+            health: "/".into(),
+        };
+        for (key, name) in [
+            ("apps.invalid.port", "port"),
+            ("apps.invalid.health", "health"),
+        ] {
+            let h = body_of(port_form(&cx(), SERVER, "web", &[], &posted, Some(key))).await;
+            assert_eq!(h.matches("aria-invalid=\"true\"").count(), 1, "{key}");
+            assert!(
+                h.contains(&format!("aria-describedby=\"{name}-err\"")),
+                "{key}"
+            );
+            assert!(h.contains("role=\"alert\""));
+        }
     }
 }

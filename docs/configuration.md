@@ -82,6 +82,7 @@ The proxy runs on a managed server, normally from the container image, and takes
 | `QALAA_PROXY_UPGRADE` | no | none | Set to `1` by `scripts/proxy-update.sh` for a zero-downtime update: the new proxy takes over the listening sockets from the running one. One-shot, and only honored while `upgrade.pending` exists in `QALAA_PROXY_DIR`. Do not set it by hand. |
 | `QALAA_ACME_EMAIL` | no | none | Contact address for the ACME account. |
 | `QALAA_ACME_DIRECTORY` | no | Let's Encrypt production | ACME directory URL. Use the Let's Encrypt staging directory while testing. |
+| `QALAA_ACME_CA_ROOT` | no | none | Path of a PEM file with the single root certificate that the ACME directory is checked against, for a test CA such as Pebble (`scripts/acme-pebble.sh`). It replaces the built-in roots for the connection to the CA, so leave it unset in production. |
 | `QALAA_ACME_TOS_AGREED` | no | `false` | Must be `1` or `true` to accept the certificate authority's subscriber agreement. Without it no certificate is requested. |
 | `QALAA_LOG_FORMAT` | no | `text` | `text` or `json`, as for the panel. See [Logs](#logs). |
 | `RUST_LOG` | no | errors only | Log filter. The proxy logs only errors unless you set this, for example `info`. |
