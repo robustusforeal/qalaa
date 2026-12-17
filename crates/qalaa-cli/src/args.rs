@@ -14,8 +14,9 @@ Usage:
   qalaa logout                            remove the saved login (file and keychain)
   qalaa apps [--json]                     list apps
   qalaa status APP [DEPLOYMENT] [--json]  an app with its latest deployments, or one deployment
-  qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
-  qalaa rollback APP --deployment ID [--key KEY] [--wait] [--timeout SECS]
+  qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait [--timeout SECS]] [--json]
+  qalaa rollback APP --deployment ID [--key KEY] [--wait [--timeout SECS]] [--json]
+  qalaa --version                         print the version of this tool (also -V)
 
 Environment:
   QALAA_URL      panel address, e.g. https://panel.example.com
@@ -28,6 +29,7 @@ Exit code: 0 success, 1 failure, 2 wrong usage.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
+    Version,
     Login {
         url: Option<String>,
         store: Store,
@@ -46,12 +48,14 @@ pub enum Command {
         digest: String,
         key: Option<String>,
         wait: Option<Duration>,
+        json: bool,
     },
     Rollback {
         app: String,
         deployment: String,
         key: Option<String>,
         wait: Option<Duration>,
+        json: bool,
     },
 }
 
@@ -74,6 +78,9 @@ impl Parsed {
     /// `Some(timeout)` when `--wait` was given.
     fn wait(&self) -> Result<Option<Duration>, CliError> {
         if !self.flag("wait") {
+            if self.flag("timeout") {
+                return Err(CliError::Usage("--timeout needs --wait".into()));
+            }
             return Ok(None);
         }
         let secs = match self.value("timeout") {
@@ -134,6 +141,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     };
     match cmd.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
+        "-V" | "--version" => Ok(Command::Version),
         "login" => {
             let p = split(rest, &["url", "store"], &[])?;
             p.positionals(0, 0, "no arguments (the token is read from stdin)")?;
@@ -169,23 +177,25 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
             })
         }
         "deploy" => {
-            let p = split(rest, &["digest", "key", "timeout"], &["wait"])?;
+            let p = split(rest, &["digest", "key", "timeout"], &["wait", "json"])?;
             let pos = p.positionals(1, 1, "APP")?;
             Ok(Command::Deploy {
                 app: pos[0].clone(),
                 digest: p.required("digest")?,
                 key: p.value("key"),
                 wait: p.wait()?,
+                json: p.flag("json"),
             })
         }
         "rollback" => {
-            let p = split(rest, &["deployment", "key", "timeout"], &["wait"])?;
+            let p = split(rest, &["deployment", "key", "timeout"], &["wait", "json"])?;
             let pos = p.positionals(1, 1, "APP")?;
             Ok(Command::Rollback {
                 app: pos[0].clone(),
                 deployment: p.required("deployment")?,
                 key: p.value("key"),
                 wait: p.wait()?,
+                json: p.flag("json"),
             })
         }
         other => Err(CliError::Usage(format!("unknown command {other}"))),

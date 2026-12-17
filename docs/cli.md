@@ -69,15 +69,18 @@ qalaa login [--url URL] [--store file|keychain]
 qalaa logout
 qalaa apps [--json]
 qalaa status APP [DEPLOYMENT] [--json]
-qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
-qalaa rollback APP --deployment ID [--key KEY] [--wait] [--timeout SECS]
+qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait [--timeout SECS]] [--json]
+qalaa rollback APP --deployment ID [--key KEY] [--wait [--timeout SECS]] [--json]
+qalaa --version
 ```
 
 - `APP` is an app id or an exact app name (case sensitive, no partial match). An id costs one request. A value that is not an id, or an id the panel does not know, is looked up with `GET /api/v1/apps?name=`. No app with that name, or more than one, exits `1` with a message. `DEPLOYMENT` is an id (see `qalaa status APP`).
-- `deploy` and `rollback` print only the deployment id on stdout, so `dep=$(qalaa deploy ...)` works.
-- `--key` is the idempotency key: a retried job with the same key does not deploy twice ([API](api.md#deploy)).
-- `--wait` polls every 2 seconds until the deployment ends. It exits `1` when the deployment fails or `--timeout` (default 600 seconds) passes. A transport error or a 5xx answer while polling is tolerated twice in a row; the third in a row exits `1` with that error. A good answer resets the count. A 4xx answer ends the wait at once, and the deploy request itself is never retried. The timeout covers the whole wait.
-- `--json` prints the API answer as it is.
+- `deploy` and `rollback` print only the deployment id on stdout, so `dep=$(qalaa deploy ...)` works. `--digest` is `sha256:` and 64 **lower case** hex characters, as the server requires; anything else exits `2` before any request.
+- `--key` is the idempotency key: a retried job with the same key does not deploy twice ([API](api.md#deploy)). When the key was used before, the server answers 200 and the id printed is the existing deployment; the tool says so on stderr, so stdout still holds only the id.
+- `--wait` polls every 2 seconds until the deployment ends. It exits `1` when the deployment fails or `--timeout` (default 600 seconds) passes. A transport error or a 5xx answer while polling is tolerated twice in a row; the third in a row exits `1` with that error. A good answer resets the count. A 4xx answer ends the wait at once, and the deploy request itself is never retried. The timeout covers the whole wait. `--timeout` without `--wait` is a usage error (exit `2`), so a script never believes a command is bounded when it is not.
+- `--json` prints the API answer as it is. On `deploy` and `rollback` it replaces the id: with `--wait` it is the final deployment object (after the wait ended), without it the answer to the request. Nothing else goes to stdout, and the exit codes do not change.
+- In the `apps` and `status` tables the digest is shortened to `sha256:` and the first 12 hex characters (a prefix of the real value); `--json` always has the whole digest.
+- `qalaa --version` (or `-V`) prints `qalaa X.Y.Z` and exits `0` without reading any configuration.
 
 ```sh
 export QALAA_URL=https://panel.example.com QALAA_TOKEN=qlk_...

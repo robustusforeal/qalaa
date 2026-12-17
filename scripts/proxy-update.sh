@@ -32,7 +32,10 @@ ensure_image() { docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"; 
 # The proxy joins the holder's network namespace, so restarting the holder alone leaves the proxy
 # attached to a dead namespace. Restart them together, holder first.
 if [ "$ARG" = "--restart" ]; then
-  exists qalaa-proxy-net && exists qalaa-proxy || { echo "qalaa-proxy-net or qalaa-proxy is missing, nothing to restart" >&2; exit 1; }
+  if ! exists qalaa-proxy-net || ! exists qalaa-proxy; then
+    echo "qalaa-proxy-net or qalaa-proxy is missing, nothing to restart" >&2
+    exit 1
+  fi
   docker restart qalaa-proxy-net >/dev/null
   wait_running qalaa-proxy-net true || { echo "holder did not start" >&2; exit 1; }
   docker restart qalaa-proxy >/dev/null
@@ -87,7 +90,9 @@ start_proxy -e QALAA_PROXY_UPGRADE=1 >/dev/null || rollback "new proxy did not s
 i=0
 while [ ! -S "$DIR/upgrade.sock" ]; do
   i=$((i + 1))
-  [ "$i" -le 30 ] && running qalaa-proxy || rollback "new proxy never opened upgrade.sock"
+  if ! { [ "$i" -le 30 ] && running qalaa-proxy; }; then
+    rollback "new proxy never opened upgrade.sock"
+  fi
   sleep 1
 done
 

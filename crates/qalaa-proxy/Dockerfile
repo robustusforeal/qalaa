@@ -11,7 +11,8 @@
 # inside the container, so no capability and no root is needed. On a runtime that does not
 # (host networking, some Podman set-ups), add --sysctl net.ipv4.ip_unprivileged_port_start=0.
 
-FROM rust:1-bookworm AS build
+# Base images are pinned by digest (the multi-arch index) and Dependabot moves the pins.
+FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
 # OpenSSL is needed by Pingora.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libssl-dev pkg-config cmake \
@@ -23,7 +24,7 @@ RUN cargo build --release --locked -p qalaa-proxy \
     && mkdir -p /out/state
 
 # distroless base: glibc, libssl3 and CA certificates, no shell and no package manager.
-FROM gcr.io/distroless/base-debian12:nonroot
+FROM gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5
 LABEL org.opencontainers.image.source="https://github.com/robustusforeal/qalaa" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.title="Qalaa proxy"

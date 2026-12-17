@@ -262,6 +262,7 @@ async fn deploy_wait_times_out() {
         digest: DIGEST.into(),
         key: None,
         wait: Some(Duration::from_millis(30)),
+        json: false,
     };
     let e = run(cmd, &env(&m, &c), FAST).await.unwrap_err();
     assert!(e.to_string().contains("timed out"));
@@ -505,6 +506,8 @@ fn bad_command_lines_are_usage_errors() {
         "apps extra",
         "frobnicate",
         "deploy app-1 --digest x --wait --timeout 0",
+        "deploy app-1 --digest x --timeout 30",
+        "rollback app-1 --deployment d-3 --timeout 30",
     ] {
         let e = parse(&args(line)).unwrap_err();
         assert_eq!(e.exit_code(), 2, "{line}");
@@ -612,6 +615,7 @@ async fn deploy_by_name_posts_to_the_resolved_id() {
         digest: DIGEST.into(),
         key: None,
         wait: None,
+        json: false,
     };
     assert_eq!(run(cmd, &env(&m, &c), FAST).await.unwrap(), "d-9\n");
 }
@@ -670,6 +674,7 @@ async fn the_total_timeout_ends_the_wait_even_while_polls_keep_answering() {
         digest: DIGEST.into(),
         key: None,
         wait: Some(Duration::from_millis(150)),
+        json: false,
     };
     let started = std::time::Instant::now();
     let e = run(cmd, &env(&m, &c), Duration::from_millis(40))
@@ -698,4 +703,140 @@ async fn wait_never_retries_a_4xx_answer() {
     assert!(e.to_string().contains("404"), "{e}");
     // The deploy and exactly one poll.
     assert_eq!(m.seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn timeout_needs_wait() {
+    for line in [
+        format!("deploy app-1 --digest {DIGEST} --timeout 30"),
+        "rollback app-1 --deployment d-3 --timeout=30".to_string(),
+    ] {
+        let e = parse(&args(&line)).unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{line}");
+        assert!(e.to_string().contains("--wait"), "{e}");
+    }
+    for line in [
+        format!("deploy app-1 --digest {DIGEST} --wait --timeout 30"),
+        format!("deploy app-1 --digest {DIGEST} --wait"),
+        format!("deploy app-1 --digest {DIGEST}"),
+        "rollback app-1 --deployment d-3 --wait --timeout 30".to_string(),
+    ] {
+        assert!(parse(&args(&line)).is_ok(), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn version_needs_no_configuration() {
+    assert_eq!(parse(&args("--version")).unwrap(), Command::Version);
+    assert_eq!(parse(&args("-V")).unwrap(), Command::Version);
+    let out = run(Command::Version, &Env::default(), FAST).await.unwrap();
+    assert_eq!(out, format!("qalaa {}\n", env!("CARGO_PKG_VERSION")));
+    assert!(qalaa_cli::USAGE.contains("--version"));
+}
+
+#[tokio::test]
+async fn an_upper_case_digest_is_refused_before_any_request() {
+    let c = cred();
+    let m = mock(vec![(
+        "POST /api/v1/apps/app-1/deploy",
+        vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+    )])
+    .await;
+    let upper = format!("sha256:{}", "ABCDEF0123456789".repeat(4));
+    let e = go(&m, &c, &format!("deploy app-1 --digest {upper}"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    assert!(e.to_string().contains("lower case"), "{e}");
+    assert!(m.seen.lock().unwrap().is_empty());
+    let out = go(&m, &c, &format!("deploy app-1 --digest {DIGEST}"))
+        .await
+        .unwrap();
+    assert_eq!(out, "d-9\n");
+}
+
+#[tokio::test]
+async fn a_replayed_key_still_prints_only_the_id_on_stdout() {
+    let c = cred();
+    let m = mock(vec![(
+        "POST /api/v1/apps/app-1/deploy",
+        vec![(200, r#"{"deployment":{"id":"d-9","replayed":true}}"#)],
+    )])
+    .await;
+    let out = go(&m, &c, &format!("deploy app-1 --digest {DIGEST} --key k1"))
+        .await
+        .unwrap();
+    assert_eq!(out, "d-9\n");
+}
+
+#[tokio::test]
+async fn the_tables_shorten_the_digest_and_json_does_not() {
+    let c = cred();
+    let apps = format!(
+        r#"{{"apps":[{{"id":"app-1","name":"web","server":{{"name":"s1"}},"image":"img","digest":"{DIGEST}","status":"succeeded"}}]}}"#
+    );
+    let app = format!(
+        r#"{{"id":"app-1","name":"web","server":{{"name":"s1"}},"image":"img","digest":"{DIGEST}","status":"succeeded","deployments":[{{"id":"d-1","status":"succeeded","digest":"{DIGEST}","created_at":"t"}}]}}"#
+    );
+    let m = mock(vec![
+        ("GET /api/v1/apps", vec![(200, apps.as_str())]),
+        ("GET /api/v1/apps/app-1", vec![(200, app.as_str())]),
+    ])
+    .await;
+    let short = &DIGEST[..19];
+    for line in ["apps", "status app-1"] {
+        let out = go(&m, &c, line).await.unwrap();
+        assert!(out.contains(short), "{out}");
+        assert!(!out.contains(DIGEST), "{out}");
+    }
+    for line in ["apps --json", "status app-1 --json"] {
+        let out = go(&m, &c, line).await.unwrap();
+        assert!(out.contains(DIGEST), "{out}");
+    }
+}
+
+#[tokio::test]
+async fn json_prints_the_final_deployment_for_deploy_and_rollback() {
+    let c = cred();
+    let st =
+        |s: &str| format!(r#"{{"deployment":{{"id":"d-9","status":"{s}","error_code":null}}}}"#);
+    let (run_, ok) = (st("running"), st("succeeded"));
+    let m = mock(vec![
+        (
+            "POST /api/v1/apps/app-1/deploy",
+            vec![(202, r#"{"deployment":{"id":"d-9","status":"queued"}}"#)],
+        ),
+        (
+            "POST /api/v1/apps/app-1/rollback",
+            vec![(202, r#"{"deployment":{"id":"d-9","status":"queued"}}"#)],
+        ),
+        (
+            "GET /api/v1/apps/app-1/deployments/d-9",
+            vec![(200, run_.as_str()), (200, ok.as_str())],
+        ),
+    ])
+    .await;
+    // Without --wait: the answer of the request itself.
+    let out = go(&m, &c, &format!("deploy app-1 --digest {DIGEST} --json"))
+        .await
+        .unwrap();
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["deployment"]["status"], "queued");
+    // With --wait: the final object, after the polls.
+    let out = go(
+        &m,
+        &c,
+        &format!("deploy app-1 --digest {DIGEST} --wait --json"),
+    )
+    .await
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["deployment"]["status"], "succeeded");
+    let out = go(&m, &c, "rollback app-1 --deployment d-3 --wait --json")
+        .await
+        .unwrap();
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["deployment"]["status"], "succeeded");
 }
