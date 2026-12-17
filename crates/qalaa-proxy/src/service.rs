@@ -374,3 +374,64 @@ pub fn run(
     server.add_service(https);
     server.run_forever()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(target: &[u8], host: Option<&str>) -> RequestHeader {
+        let mut req = RequestHeader::build("GET", target, None).unwrap();
+        if let Some(h) = host {
+            req.insert_header("Host", h).unwrap();
+        }
+        req
+    }
+
+    #[test]
+    fn host_header_is_used() {
+        assert_eq!(
+            request_host(&request(b"/", Some("app.example.com"))),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn host_header_port_is_dropped() {
+        assert_eq!(
+            request_host(&request(b"/", Some("app.example.com:8443"))),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn host_header_is_lower_cased() {
+        assert_eq!(
+            request_host(&request(b"/", Some("App.Example.COM"))),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn absolute_uri_is_used_when_there_is_no_host_header() {
+        assert_eq!(
+            request_host(&request(b"https://Api.Example.com:9000/x", None)),
+            "api.example.com"
+        );
+    }
+
+    #[test]
+    fn host_header_wins_over_the_uri_authority() {
+        assert_eq!(
+            request_host(&request(
+                b"https://other.example.com/",
+                Some("app.example.com")
+            )),
+            "app.example.com"
+        );
+    }
+
+    #[test]
+    fn neither_host_nor_authority_gives_an_empty_string() {
+        assert_eq!(request_host(&request(b"/", None)), "");
+    }
+}

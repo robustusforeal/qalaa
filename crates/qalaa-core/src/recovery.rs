@@ -370,6 +370,35 @@ mod tests {
         Uuid::from_bytes([n; 16])
     }
 
+    #[test]
+    fn civil_day_gives_literal_dates_across_leap_days() {
+        for (secs, want) in [
+            (0, (1970, 1, 1)),
+            (951_782_400, (2000, 2, 29)),
+            (4_107_456_000, (2100, 2, 28)),
+            (4_107_542_400, (2100, 3, 1)),
+            (1_735_603_200, (2024, 12, 31)),
+            (1_735_689_600, (2025, 1, 1)),
+        ] {
+            assert_eq!(civil_day(secs), want, "{secs}");
+        }
+    }
+
+    #[test]
+    fn civil_day_flips_exactly_at_utc_midnight() {
+        assert_eq!(civil_day(1_735_689_599), (2024, 12, 31));
+        assert_eq!(civil_day(1_735_689_600), (2025, 1, 1));
+        assert_eq!(civil_day(1_735_689_601), (2025, 1, 1));
+        assert_eq!(civil_day(-1), (1969, 12, 31));
+    }
+
+    #[test]
+    fn days_from_civil_inverts_civil_day_at_the_edges() {
+        assert_eq!(days_from_civil(2000, 2, 29), 11_016);
+        assert_eq!(days_from_civil(2100, 3, 1), 47_541);
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
     fn cand(n: u8, at: i64) -> Candidate {
         Candidate {
             backup: id(n),

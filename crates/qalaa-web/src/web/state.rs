@@ -185,10 +185,9 @@ impl Config {
             cookie_secure: env_bool("QALAA_COOKIE_SECURE", true)?,
             trust_proxy: env_bool("QALAA_TRUST_PROXY", false)?,
             demo: env_bool("QALAA_DEMO", false)?,
-            build_concurrency: std::env::var("QALAA_BUILD_CONCURRENCY")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .map_or(2, |n| n.clamp(1, 8)),
+            build_concurrency: parse_concurrency(
+                std::env::var("QALAA_BUILD_CONCURRENCY").ok().as_deref(),
+            ),
             ssh_key_path: std::env::var("QALAA_SSH_KEY_PATH")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
@@ -305,9 +304,31 @@ impl AppState {
     }
 }
 
+/// `QALAA_BUILD_CONCURRENCY`: a number is clamped to 1..=8, anything else gives 2.
+fn parse_concurrency(raw: Option<&str>) -> usize {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(2, |n| n.clamp(1, 8))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrency_defaults_to_two_for_unset_or_unreadable() {
+        for raw in [None, Some(""), Some("-1"), Some("abc"), Some("1.5")] {
+            assert_eq!(parse_concurrency(raw), 2, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn concurrency_number_is_clamped_to_one_to_eight() {
+        assert_eq!(parse_concurrency(Some("0")), 1);
+        assert_eq!(parse_concurrency(Some("1")), 1);
+        assert_eq!(parse_concurrency(Some("8")), 8);
+        assert_eq!(parse_concurrency(Some("9")), 8);
+        assert_eq!(parse_concurrency(Some(" 3 ")), 3);
+    }
 
     #[test]
     fn insecure_cookies_only_on_loopback() {

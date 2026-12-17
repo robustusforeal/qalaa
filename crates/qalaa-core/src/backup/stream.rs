@@ -294,3 +294,109 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod props {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const CTX: &[u8] = b"props";
+
+    fn key() -> SecretBox {
+        SecretBox::from_key_bytes(&[7u8; 32]).unwrap()
+    }
+
+    /// A payload that depends only on its length and a seed, so a failure shrinks to a
+    /// short length.
+    fn payload(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    }
+
+    /// Cuts `data` into pieces whose sizes cycle through `sizes` (all at least 1).
+    fn split<'a>(data: &'a [u8], sizes: &[usize]) -> Vec<&'a [u8]> {
+        let mut out = Vec::new();
+        let mut rest = data;
+        let mut i = 0;
+        while !rest.is_empty() {
+            let (head, tail) = rest.split_at(sizes[i % sizes.len()].min(rest.len()));
+            out.push(head);
+            rest = tail;
+            i += 1;
+        }
+        out
+    }
+
+    fn seal(k: &SecretBox, plain: &[u8], sizes: &[usize]) -> Vec<u8> {
+        let mut e = Encryptor::new(k, CTX);
+        let mut out = Vec::new();
+        for piece in split(plain, sizes) {
+            out.extend(e.push(piece).unwrap());
+        }
+        out.extend(e.finish().unwrap());
+        out
+    }
+
+    fn open(k: &SecretBox, sealed: &[u8], sizes: &[usize]) -> Result<Vec<u8>, StreamError> {
+        let mut d = Decryptor::new(k, CTX);
+        let mut out = Vec::new();
+        for piece in split(sealed, sizes) {
+            out.extend(d.push(piece)?);
+        }
+        d.finish()?;
+        Ok(out)
+    }
+
+    fn sizes() -> impl Strategy<Value = Vec<usize>> {
+        prop::collection::vec(1usize..=70_000, 1..6)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn any_chunking_round_trips(
+            len in 0usize..=307_200,
+            seed in any::<u8>(),
+            write in sizes(),
+            read in sizes(),
+        ) {
+            let k = key();
+            let plain = payload(len, seed);
+            let sealed = seal(&k, &plain, &write);
+            prop_assert_eq!(open(&k, &sealed, &read), Ok(plain));
+        }
+
+        #[test]
+        fn one_flipped_byte_is_refused(
+            len in 0usize..=307_200,
+            seed in any::<u8>(),
+            write in sizes(),
+            read in sizes(),
+            at in any::<prop::sample::Index>(),
+            mask in 1u8..=255,
+        ) {
+            let k = key();
+            let mut sealed = seal(&k, &payload(len, seed), &write);
+            let i = at.index(sealed.len());
+            sealed[i] ^= mask;
+            prop_assert!(open(&k, &sealed, &read).is_err());
+        }
+
+        #[test]
+        fn a_cut_stream_is_refused(
+            len in 0usize..=307_200,
+            seed in any::<u8>(),
+            write in sizes(),
+            read in sizes(),
+            at in any::<prop::sample::Index>(),
+        ) {
+            let k = key();
+            let sealed = seal(&k, &payload(len, seed), &write);
+            let cut = at.index(sealed.len());
+            prop_assert!(open(&k, &sealed[..cut], &read).is_err());
+        }
+    }
+}

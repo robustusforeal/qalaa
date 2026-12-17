@@ -64,4 +64,31 @@ mod tests {
             "not-a-phc-string"
         ));
     }
+
+    #[test]
+    fn length_bounds_are_inclusive_characters() {
+        assert!(check_policy(&"a".repeat(11)).is_err());
+        assert!(check_policy(&"a".repeat(12)).is_ok());
+        assert!(check_policy(&"a".repeat(256)).is_ok());
+        assert!(check_policy(&"a".repeat(257)).is_err());
+    }
+
+    #[test]
+    fn length_counts_characters_not_bytes() {
+        let ok = "ب".repeat(12);
+        assert_eq!(ok.len(), 24);
+        assert!(check_policy(&ok).is_ok());
+        assert!(check_policy(&"ب".repeat(11)).is_err());
+        // 256 two-byte characters are 512 bytes and still inside the limit.
+        assert!(check_policy(&"ب".repeat(256)).is_ok());
+        assert!(check_policy(&"ب".repeat(257)).is_err());
+    }
+
+    #[test]
+    fn accepted_multibyte_password_hashes_and_verifies() {
+        let pw = "ب".repeat(12);
+        let h = hash(&pw).unwrap();
+        assert!(verify(&pw, &h));
+        assert!(!verify(&"ت".repeat(12), &h));
+    }
 }
