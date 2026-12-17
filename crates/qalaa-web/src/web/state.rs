@@ -22,6 +22,9 @@ pub struct Config {
     pub idle_timeout: Duration,
     pub absolute_timeout: Duration,
     pub invite_ttl: Duration,
+    /// `QALAA_RECORDING_RETENTION_DAYS`: terminal recordings older than this are deleted.
+    /// `None` keeps them until an Owner deletes them.
+    pub recording_retention_days: Option<u32>,
     /// Builds that may run at once, across apps. One build per app at a time regardless.
     pub build_concurrency: usize,
     /// The panel's own SSH private key. Created on first need; the one path everything uses.
@@ -38,6 +41,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(30 * 60),
             absolute_timeout: Duration::from_secs(12 * 3600),
             invite_ttl: Duration::from_secs(72 * 3600),
+            recording_retention_days: None,
             build_concurrency: 2,
             ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
             demo: false,
@@ -68,9 +72,69 @@ fn env_bool(name: &str, default: bool) -> Result<bool, String> {
     }
 }
 
+/// Unset or blank gives the default. Anything else must be a whole number in `min..=max`.
+/// The error names the variable and the bounds, never the value.
+fn parse_bounded(
+    name: &str,
+    text: Option<&str>,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, String> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(default);
+    };
+    match text.parse::<u64>() {
+        Ok(n) if (min..=max).contains(&n) => Ok(n),
+        _ => Err(format!("{name} must be a whole number from {min} to {max}")),
+    }
+}
+
+fn env_bounded(name: &str, default: u64, min: u64, max: u64) -> Result<u64, String> {
+    match std::env::var(name) {
+        Ok(v) => parse_bounded(name, Some(&v), default, min, max),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            parse_bounded(name, Some("\u{fffd}"), default, min, max)
+        }
+    }
+}
+
+/// Unset or blank means off (`None`). Anything else must be a whole number in `min..=max`.
+fn env_optional_bounded(name: &str, min: u64, max: u64) -> Result<Option<u64>, String> {
+    let raw = match std::env::var(name) {
+        Ok(v) => v,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => "\u{fffd}".to_owned(),
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    parse_bounded(name, Some(&raw), min, min, max).map(Some)
+}
+
+/// Session idle limit in minutes: default and bounds.
+const IDLE_MINUTES: (u64, u64, u64) = (30, 5, 120);
+/// Session absolute limit in hours: default and bounds.
+const MAX_HOURS: (u64, u64, u64) = (12, 1, 24);
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
+        let (idle, idle_min, idle_max) = IDLE_MINUTES;
+        let (hours, hours_min, hours_max) = MAX_HOURS;
         Ok(Self {
+            idle_timeout: Duration::from_secs(
+                env_bounded("QALAA_SESSION_IDLE_MINUTES", idle, idle_min, idle_max)? * 60,
+            ),
+            absolute_timeout: Duration::from_secs(
+                env_bounded("QALAA_SESSION_MAX_HOURS", hours, hours_min, hours_max)? * 3600,
+            ),
+            recording_retention_days: env_optional_bounded(
+                "QALAA_RECORDING_RETENTION_DAYS",
+                1,
+                u64::from(qalaa_core::terminal::MAX_RETENTION_DAYS),
+            )?
+            .and_then(|d| u32::try_from(d).ok()),
             cookie_secure: env_bool("QALAA_COOKIE_SECURE", true)?,
             trust_proxy: env_bool("QALAA_TRUST_PROXY", false)?,
             demo: env_bool("QALAA_DEMO", false)?,
@@ -137,6 +201,8 @@ pub struct AppState {
     pub status_limiter: Arc<FailureLimiter>,
     /// Searches per signed-in user.
     pub search_limiter: Arc<FailureLimiter>,
+    /// Invite emails per signed-in user.
+    pub invite_mail_limiter: Arc<FailureLimiter>,
     /// Requests per client address in demo mode.
     pub demo_limiter: Arc<FailureLimiter>,
     /// Wakes the build worker when a build is queued.
@@ -168,6 +234,7 @@ impl AppState {
             api_limiter: Arc::new(FailureLimiter::new(20, window)),
             status_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             search_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
+            invite_mail_limiter: Arc::new(FailureLimiter::new(10, Duration::from_secs(3600))),
             demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
@@ -202,6 +269,55 @@ mod tests {
                 .validate("0.0.0.0:3000".parse().unwrap())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn session_limits_default_to_the_old_fixed_values() {
+        let (idle, ..) = IDLE_MINUTES;
+        let (hours, ..) = MAX_HOURS;
+        let d = Config::default();
+        assert_eq!(d.idle_timeout, Duration::from_secs(idle * 60));
+        assert_eq!(d.absolute_timeout, Duration::from_secs(hours * 3600));
+        assert_eq!(parse_bounded("X", None, idle, 5, 120), Ok(30));
+        assert_eq!(parse_bounded("X", Some("  "), hours, 1, 24), Ok(12));
+    }
+
+    #[test]
+    fn session_limit_bounds_are_enforced() {
+        let idle = |t: &str| parse_bounded("QALAA_SESSION_IDLE_MINUTES", Some(t), 30, 5, 120);
+        assert_eq!(idle("5"), Ok(5));
+        assert_eq!(idle(" 120 "), Ok(120));
+        for bad in [
+            "4",
+            "121",
+            "0",
+            "-1",
+            "abc",
+            "1.5",
+            "30m",
+            "99999999999999999999",
+        ] {
+            let e = idle(bad).unwrap_err();
+            assert!(
+                e.contains("QALAA_SESSION_IDLE_MINUTES") && e.contains("5 to 120"),
+                "{bad}: {e}"
+            );
+        }
+        assert!(!idle("secret-text").unwrap_err().contains("secret-text"));
+        let hours = |t: &str| parse_bounded("QALAA_SESSION_MAX_HOURS", Some(t), 12, 1, 24);
+        assert_eq!(hours("1"), Ok(1));
+        assert_eq!(hours("24"), Ok(24));
+        assert!(hours("0").is_err() && hours("25").is_err());
+    }
+
+    #[test]
+    fn recording_retention_is_off_by_default_and_bounded() {
+        assert_eq!(Config::default().recording_retention_days, None);
+        let max = u64::from(qalaa_core::terminal::MAX_RETENTION_DAYS);
+        assert_eq!(parse_bounded("X", Some("1"), 1, 1, max), Ok(1));
+        assert_eq!(parse_bounded("X", Some("3650"), 1, 1, max), Ok(max));
+        assert!(parse_bounded("X", Some("0"), 1, 1, max).is_err());
+        assert!(parse_bounded("X", Some("3651"), 1, 1, max).is_err());
     }
 
     #[test]

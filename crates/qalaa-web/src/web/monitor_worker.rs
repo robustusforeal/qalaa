@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::audit::Outcome;
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::usage::app_samples;
@@ -16,8 +17,11 @@ use qalaa_core::monitor::{
 };
 use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
+use qalaa_core::terminal;
 use uuid::Uuid;
 
+use super::actions;
+use super::common::audit;
 use super::monitor_notify::{Notice, spawn_notify};
 use super::servers::docker_of;
 use super::state::AppState;
@@ -61,8 +65,42 @@ async fn worker(st: AppState) {
                 ),
                 Err(e) => tracing::error!("metrics retention failed: {e}"),
             }
+            expire_recordings(&st).await;
         }
     }
+}
+
+/// Deletes the terminal recordings past `QALAA_RECORDING_RETENTION_DAYS`, if it is set. The
+/// session rows stay. Each run that deletes something or fails leaves an audit row.
+async fn expire_recordings(st: &AppState) {
+    let Some(days) = st.cfg.recording_retention_days else {
+        return;
+    };
+    let (outcome, detail) = match terminal::expire_recordings(&st.pool, days).await {
+        Ok(0) => return,
+        Ok(n) => {
+            tracing::info!(
+                "terminal recording retention: {n} recording(s) older than {days} days deleted"
+            );
+            (
+                Outcome::Success,
+                serde_json::json!({ "deleted": n, "days": days }),
+            )
+        }
+        Err(e) => {
+            tracing::error!("terminal recording retention failed: {e}");
+            (Outcome::Failure, serde_json::json!({ "days": days }))
+        }
+    };
+    audit(
+        st,
+        None,
+        actions::TERMINAL_RECORDINGS_EXPIRE,
+        "terminal-sessions",
+        outcome,
+        detail,
+    )
+    .await;
 }
 
 fn probes_for(apps: &[AppRecord], server: Uuid) -> Vec<HealthProbe> {

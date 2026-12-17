@@ -15,10 +15,13 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_BIND` | no | `127.0.0.1:3000` | Address and port the panel listens on. Loopback by default: put a TLS reverse proxy in front of it before exposing it. |
 | `QALAA_COOKIE_SECURE` | no | `true` | `Secure` flag on session cookies. Accepts `1`, `true`, `yes`, `0`, `false`, `no`, in any letter case and with spaces around. Unset or empty gives the default; any other value stops start up with a message that names the variable. `false` is refused unless `QALAA_BIND` is a loopback address. |
 | `QALAA_TRUST_PROXY` | no | `false` | When `true`, the client IP (for rate limits and the audit log) is the right-most `X-Forwarded-For` entry. Set it only when exactly one reverse proxy sits in front and always adds that header, otherwise clients can forge their address. Same value forms as above. |
+| `QALAA_SESSION_IDLE_MINUTES` | no | `30` | Minutes without a request that end a session. A whole number from 5 to 120. Unset or empty gives the default; anything else (out of range, not a number) stops start up with a message that names the variable and the bounds. Applies to sessions that are already open the next time the panel starts. |
+| `QALAA_SESSION_MAX_HOURS` | no | `12` | Hours after sign-in that end a session, however active. A whole number from 1 to 24. Same rules as above. |
+| `QALAA_RECORDING_RETENTION_DAYS` | no | off | Days to keep terminal recordings. A whole number from 1 to 3650: an hourly cleanup deletes older recordings and keeps the session rows. Unset or empty keeps recordings until an Owner deletes them. Out of range or not a number stops start up. See [monitoring.md](monitoring.md). |
 | `QALAA_SSH_KEY_PATH` | no | `/var/lib/qalaa/ssh/target_ed25519` | Where the panel's own SSH private key lives. Created with mode 600 the first time an Owner or Admin opens the key page. See [install.md](install.md). |
 | `QALAA_BUILD_CONCURRENCY` | no | `2` | Builds that may run at once across apps, from 1 to 8. A value outside the range is clamped, and a value that is not a number falls back to 2. See [builds.md](builds.md). |
 | `QALAA_DEMO` | no | `false` | Public read-only demo. Every write is refused on the server, no outgoing connection is opened, and no worker starts. Never set it on a panel that manages real servers. See [demo.md](demo.md). Same value forms as above. |
-| `QALAA_SMTP_URL` | no | none | SMTP server for email alerts, for example `smtps://user:PASSWORD@mail.example.com:465`. It holds a password: prefer `QALAA_SMTP_URL_FILE`. Alerts stay off unless this and `QALAA_ALERT_TO` are both set. |
+| `QALAA_SMTP_URL` | no | none | SMTP server for email alerts, for example `smtps://user:PASSWORD@mail.example.com:465`. It holds a password: prefer `QALAA_SMTP_URL_FILE`. Alerts stay off unless this and `QALAA_ALERT_TO` are both set. With both set, the invite form also offers to email the invite link to the invited address. |
 | `QALAA_SMTP_URL_FILE` | no | none | Path of a file that holds the SMTP URL. Used only when `QALAA_SMTP_URL` is not set. |
 | `QALAA_ALERT_TO` | no | none | Alert recipients, separated by commas. |
 | `QALAA_ALERT_FROM` | no | first recipient | Sender address of alert mail. |
@@ -33,7 +36,7 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 
 Secrets are never passed as command line arguments. The `_FILE` forms exist so a secret can live in a root-only file or a container secret instead of the process environment.
 
-Session lifetimes are fixed in code, not configurable: 30 minutes idle, 12 hours absolute, invitations valid for 72 hours.
+Invitations are valid for 72 hours, fixed in code. The session lifetimes are the two variables above, within hard bounds.
 
 ## Proxy (`qalaa-proxy`)
 

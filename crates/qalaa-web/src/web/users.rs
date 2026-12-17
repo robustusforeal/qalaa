@@ -6,6 +6,7 @@ use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use lettre::message::Mailbox;
 use qalaa_core::apps;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
@@ -21,10 +22,11 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::alerts::{compose_invite, one_line, parse_recipient};
 use super::common::{
     audit, authorize, forbidden, internal, nav, not_found, start_session, who, with_cookies,
 };
-use super::ctx::Ctx;
+use super::ctx::{Authed, Ctx};
 use super::html::{alert, esc, field, form, page, redirect, submit};
 use super::state::AppState;
 
@@ -114,11 +116,21 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             )
         })
         .collect();
+    // Only offered when the panel can send mail. Without SMTP settings the form is as before.
+    let mail_field = if st.alerts.enabled() {
+        format!(
+            "<p><label>{}<br><input type=\"email\" id=\"invite-email\" name=\"email\" maxlength=\"254\" dir=\"ltr\" \
+             autocomplete=\"off\"></label></p>",
+            esc(&t(l, "users.invite_email"))
+        )
+    } else {
+        String::new()
+    };
     let invite = form(
         "/users/invite",
         &cx.csrf,
         &format!(
-            "{}<button type=\"submit\">{}</button>",
+            "{mail_field}{}<button type=\"submit\">{}</button>",
             role_select(l, "role", None),
             esc(&t(l, "users.invite"))
         ),
@@ -377,11 +389,92 @@ fn invitable(raw: &str) -> Option<Role> {
     Role::parse(raw).filter(|r| *r != Role::Owner)
 }
 
+/// The invite form. `email` is only read when the panel can send mail.
+#[derive(Deserialize)]
+pub struct InviteForm {
+    role: String,
+    #[serde(default)]
+    email: String,
+}
+
+fn invite_error(cx: &Ctx, status: StatusCode, key: &str) -> Response {
+    let l = cx.locale;
+    page(l, status, "users.title", &nav(cx), &alert(l, key))
+}
+
+/// UTC text of the moment an invite made now stops working.
+fn expiry_text(ttl: std::time::Duration) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    super::monitoring::utc_text(i64::try_from(now + ttl.as_secs()).unwrap_or(0))
+}
+
+/// Mails the link to the invited address only, audits the result and returns the line to
+/// show. The link is never logged or audited. A failure leaves the invite valid.
+async fn send_invite_mail(
+    st: &AppState,
+    l: Locale,
+    a: &Authed,
+    role: Role,
+    to: &Mailbox,
+    link: &str,
+) -> String {
+    let mail = compose_invite(link, &expiry_text(st.cfg.invite_ttl));
+    let address = to.email.to_string();
+    match st.alerts.send_to(to, &mail).await {
+        Ok(()) => {
+            audit(
+                st,
+                who(a),
+                actions::INVITE_MAIL_SENT,
+                "invites",
+                Outcome::Success,
+                serde_json::json!({ "role": role.as_str(), "to": address }),
+            )
+            .await;
+            format!("<p>{}</p>", esc(&t(l, "invite.mail_sent")))
+        }
+        Err((kind, e)) => {
+            let reference: String = Uuid::new_v4()
+                .simple()
+                .to_string()
+                .chars()
+                .take(8)
+                .collect();
+            let reason = one_line(&e, 200);
+            tracing::error!("invite mail failed (reference {reference}): {reason}");
+            audit(
+                st,
+                who(a),
+                actions::INVITE_MAIL_FAILED,
+                "invites",
+                Outcome::Failure,
+                serde_json::json!({
+                    "role": role.as_str(),
+                    "to": address,
+                    "reference": reference,
+                    "reason": reason,
+                    "category": kind.key(),
+                }),
+            )
+            .await;
+            format!(
+                "<p role=\"alert\" class=\"err\">{} {} {} <code>{}</code></p>",
+                esc(&t(l, "invite.mail_failed")),
+                esc(&t(l, kind.key())),
+                esc(&t(l, "invite.mail_ref")),
+                esc(&reference)
+            )
+        }
+    }
+}
+
 pub async fn invite_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
     headers: HeaderMap,
-    Form(f): Form<RoleForm>,
+    Form(f): Form<InviteForm>,
 ) -> Response {
     let a = match authorize(&st, &cx, Action::ManageUsers, "invites").await {
         Ok(a) => a,
@@ -389,14 +482,21 @@ pub async fn invite_post(
     };
     let l = cx.locale;
     let Some(role) = invitable(&f.role) else {
-        return page(
-            l,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "users.title",
-            &nav(&cx),
-            &alert(l, "error.bad_request"),
-        );
+        return invite_error(&cx, StatusCode::UNPROCESSABLE_ENTITY, "error.bad_request");
     };
+    // Checked before the invite exists, so a bad address or a spent allowance creates nothing.
+    // Without SMTP settings the field is ignored and nothing changes.
+    let mut recipient = None;
+    if st.alerts.enabled() && !f.email.trim().is_empty() {
+        let Some(to) = parse_recipient(&f.email) else {
+            return invite_error(&cx, StatusCode::UNPROCESSABLE_ENTITY, "invite.mail_bad");
+        };
+        let key = a.info.user_id.to_string();
+        if st.invite_mail_limiter.try_acquire(&key, Instant::now()) != Acquire::Allowed {
+            return invite_error(&cx, StatusCode::TOO_MANY_REQUESTS, "invite.mail_limited");
+        }
+        recipient = Some(to);
+    }
     let Ok(token) = new_token() else {
         return internal(l);
     };
@@ -432,8 +532,12 @@ pub async fn invite_post(
         "http"
     };
     let link = format!("{scheme}://{host}/invite/{token}");
+    let mail_line = match &recipient {
+        Some(to) => send_invite_mail(&st, l, a, role, to, &link).await,
+        None => String::new(),
+    };
     let body = format!(
-        "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/users\">{}</a></p>",
+        "<p>{}</p><p><code dir=\"ltr\">{}</code></p>{mail_line}<p>{}</p><p><a href=\"/users\">{}</a></p>",
         esc(&t(l, "invite.created")),
         esc(&link),
         esc(&t(l, "invite.once")),

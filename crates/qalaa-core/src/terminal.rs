@@ -253,6 +253,8 @@ pub struct SessionRow {
     pub bytes_in: i64,
     pub bytes_out: i64,
     pub has_recording: bool,
+    /// The recording was deleted by an Owner or by the retention cleanup.
+    pub recording_deleted: bool,
     pub truncated: bool,
 }
 
@@ -269,6 +271,7 @@ fn session_of(r: &PgRow) -> Result<SessionRow, sqlx::Error> {
         bytes_in: r.try_get("bytes_in")?,
         bytes_out: r.try_get("bytes_out")?,
         has_recording: r.try_get("has_recording")?,
+        recording_deleted: r.try_get("recording_deleted")?,
         truncated: r.try_get("recording_truncated")?,
     })
 }
@@ -280,6 +283,7 @@ macro_rules! session_select {
             "extract(epoch FROM started_at)::bigint AS started, ",
             "extract(epoch FROM ended_at)::bigint AS ended, ",
             "end_reason, bytes_in, bytes_out, recording_enc IS NOT NULL AS has_recording, ",
+            "recording_deleted_at IS NOT NULL AS recording_deleted, ",
             "recording_truncated FROM terminal_sessions ",
             $tail
         )
@@ -313,6 +317,41 @@ pub async fn sealed_recording(pool: &PgPool, id: Uuid) -> Result<Option<Vec<u8>>
         .fetch_optional(pool)
         .await
         .map(Option::flatten)
+}
+
+/// Deletes the recording of one ended session and keeps the session row. One conditional
+/// UPDATE: a live session (its checkpoints would write the recording again) and a session
+/// without a recording change nothing. `false` then.
+pub async fn delete_recording(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE terminal_sessions SET recording_enc = NULL, recording_truncated = false,
+                recording_deleted_at = now()
+         WHERE id = $1 AND ended_at IS NOT NULL AND recording_enc IS NOT NULL",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Longest retention the setting accepts, in days.
+pub const MAX_RETENTION_DAYS: u32 = 3650;
+
+/// Deletes the recordings of sessions that ended more than `days` days ago, keeping the
+/// session rows. Returns how many recordings went.
+pub async fn expire_recordings(pool: &PgPool, days: u32) -> Result<u64, sqlx::Error> {
+    let days = i32::try_from(days.clamp(1, MAX_RETENTION_DAYS)).unwrap_or(i32::MAX);
+    Ok(sqlx::query(
+        "UPDATE terminal_sessions SET recording_enc = NULL, recording_truncated = false,
+                recording_deleted_at = now()
+         WHERE ended_at IS NOT NULL AND recording_enc IS NOT NULL
+           AND ended_at < now() - make_interval(days => $1)",
+    )
+    .bind(days)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 #[cfg(test)]

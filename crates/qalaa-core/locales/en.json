@@ -1432,5 +1432,21 @@
   "secrets.paste.cancel": "Cancel and go back",
   "secrets.paste.empty": "The pasted text holds no NAME=value line.",
   "secrets.paste.too_large": "The pasted text is too large. The limit is 64 KB.",
-  "secrets.paste.bad_line": "Nothing was saved. This line is not a valid NAME=value entry, has a bad name or value, or repeats a name. Line number:"
+  "secrets.paste.bad_line": "Nothing was saved. This line is not a valid NAME=value entry, has a bad name or value, or repeats a name. Line number:",
+  "terminal.recording.delete": "Delete recording",
+  "terminal.recording.deleted": "recording deleted",
+  "mail.subject.invite": "Invitation to join Qalaa",
+  "mail.invite.intro": "You were invited to a Qalaa panel. Open the link below to create your account. The link works once.",
+  "mail.invite.link": "Invite link",
+  "mail.invite.expires": "Expires (UTC)",
+  "users.invite_email": "Send the link by email (optional)",
+  "invite.mail_sent": "The invite link was sent by email to that address.",
+  "invite.mail_failed": "The email could not be sent. The invite is still valid: pass the link on yourself.",
+  "invite.mail_ref": "Reference:",
+  "invite.mail_why.connection": "Reason: the mail server could not be reached.",
+  "invite.mail_why.refused": "Reason: the mail server refused the request, so check the sign-in details or the address.",
+  "invite.mail_why.temporary": "Reason: the mail server is temporarily unavailable.",
+  "invite.mail_why.other": "Reason: another error while sending the mail.",
+  "invite.mail_bad": "The email address is not valid",
+  "invite.mail_limited": "Too many invite emails were sent. Try again later."
 }

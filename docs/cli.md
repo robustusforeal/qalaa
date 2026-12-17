@@ -57,10 +57,10 @@ qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait] [--timeout SECS]
 qalaa rollback APP --deployment ID [--key KEY] [--wait] [--timeout SECS]
 ```
 
-- `APP` and `DEPLOYMENT` are ids (see `qalaa apps`).
+- `APP` is an app id or an exact app name (case sensitive, no partial match). An id costs one request. A value that is not an id, or an id the panel does not know, is looked up with `GET /api/v1/apps?name=`. No app with that name, or more than one, exits `1` with a message. `DEPLOYMENT` is an id (see `qalaa status APP`).
 - `deploy` and `rollback` print only the deployment id on stdout, so `dep=$(qalaa deploy ...)` works.
 - `--key` is the idempotency key: a retried job with the same key does not deploy twice ([API](api.md#deploy)).
-- `--wait` polls every 2 seconds until the deployment ends. It exits `1` when the deployment fails or `--timeout` (default 600 seconds) passes.
+- `--wait` polls every 2 seconds until the deployment ends. It exits `1` when the deployment fails or `--timeout` (default 600 seconds) passes. A transport error or a 5xx answer while polling is tolerated twice in a row; the third in a row exits `1` with that error. A good answer resets the count. A 4xx answer ends the wait at once, and the deploy request itself is never retried. The timeout covers the whole wait.
 - `--json` prints the API answer as it is.
 
 ```sh
@@ -82,6 +82,5 @@ GitHub Actions users can use the [deploy action](../.github/actions/deploy/READM
 
 - **`logs`**: the API now has `GET /api/v1/apps/{id}/logs` (see [api.md](api.md)), but the CLI has no `qalaa logs` command yet.
 - **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
-- **Apps by name**: commands take ids. The API can now look an app up with `GET /api/v1/apps?name=NAME` (see [api.md](api.md)), but the CLI does not use it yet.
 - **Binaries**: the release workflow builds `qalaa-web` and `qalaa-proxy` for Linux only. Adding `qalaa` there, and macOS and Windows builds, is a follow-up.
 - **OS keychain**: see above.

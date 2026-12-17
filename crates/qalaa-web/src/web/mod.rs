@@ -300,6 +300,10 @@ pub fn routes() -> Router<AppState> {
         .route("/terminal-sessions", get(terminal::sessions_get))
         .route("/terminal-sessions/{id}", get(terminal::replay_get))
         .route("/terminal-sessions/{id}/cast", get(terminal::cast_get))
+        .route(
+            "/terminal-sessions/{id}/delete",
+            post(terminal::recording_delete_post),
+        )
         .route("/apps/{id}/domains", post(domains::add_post))
         .route(
             "/apps/{id}/domains/{did}/verify",
