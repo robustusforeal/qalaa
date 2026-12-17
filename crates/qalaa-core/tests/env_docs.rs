@@ -49,7 +49,9 @@ fn secret_names(src: &str) -> BTreeSet<String> {
 fn documented_names(doc: &str) -> BTreeSet<String> {
     doc.split('`')
         .filter(|s| {
-            s.starts_with("QALAA_") && s.chars().all(|c| matches!(c, 'A'..='Z' | '0'..='9' | '_'))
+            s.starts_with("QALAA_")
+                && !s.ends_with('_')
+                && s.chars().all(|c| matches!(c, 'A'..='Z' | '0'..='9' | '_'))
         })
         .map(str::to_owned)
         .collect()
