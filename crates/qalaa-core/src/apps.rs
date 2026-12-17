@@ -245,6 +245,18 @@ async fn begin(
     if !for_recovery && crate::recovery_store::app_reserved(pool, app).await? {
         return Ok(Begin::Busy);
     }
+    // Every deploy, rollback and recovery deploy is admitted here. The app row lock makes
+    // this and a hand restart (`begin_restart`) take turns: a live restart lease refuses.
+    let mut tx = pool.begin().await?;
+    let leased: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(restart_until > now(), false) FROM apps WHERE id = $1 FOR UPDATE",
+    )
+    .bind(app)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if leased == Some(true) {
+        return Ok(Begin::Busy);
+    }
     let id = Uuid::new_v4();
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO deployments (id, app_id, digest, status, idempotency_key, requested_by, rollback_of)
@@ -257,11 +269,15 @@ async fn begin(
     .bind(key)
     .bind(requested_by)
     .bind(rollback_of)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await;
     match inserted {
-        Ok(Some(id)) => Ok(Begin::Started(id)),
+        Ok(Some(id)) => {
+            tx.commit().await?;
+            Ok(Begin::Started(id))
+        }
         Ok(None) => {
+            drop(tx);
             let (prev, prev_digest): (Uuid, String) = sqlx::query_as(
                 "SELECT id, digest FROM deployments WHERE app_id = $1 AND idempotency_key = $2",
             )
@@ -283,6 +299,62 @@ async fn begin(
         }
         Err(e) => Err(e),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RestartAdmit {
+    /// The app is leased to this restart until `end_restart` or the lease runs out.
+    Admitted,
+    /// A deploy, rollback or recovery holds the app, or another restart does.
+    Busy,
+    NoApp,
+}
+
+/// Admits a hand restart. In one transaction under the app row lock: refused while a
+/// deploy, rollback or recovery is pending or running, or while another restart's lease is
+/// live. Otherwise the app is leased for `lease_secs`, which only has to outlast the restart.
+pub async fn begin_restart(
+    pool: &PgPool,
+    app: Uuid,
+    lease_secs: u32,
+) -> Result<RestartAdmit, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let leased: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(restart_until > now(), false) FROM apps WHERE id = $1 FOR UPDATE",
+    )
+    .bind(app)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(leased) = leased else {
+        return Ok(RestartAdmit::NoApp);
+    };
+    let deploying: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments
+                         WHERE app_id = $1 AND status IN ('pending', 'running'))",
+    )
+    .bind(app)
+    .fetch_one(&mut *tx)
+    .await?;
+    // On this transaction, so no second pool connection is taken while it is open.
+    if leased || deploying || crate::recovery_store::app_reserved(&mut *tx, app).await? {
+        return Ok(RestartAdmit::Busy);
+    }
+    sqlx::query("UPDATE apps SET restart_until = now() + $2::double precision * interval '1 second' WHERE id = $1")
+        .bind(app)
+        .bind(f64::from(lease_secs))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(RestartAdmit::Admitted)
+}
+
+/// Ends the lease of `begin_restart`, on success and on failure alike.
+pub async fn end_restart(pool: &PgPool, app: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE apps SET restart_until = NULL WHERE id = $1")
+        .bind(app)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Whether a deployment of the app already exists under this idempotency key. A retry of a
@@ -349,6 +421,11 @@ async fn finish(
 ) -> Result<bool, sqlx::Error> {
     let status = if succeeded { "succeeded" } else { "failed" };
     let mut tx = pool.begin().await?;
+    // The app row first, as `begin` and `begin_restart` take it: one lock order, no deadlock.
+    sqlx::query("SELECT 1 FROM apps WHERE id = $1 FOR UPDATE")
+        .bind(f.app)
+        .fetch_optional(&mut *tx)
+        .await?;
     let n = sqlx::query(
         "UPDATE deployments SET status = $2, container = $3, error_code = $4, error = $5,
                 logs = $6, finished_at = now()

@@ -7,19 +7,19 @@ use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use qalaa_core::app_env::{self, Change, Edited};
+use qalaa_core::app_env::{self, Change, Edited, Imported, PasteError};
 use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
-use qalaa_core::i18n::t;
+use qalaa_core::i18n::{Locale, t};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::common::{audit, authorize, internal, not_found, who};
+use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, hidden, redirect, submit};
+use super::html::{alert, esc, field, form, hidden, page, redirect, submit, textarea};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -102,7 +102,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             ),
             submit(l, "secrets.save"),
         );
-        form(&format!("/apps/{}/secrets", app.id), &cx.csrf, &inner)
+        format!(
+            "{}{}",
+            form(&format!("/apps/{}/secrets", app.id), &cx.csrf, &inner),
+            paste_form(l, &cx.csrf, app.id),
+        )
     } else {
         String::new()
     };
@@ -141,6 +145,185 @@ pub async fn delete_post(
 ) -> Response {
     let name = f.name.trim().to_owned();
     apply(st, cx, id, actions::SECRET_DELETE, Change::Delete { name }).await
+}
+
+#[derive(Deserialize)]
+pub struct PasteForm {
+    #[serde(default)]
+    text: String,
+}
+
+/// The paste form, shown to the roles that may change secrets.
+fn paste_form(l: Locale, csrf: &str, app: Uuid) -> String {
+    let inner = format!(
+        "{}{}",
+        textarea(
+            l,
+            "secrets.paste.label",
+            "text",
+            "",
+            "required dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\" maxlength=\"65536\""
+        ),
+        submit(l, "secrets.paste.preview"),
+    );
+    format!(
+        "<h4>{}</h4><p>{}</p>{}",
+        esc(&t(l, "secrets.paste.title")),
+        esc(&t(l, "secrets.paste.intro")),
+        form(&format!("/apps/{app}/secrets/paste"), csrf, &inner),
+    )
+}
+
+/// A refused paste: the reason, and the line number when a line is to blame. Never the line.
+fn paste_refusal(cx: &Ctx, e: &PasteError) -> Response {
+    let l = cx.locale;
+    let (status, key) = match e {
+        PasteError::Empty => (StatusCode::UNPROCESSABLE_ENTITY, "secrets.paste.empty"),
+        PasteError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "secrets.paste.too_large"),
+        PasteError::TooMany => (StatusCode::UNPROCESSABLE_ENTITY, "secrets.too_many"),
+        PasteError::Line(_) => (StatusCode::UNPROCESSABLE_ENTITY, "secrets.paste.bad_line"),
+    };
+    let number = match e {
+        PasteError::Line(n) => format!(" <span dir=\"ltr\">{n}</span>"),
+        _ => String::new(),
+    };
+    let body = format!(
+        "<p role=\"alert\" class=\"err\">{}{number}</p>",
+        esc(&t(l, key))
+    );
+    page(l, status, "error.title", &nav(cx), &body)
+}
+
+/// Step one: checks the paste and shows the names it would set. No value is shown, and
+/// nothing is saved until the second form is sent.
+pub async fn paste_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<PasteForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    if !a.info.scope.allows(id) {
+        return not_found(l);
+    }
+    let pasted = match app_env::parse_paste(&f.text) {
+        Ok(p) => p,
+        Err(e) => return paste_refusal(&cx, &e),
+    };
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("paste: get app failed: {e}");
+            return internal(l);
+        }
+    };
+    let env = match apps::open_env(&st.vault, id, &app.env_enc) {
+        Ok(env) => env,
+        Err(e) => {
+            tracing::error!("cannot open the env of app {id}: {e}");
+            return internal(l);
+        }
+    };
+    if let Err(key) = app_env::merge_paste(&env, &pasted) {
+        return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, key);
+    }
+    let body = preview_body(&cx, id, &env, &pasted, &f.text);
+    page(l, StatusCode::OK, "secrets.paste.title", &nav(&cx), &body)
+}
+
+/// The names the paste would add or replace, and the form that confirms it.
+fn preview_body(
+    cx: &Ctx,
+    id: Uuid,
+    env: &[(String, String)],
+    pasted: &[(String, String)],
+    text: &str,
+) -> String {
+    let l = cx.locale;
+    let rows: String = pasted
+        .iter()
+        .map(|(k, _)| {
+            let key = if env.iter().any(|(e, _)| e == k) {
+                "secrets.paste.replace"
+            } else {
+                "secrets.paste.new"
+            };
+            format!(
+                "<tr><td class=\"mono\">{}</td><td>{}</td></tr>",
+                esc(k),
+                esc(&t(l, key))
+            )
+        })
+        .collect();
+    // The text rides in a hidden field of this form and nowhere else: not in a URL, not in a log.
+    let inner = format!(
+        "<textarea name=\"text\" hidden readonly>{}</textarea>{}",
+        esc(text),
+        submit(l, "secrets.paste.confirm"),
+    );
+    format!(
+        "<h3>{}</h3><p>{}</p><table><thead><tr><th>{}</th><th>{}</th></tr></thead>\
+         <tbody>{rows}</tbody></table>{}<p><a href=\"/apps/{id}\">{}</a></p>",
+        esc(&t(l, "secrets.paste.title")),
+        esc(&t(l, "secrets.paste.preview_note")),
+        esc(&t(l, "secrets.col.name")),
+        esc(&t(l, "secrets.col.state")),
+        form(
+            &format!("/apps/{id}/secrets/paste/confirm"),
+            &cx.csrf,
+            &inner
+        ),
+        esc(&t(l, "secrets.paste.cancel")),
+    )
+}
+
+/// Step two: parses the same text again and saves every entry in one transaction.
+pub async fn paste_confirm_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<PasteForm>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if !a.info.scope.allows(id) {
+        return not_found(cx.locale);
+    }
+    let pasted = match app_env::parse_paste(&f.text) {
+        Ok(p) => p,
+        Err(e) => return paste_refusal(&cx, &e),
+    };
+    match app_env::import_env(&st.pool, &st.vault, id, &pasted).await {
+        Ok(Imported::Done) => {
+            let names: Vec<&str> = pasted.iter().map(|(k, _)| k.as_str()).collect();
+            // Names only. No value is part of an audit row.
+            audit(
+                &st,
+                who(a),
+                actions::SECRETS_IMPORT,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "count": names.len(), "names": names }),
+            )
+            .await;
+            redirect(&format!("/apps/{id}"))
+        }
+        Ok(Imported::Refused(key)) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, key),
+        Ok(Imported::NoApp) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("importing the env of app {id} failed: {e}");
+            internal(cx.locale)
+        }
+    }
 }
 
 async fn apply(st: AppState, cx: Ctx, id: Uuid, action: &str, change: Change) -> Response {

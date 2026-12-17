@@ -51,6 +51,9 @@ pub trait Runtime: Send + Sync {
 
     fn stop(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
+    /// Restarts a container in place: same container, same settings, new process.
+    fn restart(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
     /// Removes a container, running or not. Volumes are never touched.
     fn remove(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 

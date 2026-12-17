@@ -473,6 +473,12 @@ impl Runtime for SshDocker {
             .map(drop)
     }
 
+    async fn restart(&self, container: &str) -> Result<(), RuntimeError> {
+        self.run_with(&cmd::restart(container)?, None, SHORT)
+            .await
+            .map(drop)
+    }
+
     async fn remove(&self, container: &str) -> Result<(), RuntimeError> {
         self.run_with(&cmd::remove(container)?, None, SHORT)
             .await

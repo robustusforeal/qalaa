@@ -985,6 +985,80 @@ pub async fn add_server(pool: &PgPool, s: &ServerRecord) -> Result<bool, sqlx::E
     Ok(n == 1)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TargetUpdate {
+    Done,
+    /// The stored target is no longer the one the caller loaded.
+    Changed,
+    /// An app on the server has a deploy, rollback or recovery running, or a restart lease.
+    Busy,
+    NotFound,
+}
+
+/// Changes where a server is reached and the key pinned for it, from the target `old` the
+/// caller loaded. The row keeps its id, so apps and history stay attached. Nothing changes
+/// if the stored target is no longer `old`, or while any app on the server is being deployed,
+/// rolled back, recovered or restarted: the app rows are locked, so none can start meanwhile.
+pub async fn update_server_target(
+    pool: &PgPool,
+    old: &ServerRecord,
+    host: &str,
+    port: u16,
+    ssh_user: &str,
+    host_key_fingerprint: &str,
+) -> Result<TargetUpdate, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM apps WHERE server_id = $1 FOR UPDATE")
+        .bind(old.id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM apps a WHERE a.server_id = $1 AND (
+                a.restart_until > now()
+                OR EXISTS (SELECT 1 FROM deployments d
+                            WHERE d.app_id = a.id AND d.status IN ('pending', 'running'))
+                OR EXISTS (SELECT 1 FROM recovery_steps s JOIN recoveries r ON r.id = s.recovery_id
+                            WHERE r.status = 'running' AND s.app_id = a.id
+                              AND s.status IN ('pending', 'running'))))",
+    )
+    .bind(old.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if busy {
+        return Ok(TargetUpdate::Busy);
+    }
+    let n = sqlx::query(
+        "UPDATE servers SET host = $6, port = $7, ssh_user = $8, host_key_fingerprint = $9
+         WHERE id = $1 AND host = $2 AND port = $3 AND ssh_user = $4
+           AND host_key_fingerprint = $5",
+    )
+    .bind(old.id)
+    .bind(&old.host)
+    .bind(i32::from(old.port))
+    .bind(&old.ssh_user)
+    .bind(&old.host_key_fingerprint)
+    .bind(host)
+    .bind(i32::from(port))
+    .bind(ssh_user)
+    .bind(host_key_fingerprint)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n == 1 {
+        tx.commit().await?;
+        return Ok(TargetUpdate::Done);
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM servers WHERE id = $1)")
+        .bind(old.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok(if exists {
+        TargetUpdate::Changed
+    } else {
+        TargetUpdate::NotFound
+    })
+}
+
 pub async fn remove_server(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query("DELETE FROM servers WHERE id = $1")
         .bind(id)

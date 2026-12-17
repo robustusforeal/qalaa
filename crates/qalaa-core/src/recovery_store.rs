@@ -498,13 +498,16 @@ pub async fn backup_outcome(
 
 /// True while a running recovery still has steps to run for the app. A deploy or rollback
 /// started by anyone else waits until then, so none can switch the app under the recovery.
-pub async fn app_reserved(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn app_reserved<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    app: Uuid,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM recovery_steps s JOIN recoveries r ON r.id = s.recovery_id
                          WHERE r.status = 'running' AND s.app_id = $1
                            AND s.status IN ('pending', 'running'))",
     )
     .bind(app)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await
 }

@@ -24,6 +24,8 @@ pub struct Params {
     from: Option<String>,
     to: Option<String>,
     before: Option<String>,
+    action: Option<String>,
+    actor: Option<String>,
 }
 
 fn filter(p: &Params) -> Filter {
@@ -32,6 +34,8 @@ fn filter(p: &Params) -> Filter {
         p.from.as_deref(),
         p.to.as_deref(),
         p.before.as_deref(),
+        p.action.as_deref(),
+        p.actor.as_deref(),
     )
 }
 
@@ -57,11 +61,15 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter) -> String {
         .map(|o| format!("<input type=\"hidden\" name=\"outcome\" value=\"{o}\">"))
         .unwrap_or_default();
     let range = format!(
-        "<form method=\"get\" action=\"/activity\">{outcome}<label>{} <input type=\"date\" name=\"from\" value=\"{}\"></label> <label>{} <input type=\"date\" name=\"to\" value=\"{}\"></label> <button type=\"submit\">{}</button></form>",
+        "<form method=\"get\" action=\"/activity\">{outcome}<label>{} <input type=\"date\" name=\"from\" value=\"{}\"></label> <label>{} <input type=\"date\" name=\"to\" value=\"{}\"></label> <label>{} <input type=\"text\" name=\"action\" value=\"{}\" maxlength=\"64\" dir=\"ltr\" autocomplete=\"off\"></label> <label>{} <input type=\"text\" name=\"actor\" value=\"{}\" maxlength=\"64\" dir=\"ltr\" autocomplete=\"off\"></label> <button type=\"submit\">{}</button></form>",
         esc(&t(l, "activity.from")),
         val(&f.from),
         esc(&t(l, "activity.to")),
         val(&f.to),
+        esc(&t(l, "activity.filter.action")),
+        val(&f.action),
+        esc(&t(l, "activity.filter.actor")),
+        val(&f.actor),
         esc(&t(l, "activity.filter")),
     );
     let head = format!(
@@ -203,10 +211,50 @@ mod tests {
         let html = render(
             Locale::En,
             &[],
-            &Filter::parse(Some("failure"), Some("2026-12-01"), None, None),
+            &Filter::parse(Some("failure"), Some("2026-12-01"), None, None, None, None),
         );
         assert!(html.contains("/activity.csv?outcome=failure&from=2026-12-01"));
         assert!(html.contains("No activity yet."));
+    }
+
+    /// Built at run time: a bare lower-case dotted literal in this crate is read as a
+    /// locale key by the i18n guard test.
+    fn prefix() -> String {
+        let mut s = String::from("deploy");
+        s.push('.');
+        s
+    }
+
+    #[test]
+    fn the_form_has_action_and_actor_inputs_and_the_export_keeps_both() {
+        let p = prefix();
+        let f = Filter::parse(None, None, None, None, Some(p.as_str()), Some("u-1"));
+        let html = render(Locale::En, &[], &f);
+        assert!(html.contains("name=\"action\" value=\"deploy.\""));
+        assert!(html.contains("name=\"actor\" value=\"u-1\""));
+        assert!(html.contains("/activity.csv?action=deploy.&actor=u-1"));
+        // A bad value is ignored like a bad date: the box is empty and the link is plain.
+        let bad = Filter::parse(None, None, None, None, Some("x\"><b>"), Some("a b"));
+        let html = render(Locale::En, &[], &bad);
+        assert!(html.contains("name=\"action\" value=\"\""));
+        assert!(html.contains("href=\"/activity.csv\""));
+    }
+
+    #[test]
+    fn the_csv_filter_is_the_page_filter_without_the_page_cursor() {
+        let p = Params {
+            outcome: Some("success".into()),
+            from: None,
+            to: None,
+            before: Some("50".into()),
+            action: Some(prefix()),
+            actor: None,
+        };
+        let f = Filter {
+            before: None,
+            ..filter(&p)
+        };
+        assert_eq!(f.query(None), "?outcome=success&action=deploy.");
     }
 
     #[test]
@@ -217,9 +265,10 @@ mod tests {
                 ..row("success")
             })
             .collect();
-        let f = Filter::parse(Some("success"), None, None, None);
+        let p = prefix();
+        let f = Filter::parse(Some("success"), None, None, None, Some(p.as_str()), None);
         let html = render(Locale::En, &rows, &f);
-        assert!(html.contains("/activity?outcome=success&before=801"));
+        assert!(html.contains("/activity?outcome=success&action=deploy.&before=801"));
         assert!(!render(Locale::En, &rows[..3], &f).contains("before="));
     }
 }

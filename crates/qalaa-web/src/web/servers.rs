@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
+use super::deploy::refused;
 use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
 use super::state::AppState;
 
@@ -128,6 +129,15 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         } else {
             String::new()
         };
+        let edit = if can_manage {
+            format!(
+                " <a href=\"/servers/{}/edit\">{}</a>",
+                rec.id,
+                esc(&t(l, "servers.edit.link"))
+            )
+        } else {
+            String::new()
+        };
         let badge = if is_builder {
             format!(" ({})", esc(&t(l, "servers.builder_badge")))
         } else {
@@ -143,7 +153,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             String::new()
         };
         rows.push_str(&format!(
-            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover} {remove}</td></tr>",
+            "<tr><td>{}{badge}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover}{edit} {remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,
@@ -436,6 +446,269 @@ pub async fn confirm_post(
     }
 }
 
+// ---- edit ------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct EditServer {
+    host: String,
+    port: String,
+    user: String,
+    #[serde(default)]
+    fingerprint: String,
+}
+
+/// The validated new target of an existing server. Name and key path stay as they are,
+/// and the rules are the ones the add form uses.
+fn edit_record(old: &ServerRecord, f: &EditServer) -> Result<ServerRecord, &'static str> {
+    let rec = validate(&NewServer {
+        name: old.name.clone(),
+        host: f.host.clone(),
+        port: f.port.clone(),
+        user: f.user.clone(),
+        key_path: old.ssh_key_path.clone(),
+        fingerprint: f.fingerprint.clone(),
+    })?;
+    Ok(ServerRecord { id: old.id, ..rec })
+}
+
+/// A key may be pinned only if it is the very one the operator confirmed.
+fn pin_holds(now: Option<&str>, confirmed: &str) -> bool {
+    confirmed.starts_with("SHA256:") && now == Some(confirmed)
+}
+
+fn edit_form(
+    cx: &Ctx,
+    status: StatusCode,
+    error_key: Option<&str>,
+    old: &ServerRecord,
+    v: Option<&EditServer>,
+) -> Response {
+    let l = cx.locale;
+    let host = v.map_or(old.host.as_str(), |f| f.host.as_str());
+    let port = v.map_or_else(|| old.port.to_string(), |f| f.port.clone());
+    let user = v.map_or(old.ssh_user.as_str(), |f| f.user.as_str());
+    let inner = format!(
+        "<p>{}</p>{}{}{}{}{}",
+        esc(&t(l, "servers.edit.intro")),
+        error_key.map(|k| alert(l, k)).unwrap_or_default(),
+        field(
+            l,
+            "servers.field.host",
+            "host",
+            "text",
+            host,
+            "required maxlength=\"255\" dir=\"ltr\""
+        ),
+        field(
+            l,
+            "servers.field.port",
+            "port",
+            "number",
+            &port,
+            "required min=\"1\" max=\"65535\""
+        ),
+        field(
+            l,
+            "servers.field.user",
+            "user",
+            "text",
+            user,
+            "required maxlength=\"64\" dir=\"ltr\""
+        ),
+        submit(l, "servers.connect"),
+    );
+    let body = format!(
+        "<h3>{}: {}</h3>{}",
+        esc(&t(l, "servers.edit.title")),
+        esc(&old.name),
+        form(&format!("/servers/{}/edit", old.id), &cx.csrf, &inner),
+    );
+    page(l, status, "servers.edit.title", &nav(cx), &body)
+}
+
+async fn server_or_error(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Response> {
+    match store::get_server(&st.pool, id).await {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(not_found(cx.locale)),
+        Err(e) => {
+            tracing::error!("server lookup failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
+pub async fn edit_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(r) = authorize(&st, &cx, Action::ManageServers, &format!("server:{id}")).await {
+        return r;
+    }
+    match server_or_error(&st, &cx, id).await {
+        Ok(old) => edit_form(&cx, StatusCode::OK, None, &old, None),
+        Err(r) => r,
+    }
+}
+
+/// Step 1: connect once to the new target and show its key next to the pinned one.
+/// Nothing is changed.
+pub async fn edit_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<EditServer>,
+) -> Response {
+    if let Err(r) = authorize(&st, &cx, Action::ManageServers, &format!("server:{id}")).await {
+        return r;
+    }
+    let old = match server_or_error(&st, &cx, id).await {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    let rec = match edit_record(&old, &f) {
+        Ok(r) => r,
+        Err(k) => {
+            return edit_form(
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(k),
+                &old,
+                Some(&f),
+            );
+        }
+    };
+    let fp = match fetch_host_key_fingerprint(&rec.host, rec.port).await {
+        Ok(fp) => fp,
+        Err(e) => {
+            tracing::warn!("host key probe failed for {}: {e}", rec.host);
+            return edit_form(
+                &cx,
+                StatusCode::BAD_GATEWAY,
+                Some("servers.unreachable"),
+                &old,
+                Some(&f),
+            );
+        }
+    };
+    let l = cx.locale;
+    let verdict = if fp == old.host_key_fingerprint {
+        "servers.edit.same_key"
+    } else {
+        "servers.edit.changed_key"
+    };
+    let inner = format!(
+        "<p>{}</p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p><strong>{}</strong></p><p>{}</p>{}{}{}{}{}",
+        esc(&t(l, "servers.confirm_intro")),
+        esc(&t(l, "servers.edit.current_key")),
+        esc(&old.host_key_fingerprint),
+        esc(&t(l, "servers.edit.new_key")),
+        esc(&fp),
+        esc(&t(l, verdict)),
+        esc(&t(l, "servers.confirm_warning")),
+        hidden("host", &rec.host),
+        hidden("port", &rec.port.to_string()),
+        hidden("user", &rec.ssh_user),
+        hidden("fingerprint", &fp),
+        submit(l, "servers.confirm"),
+    );
+    page(
+        l,
+        StatusCode::OK,
+        "servers.confirm_title",
+        &nav(&cx),
+        &form(&format!("/servers/{id}/edit/confirm"), &cx.csrf, &inner),
+    )
+}
+
+/// Step 2: the operator confirmed. The new key is checked again and pinned only if it is
+/// still the one they saw. Otherwise the stored target and pin stay as they were.
+pub async fn edit_confirm_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(f): Form<EditServer>,
+) -> Response {
+    let resource = format!("server:{id}");
+    let a = match authorize(&st, &cx, Action::ManageServers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let old = match server_or_error(&st, &cx, id).await {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    let rec = match edit_record(&old, &f) {
+        Ok(r) => r,
+        Err(k) => {
+            return edit_form(
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(k),
+                &old,
+                Some(&f),
+            );
+        }
+    };
+    let now = fetch_host_key_fingerprint(&rec.host, rec.port).await;
+    if !pin_holds(now.as_deref().ok(), &rec.host_key_fingerprint) {
+        audit(
+            &st,
+            who(a),
+            actions::SERVER_EDIT,
+            &resource,
+            Outcome::Failure,
+            serde_json::json!({
+                "old_host": old.host, "new_host": rec.host,
+                "reason": "host key changed or was not confirmed",
+            }),
+        )
+        .await;
+        return edit_form(
+            &cx,
+            StatusCode::CONFLICT,
+            Some("servers.key_changed"),
+            &old,
+            Some(&f),
+        );
+    }
+    let saved = store::update_server_target(
+        &st.pool,
+        &old,
+        &rec.host,
+        rec.port,
+        &rec.ssh_user,
+        &rec.host_key_fingerprint,
+    )
+    .await;
+    match saved {
+        Ok(store::TargetUpdate::Done) => {
+            audit(
+                &st,
+                who(a),
+                actions::SERVER_EDIT,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({
+                    "old_host": old.host, "old_port": old.port, "old_user": old.ssh_user,
+                    "new_host": rec.host, "new_port": rec.port, "new_user": rec.ssh_user,
+                }),
+            )
+            .await;
+            redirect("/")
+        }
+        Ok(store::TargetUpdate::Changed) => {
+            refused(&cx, StatusCode::CONFLICT, "servers.edit.stale")
+        }
+        Ok(store::TargetUpdate::Busy) => refused(&cx, StatusCode::CONFLICT, "servers.edit.busy"),
+        Ok(store::TargetUpdate::NotFound) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("update server failed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
 /// One shell line that authorizes `public_line` for the login user. The line holds only
 /// base64, `-` and the fixed comment, so single quotes are safe.
 pub fn authorize_command(public_line: &str) -> String {
@@ -584,6 +857,72 @@ mod tests {
             key_path: "/etc/qalaa/keys/prod".into(),
             fingerprint: String::new(),
         }
+    }
+
+    fn existing() -> ServerRecord {
+        ServerRecord {
+            id: Uuid::new_v4(),
+            name: "prod".into(),
+            host: "203.0.113.5".into(),
+            port: 22,
+            ssh_user: "deploy".into(),
+            ssh_key_path: "/etc/qalaa/keys/prod".into(),
+            host_key_fingerprint: "SHA256:old".into(),
+        }
+    }
+
+    fn edit(host: &str, port: &str, user: &str) -> EditServer {
+        EditServer {
+            host: host.into(),
+            port: port.into(),
+            user: user.into(),
+            fingerprint: "SHA256:new".into(),
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_id_name_and_key_path_and_changes_the_target() {
+        let old = existing();
+        let rec = edit_record(&old, &edit("198.51.100.9", "2222", "ops")).unwrap();
+        assert_eq!(rec.id, old.id);
+        assert_eq!(
+            (rec.name.as_str(), rec.ssh_key_path.as_str()),
+            ("prod", "/etc/qalaa/keys/prod")
+        );
+        assert_eq!(
+            (rec.host.as_str(), rec.port, rec.ssh_user.as_str()),
+            ("198.51.100.9", 2222, "ops")
+        );
+        assert_eq!(rec.host_key_fingerprint, "SHA256:new");
+    }
+
+    #[test]
+    fn an_edit_uses_the_same_validation_as_add() {
+        let old = existing();
+        for (h, p, u, key) in [
+            ("-oProxyCommand=x", "22", "deploy", "servers.invalid.host"),
+            ("a b", "22", "deploy", "servers.invalid.host"),
+            ("h", "0", "deploy", "servers.invalid.port"),
+            ("h", "70000", "deploy", "servers.invalid.port"),
+            ("h", "22", "Root;rm", "servers.invalid.user"),
+        ] {
+            assert_eq!(
+                edit_record(&old, &edit(h, p, u)).err(),
+                Some(key),
+                "{h} {p} {u}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_is_pinned_only_if_it_is_the_confirmed_one() {
+        assert!(pin_holds(Some("SHA256:abc"), "SHA256:abc"));
+        // The key changed between the check and the confirmation, or the probe failed.
+        assert!(!pin_holds(Some("SHA256:other"), "SHA256:abc"));
+        assert!(!pin_holds(None, "SHA256:abc"));
+        // Nothing was confirmed.
+        assert!(!pin_holds(Some(""), ""));
+        assert!(!pin_holds(Some("abc"), "abc"));
     }
 
     #[test]

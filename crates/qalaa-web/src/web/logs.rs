@@ -4,7 +4,7 @@
 //! the app and the user, never with the log text. The text is escaped here and shown with
 //! `textContent` in the script.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -26,7 +26,9 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, need_full, not_found, who};
 use super::ctx::Ctx;
+use super::deploy::refused;
 use super::html::{alert, esc, page};
+use super::monitoring::utc_text;
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -188,8 +190,18 @@ pub async fn logs_get(
     } else {
         String::new()
     };
+    // The demo shows canned logs to a viewer, who may not download real ones.
+    let download_link = if policy::allowed(a.info.role, Action::ViewLogs) && !st.cfg.demo {
+        format!(
+            "<p><a href=\"/apps/{id}/logs/download?tail={tail_text}\">{}</a></p>",
+            esc(&t(l, "logs.download"))
+        )
+    } else {
+        String::new()
+    };
     let inner = format!(
-        "{note}<p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button></p>\
+        "{note}{download_link}\
+         <p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button></p>\
          <pre id=\"logs\" class=\"mono\" dir=\"ltr\" tabindex=\"0\" aria-label=\"{label}\" \
          data-ws=\"/apps/{id}/logs/ws\" data-csrf=\"{csrf}\" data-closed=\"{closed}\">{text}</pre>\
          <script src=\"/apps/logs.js\"></script>",
@@ -201,6 +213,107 @@ pub async fn logs_get(
         text = esc(&logs.text),
     );
     shown(StatusCode::OK, &tail_text, &inner)
+}
+
+// ---- download --------------------------------------------------------------
+
+/// File name for a download: the app name cut to safe characters, then the UTC time.
+fn download_name(app: &str, secs: i64) -> String {
+    let safe: String = app
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(40)
+        .collect();
+    let stamp = utc_text(secs).replace(' ', "-").replace(':', "");
+    format!("qalaa-{safe}-{stamp}.log")
+}
+
+/// The log text as a plain text attachment. It is never rendered or sniffed by the browser.
+fn attachment(text: String, filename: &str) -> Response {
+    let mut r = (StatusCode::OK, text).into_response();
+    let h = r.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+pub async fn download_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<TailQuery>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ViewLogs, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    if !a.info.scope.allows(id) {
+        return not_found(l);
+    }
+    let Some(tail) = parse_tail(q.tail.as_deref()) else {
+        return refused(&cx, StatusCode::BAD_REQUEST, "logs.invalid_tail");
+    };
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("logs download: get app failed: {e}");
+            return internal(l);
+        }
+    };
+    let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
+        return refused(&cx, StatusCode::NOT_FOUND, "logs.no_container");
+    };
+    let server = match store::get_server(&st.pool, app.server_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            tracing::error!("logs download: server lookup failed: {e}");
+            return internal(l);
+        }
+    };
+    // The outcome is recorded once the read is known, and never holds log text.
+    let detail = serde_json::json!({ "server": server.name, "container": container, "tail": tail });
+    let read = docker_of(&server).container_logs(&container, tail).await;
+    let outcome = if read.is_ok() {
+        Outcome::Success
+    } else {
+        Outcome::Failure
+    };
+    audit(
+        &st,
+        who(a),
+        actions::LOGS_DOWNLOAD,
+        &resource,
+        outcome,
+        detail,
+    )
+    .await;
+    match read {
+        Ok(v) => attachment(v.text, &download_name(&app.name, unix_secs())),
+        Err(e) => {
+            tracing::warn!("log download of {container} on {} failed: {e}", server.name);
+            refused(&cx, StatusCode::BAD_GATEWAY, "logs.error")
+        }
+    }
 }
 
 // ---- live follow -----------------------------------------------------------
@@ -427,6 +540,40 @@ mod tests {
         assert!(link(Locale::En, id, Role::Owner).contains("/logs"));
         assert!(link(Locale::En, id, Role::Admin).contains("/logs"));
         assert!(link(Locale::En, id, Role::Viewer).is_empty());
+    }
+
+    #[test]
+    fn the_download_name_holds_only_safe_characters_and_the_time() {
+        assert_eq!(
+            download_name("web-app_1", 1_796_825_040),
+            "qalaa-web-app_1-2026-12-09-1404-UTC.log"
+        );
+        let n = download_name("a/../b\"c;d e\r\n", 0);
+        assert!(!n.contains(['/', '"', ';', ' ', '\r', '\n', '\\']), "{n}");
+        assert!(n.ends_with(".log") && n.starts_with("qalaa-"));
+    }
+
+    #[tokio::test]
+    async fn the_download_is_an_unsniffed_uncached_plain_text_attachment() {
+        let r = attachment("line one\n<b>x</b>\n".to_owned(), "qalaa-web-1.log");
+        assert_eq!(r.status(), StatusCode::OK);
+        let h = r.headers();
+        assert_eq!(h[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(
+            h[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"qalaa-web-1.log\""
+        );
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(&body[..], b"line one\n<b>x</b>\n");
+    }
+
+    #[test]
+    fn the_download_uses_the_same_tail_cap_as_the_page() {
+        assert_eq!(parse_tail(Some("2000")), Some(LOG_TAIL_MAX));
+        assert_eq!(parse_tail(Some("2001")), None);
+        assert_eq!(parse_tail(None), Some(LOG_TAIL_DEFAULT));
     }
 
     #[test]
