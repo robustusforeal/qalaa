@@ -51,6 +51,23 @@ Run the full workspace test suite (excluding `qalaa-proxy`, which builds on Linu
 cargo test --workspace --exclude qalaa-proxy -- --include-ignored
 ```
 
+## Migrations
+
+Migrations are plain SQL files in `crates/qalaa-core/migrations`, named `NNNN_name.sql`, and applied with `sqlx::migrate!` when the panel starts. See [decisions/0001-i18n-and-migrations.md](decisions/0001-i18n-and-migrations.md).
+
+**The numbers have gaps.** The numbers 0014, 0015, 0018, 0019 and 0021 are not used. No file with those numbers exists in the git history of this repository, so the reason is not recorded here. The gaps are harmless: the test `migration_numbers_are_unique_and_strictly_increasing` in `crates/qalaa-core/tests/migrations_apply.rs` only requires that each number has four digits, is unique, and is higher than the one before it. Do not fill a gap and do not renumber a file.
+
+**Choose the next number.**
+
+1. List the folder and take the highest number, then add one. At the time of writing the highest is `0042`, so the next free number is `0043`.
+2. Use a short name in lower case with underscores, for example `0043_domain_notes.sql`.
+3. Write a comment at the top that says what the migration does and how to undo it by hand.
+
+**Two branches take the same number.** The second branch to merge must renumber its file to the next free number after the merge, before it is merged. The test above fails when two files share a number, so CI catches it.
+
+**Never edit an applied migration.** The panel stores a checksum of each file it applied, and `sqlx` refuses to start when the checksum of an applied file changes. To change the schema, add a new file. Changes must keep the previous release working (add first, remove later).
+
+**Check it.** The test `every_migration_applies_to_an_empty_schema_and_twice_changes_nothing` applies every file to an empty schema. It needs a database: see "One-command Postgres for tests" above. Run a new migration inside `BEGIN ... ROLLBACK` on a copy of the data before it goes to a real panel.
 ## Fuzzing
 
 The `fuzz/` directory is a separate `cargo-fuzz` crate with its own workspace, so

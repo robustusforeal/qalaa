@@ -60,6 +60,8 @@ Browser to panel (HTTPS). Panel to Postgres. Panel to managed server (SSH). Pane
 
 ## Known limits (stated honestly)
 
+The exact commands the panel runs on a managed server, and the files it writes there, are listed in [what-runs-on-your-servers.md](what-runs-on-your-servers.md). The steps to reduce these risks are in [hardening.md](hardening.md).
+
 - The SSH account used by Qalaa can run Docker, which is close to root on that server. A compromised panel therefore means compromised servers. Mitigations: one key per server, least privilege, audit, 2FA.
 - A compromised Owner can do serious damage. Defenses are 2FA, an external audit archive and least privilege, not a promise of absolute safety.
 - Without an agent, monitoring is pull based over SSH and slower than push.

@@ -26,7 +26,7 @@ This appends a line such as `Signed-off-by: Your Name <you@example.com>`. Pull r
 
 ## Build and test
 
-You need stable Rust (at least the version in `rust-version` in `Cargo.toml`) and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database.
+You need stable Rust (at least the version in `rust-version` in `Cargo.toml`) and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database and the rules for migrations (how to choose the next number, and why applied migrations are never edited). The pages are listed in the [documentation index](docs/README.md); [docs/architecture.md](docs/architecture.md) is a good first read.
 
 ```bash
 cargo fmt --all --check
@@ -37,7 +37,7 @@ cargo test --workspace -- --include-ignored
 
 - `qalaa-proxy` uses Pingora and builds on Unix only. On Windows add `--exclude qalaa-proxy` to the clippy and test commands; CI checks it on Linux.
 - Tests marked `#[ignore]` need a real Postgres, which is why `QALAA_TEST_DATABASE_URL` must be set for `--include-ignored`.
-- Translation keys: `cargo test -p qalaa-web --test i18n_keys` (CI also runs `cargo test -p qalaa-core i18n`).
+- Translation keys: `cargo test -p qalaa-web --test i18n_keys` (CI also runs `cargo test -p qalaa-core i18n`). How to fix a text or add a language is in [docs/translating.md](docs/translating.md).
 - Heavy builds are slow on small machines: run one cargo job at a time.
 
 ## What CI checks
