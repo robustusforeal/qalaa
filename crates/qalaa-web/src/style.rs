@@ -87,7 +87,7 @@ h1{font-size:var(--fs-xl);line-height:1.3;margin-block:var(--spb-5) var(--spb-4)
 html[lang=ar] h1{line-height:1.6}\
 h2,h3{font-size:var(--fs-md);margin-block:var(--spb-5) var(--spb-2)}\
 .skip{position:absolute;inset-inline-start:.5rem;inset-block-start:-6rem;z-index:10;\
-padding:var(--sp-3) var(--sp-4);background:var(--surface);color:var(--text);\
+padding:var(--spb-3) var(--sp-4);background:var(--surface);color:var(--text);\
 border:2px solid var(--focus);border-radius:var(--r)}\
 .skip:focus{inset-block-start:.5rem}\
 .req{color:var(--danger)}\
@@ -117,7 +117,7 @@ input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=hidden]
 {inline-size:min(100%,28rem)}\
 input[type=checkbox],input[type=radio]{min-block-size:0;inline-size:1.25rem;block-size:1.25rem;\
 padding:0;accent-color:var(--accent);vertical-align:middle;margin-inline-end:var(--sp-2)}\
-input[type=color]{padding:var(--sp-1);inline-size:4rem}\
+input[type=color]{padding:var(--spb-1) var(--sp-1);inline-size:4rem}\
 label{font-weight:500}\
 main>form{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);\
 padding:var(--spb-1) var(--sp-4);margin-block:var(--spb-4)}\
@@ -138,7 +138,7 @@ td.mono,code{direction:ltr;unicode-bidi:isolate;font-family:ui-monospace,monospa
 @media (max-width:40rem){.scroll>table{min-inline-size:36rem}}\
 footer{margin-block-start:var(--spb-7);color:var(--muted);font-size:var(--fs-sm)}\
 pre#term,pre#logs{direction:ltr;text-align:left;border:1px solid var(--line);\
-padding:var(--sp-3);max-inline-size:100%;overflow:auto;white-space:pre;\
+padding:var(--spb-3) var(--sp-3);max-inline-size:100%;overflow:auto;white-space:pre;\
 font-family:ui-monospace,monospace;font-size:var(--fs-sm);border-radius:var(--r)}\
 pre#term{background:#05080b;color:#d8dee9;block-size:30em;outline:none}\
 pre#logs{background:var(--surface);color:var(--text);max-block-size:30em}\
@@ -146,15 +146,15 @@ pre#term:focus{border-color:var(--accent);outline:3px solid var(--focus);outline
 svg{color:var(--accent);vertical-align:middle}\
 .srch{position:relative;margin:0;flex:1 1 14rem;max-inline-size:24rem}\
 .srch input{inline-size:100%}\
-#q-list{position:absolute;inset-inline:0;z-index:5;margin:var(--sp-1) 0 0;padding:var(--sp-1);\
+#q-list{position:absolute;inset-inline:0;z-index:5;margin:var(--spb-1) 0 0;padding:var(--spb-1) var(--sp-1);\
 list-style:none;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);\
 max-block-size:60vh;overflow-y:auto}\
-#q-list a{display:block;padding:var(--sp-2) var(--sp-3);color:var(--text);text-decoration:none;\
+#q-list a{display:block;padding:var(--spb-2) var(--sp-3);color:var(--text);text-decoration:none;\
 border-radius:var(--r)}\
 #q-list a:hover,#q-list a[aria-selected=true]{background:var(--bg);text-decoration:underline}\
-#q-list .qh{padding:var(--sp-2) var(--sp-3) var(--sp-1);font-size:var(--fs-xs);font-weight:600;\
+#q-list .qh{padding:var(--spb-2) var(--sp-3) var(--spb-1);font-size:var(--fs-xs);font-weight:600;\
 color:var(--muted)}\
-#q-list .qe{padding:var(--sp-2) var(--sp-3);color:var(--muted)}\
+#q-list .qe{padding:var(--spb-2) var(--sp-3);color:var(--muted)}\
 .qn{font-weight:600}\
 .qd{display:block;font-size:var(--fs-sm)}\
 mark{background:transparent;color:inherit;text-decoration:underline;text-underline-offset:.2em}\
@@ -189,7 +189,7 @@ gap:var(--sp-2);padding-block:var(--spb-2);border-block-end:1px solid var(--bord
 .shell>main{flex:1 1 auto;min-inline-size:0}\
 nav.side{flex:0 0 15rem;position:sticky;inset-block-start:0;max-block-size:100vh;overflow-y:auto;\
 display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:space-between;\
-gap:var(--sp-2);padding:var(--sp-2);background:var(--surface);border-inline-end:1px solid var(--border);\
+gap:var(--sp-2);padding:var(--spb-2) var(--sp-2);background:var(--surface);border-inline-end:1px solid var(--border);\
 min-block-size:100vh}\
 .side ul{list-style:none;margin:0;padding:0}\
 .side .gh{margin:var(--spb-3) var(--sp-2) var(--spb-1);font-size:var(--fs-xs);font-weight:600;\
@@ -210,7 +210,7 @@ background:var(--accent);color:var(--accent-ink);font-size:var(--fs-xs);font-wei
 .sr,html[data-side=min] .side .lbl{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;\
 clip-path:inset(50%);white-space:nowrap}\
 html[data-side=min] nav.side{flex-basis:4rem}\
-html[data-side=min] .side .gh{margin-block:var(--sp-1);border-block-start:1px solid var(--border)}\
+html[data-side=min] .side .gh{margin-block:var(--spb-1);border-block-start:1px solid var(--border)}\
 html[data-side=min] .side .badge{position:absolute;margin:0;min-inline-size:0;padding:0 var(--sp-1);\
 transform:translate(.9rem,-.8rem)}\
 .side .fold-ic{transition:transform .15s}\
@@ -230,14 +230,14 @@ html[data-side=min] .side .lbl{position:static;inline-size:auto;block-size:auto;
 .dot{border:2px solid CanvasText;background:Canvas}\
 .dot-up{background:CanvasText}\
 .bar{border:1px solid CanvasText;background:Canvas}\
-.bar i{background:CanvasText}}";
+.bar i,.bar i.lv-warn,.bar i.lv-crit{background:CanvasText}}";
 
 /// The rules of the public status page: the same tokens and base, a narrow centred column.
 const PUBLIC_RULES: &str = "\
-body{max-inline-size:46rem;margin:var(--sp-6) auto;padding:0 var(--sp-4)}\
+body{max-inline-size:46rem;margin:var(--spb-6) auto;padding:0 var(--sp-4)}\
 h1{font-size:var(--fs-xl);line-height:1.3}\
 .m{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);\
-padding:var(--sp-3) var(--sp-4);margin:var(--sp-3) 0}\
+padding:var(--spb-3) var(--sp-4);margin:var(--spb-3) 0}\
 .up{color:var(--ok)}.down{color:var(--danger)}.unknown{color:var(--muted)}.s{font-weight:600}\
 small{color:var(--muted);font-size:var(--fs-sm)}\
 a{color:var(--link)}\
@@ -361,7 +361,7 @@ padding:var(--spb-4) var(--sp-4)}",
         let css = stylesheet(&Appearance::default());
         let at = css.find("@media (forced-colors:active)").unwrap();
         let block = &css[at..];
-        for part in [".dot{", ".dot-up{", ".bar{", ".bar i{", "CanvasText"] {
+        for part in [".dot{", ".dot-up{", ".bar{", ".bar i.lv-crit", "CanvasText"] {
             assert!(block.contains(part), "{part}");
         }
     }

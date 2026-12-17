@@ -47,17 +47,22 @@
       // Decide before the text changes: a reader who scrolled up stays where they are.
       var follow = atEnd();
       var top = pre.scrollTop;
-      if (trimmed) {
-        pre.textContent = lines.join("\n");
-      } else if (added.length) {
+      if (added.length) {
         pre.appendChild(document.createTextNode("\n" + added.join("\n")));
+      }
+      // The oldest lines fall off the top: measure them, so a paused reader keeps the same line.
+      var removed = 0;
+      if (trimmed) {
+        var before = pre.scrollHeight;
+        pre.textContent = lines.join("\n");
+        removed = Math.max(0, before - pre.scrollHeight);
       }
       added = [];
       trimmed = false;
       if (follow) {
         jumpToEnd();
       } else {
-        pre.scrollTop = top;
+        pre.scrollTop = Math.max(0, top - removed);
         showMore(true);
       }
     });
