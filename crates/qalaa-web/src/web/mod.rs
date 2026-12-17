@@ -48,6 +48,7 @@ mod password_change;
 mod recovery;
 mod recovery_worker;
 mod registries;
+mod restart;
 mod restore;
 mod rollback;
 mod s3;
@@ -179,6 +180,7 @@ pub fn routes() -> Router<AppState> {
         .route("/search.js", get(search::script_get))
         .route("/apps/{id}/logs", get(logs::logs_get))
         .route("/apps/{id}/logs/ws", get(logs::ws_get))
+        .route("/apps/{id}/logs/download", get(logs::download_get))
         .route(
             "/logs/search",
             get(logs_search::get).post(logs_search::post),
@@ -198,6 +200,20 @@ pub fn routes() -> Router<AppState> {
             post(approvals::refuse_post),
         )
         .route("/apps/{id}/rollback", post(rollback::rollback_post))
+        .route("/apps/{id}/restart", post(restart::restart_post))
+        .route(
+            "/servers/{id}/edit",
+            get(servers::edit_get).post(servers::edit_post),
+        )
+        .route(
+            "/servers/{id}/edit/confirm",
+            post(servers::edit_confirm_post),
+        )
+        .route("/apps/{id}/secrets/paste", post(secrets::paste_post))
+        .route(
+            "/apps/{id}/secrets/paste/confirm",
+            post(secrets::paste_confirm_post),
+        )
         .route("/apps/{id}/health", post(health::set_post))
         .route("/apps/{id}/auto-rollback", post(autorollback::set_post))
         .route("/apps/{id}/limits", post(limits::set_post))

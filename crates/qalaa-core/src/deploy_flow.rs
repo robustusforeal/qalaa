@@ -216,6 +216,67 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
     }
 }
 
+/// Why a restart failed. The code is stable and shown with the result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartFailure {
+    /// `docker restart` itself was refused or failed.
+    Command(String),
+    /// The container was not running after the restart.
+    Exited,
+    HealthTimeout(String),
+}
+
+impl RestartFailure {
+    pub fn code(&self) -> &'static str {
+        match self {
+            RestartFailure::Command(_) => "restart_failed",
+            RestartFailure::Exited => "container_exited",
+            RestartFailure::HealthTimeout(_) => "health_timeout",
+        }
+    }
+
+    /// Operator-facing reason, never holding env values.
+    pub fn detail(&self) -> String {
+        match self {
+            RestartFailure::Command(m) | RestartFailure::HealthTimeout(m) => m.clone(),
+            RestartFailure::Exited => "container exited".to_owned(),
+        }
+    }
+}
+
+/// Restarts the app's current container in place, then waits for the same health check a
+/// deploy uses. Nothing is pulled, started fresh, switched or removed.
+pub async fn restart<R: Runtime>(
+    rt: &R,
+    container: &str,
+    health: &HealthTarget,
+    check_health: bool,
+    timing: &Timing,
+) -> Result<(), RestartFailure> {
+    rt.restart(container)
+        .await
+        .map_err(|e| RestartFailure::Command(e.to_string()))?;
+    if !check_health {
+        return Ok(());
+    }
+    let deadline = Instant::now() + timing.health_timeout;
+    loop {
+        let last = match rt.health(container, health).await {
+            Ok(Health::Healthy) => return Ok(()),
+            Ok(Health::Gone) => return Err(RestartFailure::Exited),
+            Ok(Health::NotReady(why)) => why,
+            Err(e) => e.to_string(),
+        };
+        if Instant::now() >= deadline {
+            return Err(RestartFailure::HealthTimeout(format!(
+                "not healthy within {:?}: {last}",
+                timing.health_timeout
+            )));
+        }
+        tokio::time::sleep(timing.poll_interval).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -232,6 +293,7 @@ mod tests {
         fail_start: bool,
         fail_stop: bool,
         fail_switch: bool,
+        fail_restart: bool,
     }
 
     impl Fake {
@@ -243,6 +305,7 @@ mod tests {
                 fail_start: false,
                 fail_stop: false,
                 fail_switch: false,
+                fail_restart: false,
             }
         }
         fn log(&self, s: String) {
@@ -291,6 +354,13 @@ mod tests {
             self.log(format!("stop {c}"));
             if self.fail_stop {
                 return Err(RuntimeError::Command("busy".into()));
+            }
+            Ok(())
+        }
+        async fn restart(&self, c: &str) -> Result<(), RuntimeError> {
+            self.log(format!("restart {c}"));
+            if self.fail_restart {
+                return Err(RuntimeError::Command("no such container".into()));
             }
             Ok(())
         }
@@ -536,6 +606,47 @@ mod tests {
         p.old_container = None;
         assert!(run(&rt, &p, &fast()).await.result.is_ok());
         assert!(!rt.calls().iter().any(|c| c.starts_with("stop")));
+    }
+
+    fn target() -> HealthTarget {
+        plan().health
+    }
+
+    #[tokio::test]
+    async fn restart_restarts_in_place_and_waits_for_health() {
+        let rt = Fake::new(vec![Health::NotReady("starting".into()), Health::Healthy]);
+        let out = restart(&rt, "cur", &target(), true, &fast()).await;
+        assert_eq!(out, Ok(()));
+        let calls = rt.calls();
+        assert_eq!(calls[0], "restart cur");
+        assert!(calls[1..].iter().all(|c| c == "health cur"));
+        assert!(calls.len() >= 3, "waited for the second probe");
+    }
+
+    #[tokio::test]
+    async fn restart_without_a_health_check_probes_nothing() {
+        let rt = Fake::new(vec![Health::Gone]);
+        assert_eq!(restart(&rt, "cur", &target(), false, &fast()).await, Ok(()));
+        assert_eq!(rt.calls(), ["restart cur"]);
+    }
+
+    #[tokio::test]
+    async fn restart_reports_a_refused_command_an_exit_and_a_timeout() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.fail_restart = true;
+        let out = restart(&rt, "cur", &target(), true, &fast()).await;
+        assert_eq!(out.as_ref().unwrap_err().code(), "restart_failed");
+        assert_eq!(rt.calls(), ["restart cur"], "no probe after a refusal");
+
+        let rt = Fake::new(vec![Health::Gone]);
+        let out = restart(&rt, "cur", &target(), true, &fast()).await;
+        assert_eq!(out, Err(RestartFailure::Exited));
+
+        let rt = Fake::new(vec![Health::NotReady("refused".into())]);
+        let out = restart(&rt, "cur", &target(), true, &fast()).await;
+        let err = out.unwrap_err();
+        assert_eq!(err.code(), "health_timeout");
+        assert!(err.detail().contains("refused"));
     }
 
     #[test]

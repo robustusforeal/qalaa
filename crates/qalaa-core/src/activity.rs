@@ -93,6 +93,30 @@ pub fn parse_before(raw: Option<&str>) -> Option<i64> {
     raw?.parse().ok().filter(|n| *n > 0)
 }
 
+const MAX_FILTER_TEXT: usize = 64;
+
+/// An action filter: a lower-case name made of letters, digits, `_` and `.`, starting with
+/// a letter. A trailing `.` makes it a prefix, so `deploy.` matches every `deploy.*` action.
+pub fn parse_action(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    let ok = (1..=MAX_FILTER_TEXT).contains(&raw.len())
+        && raw.starts_with(|c: char| c.is_ascii_lowercase())
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.'));
+    ok.then(|| raw.to_owned())
+}
+
+/// An actor filter: the exact actor id, made of letters, digits, `-`, `_`, `.` and `:`.
+pub fn parse_actor(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    let ok = (1..=MAX_FILTER_TEXT).contains(&raw.len())
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+    ok.then(|| raw.to_owned())
+}
+
 /// The checked filter of the feed. Built from query values by `Filter::parse`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
@@ -100,6 +124,8 @@ pub struct Filter {
     pub from: Option<String>,
     pub to: Option<String>,
     pub before: Option<i64>,
+    pub action: Option<String>,
+    pub actor: Option<String>,
 }
 
 impl Filter {
@@ -108,12 +134,24 @@ impl Filter {
         from: Option<&str>,
         to: Option<&str>,
         before: Option<&str>,
+        action: Option<&str>,
+        actor: Option<&str>,
     ) -> Self {
         Self {
             outcome: parse_outcome(outcome),
             from: parse_date(from),
             to: parse_date(to),
             before: parse_before(before),
+            action: parse_action(action),
+            actor: parse_actor(actor),
+        }
+    }
+
+    /// The action as (exact name, prefix): at most one is set.
+    pub fn action_match(&self) -> (Option<&str>, Option<&str>) {
+        match self.action.as_deref() {
+            Some(a) if a.ends_with('.') => (None, Some(a)),
+            other => (other, None),
         }
     }
 
@@ -129,6 +167,13 @@ impl Filter {
         }
         if let Some(t) = &self.to {
             parts.push(format!("to={t}"));
+        }
+        // Both are limited to letters, digits and `_ . - :`, so they need no escaping.
+        if let Some(a) = &self.action {
+            parts.push(format!("action={a}"));
+        }
+        if let Some(a) = &self.actor {
+            parts.push(format!("actor={a}"));
         }
         if let Some(b) = before {
             parts.push(format!("before={b}"));
@@ -157,6 +202,7 @@ pub async fn list(
         String,
         String,
     );
+    let (exact, prefix) = f.action_match();
     let rows: Vec<R> = sqlx::query_as(
         "SELECT id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), \
                 actor_kind, actor_id, actor_role, action, resource, outcome \
@@ -164,6 +210,9 @@ pub async fn list(
            AND ($3::bigint IS NULL OR id < $3) \
            AND ($4::text IS NULL OR at >= ($4::date)::timestamp AT TIME ZONE 'UTC') \
            AND ($5::text IS NULL OR at < (($5::date) + 1)::timestamp AT TIME ZONE 'UTC') \
+           AND ($6::text IS NULL OR action = $6) \
+           AND ($7::text IS NULL OR left(action, length($7)) = $7) \
+           AND ($8::text IS NULL OR actor_id = $8) \
          ORDER BY id DESC LIMIT $1",
     )
     .bind(limit)
@@ -171,6 +220,9 @@ pub async fn list(
     .bind(f.before)
     .bind(f.from.as_deref())
     .bind(f.to.as_deref())
+    .bind(exact)
+    .bind(prefix)
+    .bind(f.actor.as_deref())
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -277,9 +329,81 @@ mod tests {
 
     #[test]
     fn the_query_string_keeps_only_checked_values() {
-        let f = Filter::parse(Some("denied"), Some("2026-12-01"), Some("nope"), Some("9"));
+        let f = Filter::parse(
+            Some("denied"),
+            Some("2026-12-01"),
+            Some("nope"),
+            Some("9"),
+            None,
+            None,
+        );
         assert_eq!(f.query(None), "?outcome=denied&from=2026-12-01");
         assert_eq!(f.query(Some(5)), "?outcome=denied&from=2026-12-01&before=5");
         assert_eq!(Filter::default().query(None), "");
+    }
+
+    #[test]
+    fn an_action_is_a_lower_case_name_or_a_prefix_ending_in_a_dot() {
+        assert_eq!(
+            parse_action(Some("deploy.start")).as_deref(),
+            Some("deploy.start")
+        );
+        assert_eq!(parse_action(Some(" deploy. ")).as_deref(), Some("deploy."));
+        for bad in [
+            "",
+            ".deploy",
+            "1deploy",
+            "Deploy.start",
+            "deploy start",
+            "deploy%",
+            "a'; DROP TABLE audit_log; --",
+            "dép",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(parse_action(Some(bad)), None, "{bad}");
+        }
+        // Underscore is a legal name character and special in LIKE; no LIKE is ever used.
+        assert!(parse_action(Some("app.secret_set")).is_some());
+        assert_eq!(parse_action(None), None);
+    }
+
+    #[test]
+    fn an_actor_is_an_id_with_a_conservative_charset() {
+        let id = "0b9f3c1e-5d3a-4a52-9a1c-5a0d7a2f9c11";
+        assert_eq!(parse_actor(Some(id)).as_deref(), Some(id));
+        assert_eq!(parse_actor(Some("anonymous")).as_deref(), Some("anonymous"));
+        for bad in ["", "a b", "a%", "a'b", "a;b", "a/b", &"a".repeat(65)] {
+            assert_eq!(parse_actor(Some(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_trailing_dot_means_prefix_and_anything_else_means_exact() {
+        let f = |a| Filter::parse(None, None, None, None, Some(a), None);
+        assert_eq!(f("deploy.").action_match(), (None, Some("deploy.")));
+        assert_eq!(
+            f("deploy.start").action_match(),
+            (Some("deploy.start"), None)
+        );
+        assert_eq!(Filter::default().action_match(), (None, None));
+    }
+
+    #[test]
+    fn the_query_string_keeps_action_and_actor_and_drops_bad_ones() {
+        let f = Filter::parse(
+            Some("success"),
+            None,
+            None,
+            None,
+            Some("deploy."),
+            Some("u-1"),
+        );
+        assert_eq!(f.query(None), "?outcome=success&action=deploy.&actor=u-1");
+        assert_eq!(
+            f.query(Some(5)),
+            "?outcome=success&action=deploy.&actor=u-1&before=5"
+        );
+        let bad = Filter::parse(None, None, None, None, Some("x y"), Some("a&b=c"));
+        assert_eq!(bad.query(None), "");
     }
 }

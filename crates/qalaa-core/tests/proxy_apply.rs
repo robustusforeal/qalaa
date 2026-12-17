@@ -53,6 +53,9 @@ impl Runtime for FileServer {
     async fn stop(&self, _: &str) -> Result<(), RuntimeError> {
         Ok(())
     }
+    async fn restart(&self, _: &str) -> Result<(), RuntimeError> {
+        Ok(())
+    }
     async fn remove(&self, _: &str) -> Result<(), RuntimeError> {
         Ok(())
     }

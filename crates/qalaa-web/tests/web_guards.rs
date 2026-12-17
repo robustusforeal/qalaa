@@ -121,6 +121,14 @@ async fn viewer_gets_403_on_every_write() {
         ),
         (format!("/servers/{id}/remove"), String::new()),
         (
+            format!("/servers/{id}/edit"),
+            "host=h&port=22&user=u".to_owned(),
+        ),
+        (
+            format!("/servers/{id}/edit/confirm"),
+            "host=h&port=22&user=u&fingerprint=SHA256:x".to_owned(),
+        ),
+        (
             "/apps/new".to_owned(),
             format!("name=a&server={id}&repo=r&digest=x&port=80"),
         ),
@@ -141,6 +149,12 @@ async fn viewer_gets_403_on_every_write() {
         (
             format!("/apps/{id}/secrets/delete"),
             "name=DB_PASSWORD".to_owned(),
+        ),
+        (format!("/apps/{id}/restart"), "confirm=yes".to_owned()),
+        (format!("/apps/{id}/secrets/paste"), "text=A%3D1".to_owned()),
+        (
+            format!("/apps/{id}/secrets/paste/confirm"),
+            "text=A%3D1".to_owned(),
         ),
         ("/alerts/test".to_owned(), String::new()),
         (
@@ -170,6 +184,7 @@ async fn viewer_gets_403_on_every_write() {
         );
     }
     for path in [
+        format!("/servers/{id}/edit").as_str(),
         "/servers/new",
         "/apps/new",
         "/apps/templates",
@@ -183,6 +198,72 @@ async fn viewer_gets_403_on_every_write() {
             .await,
             StatusCode::FORBIDDEN,
             "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restart_needs_the_confirmation_and_is_refused_while_the_app_is_locked() {
+    let id = Uuid::new_v4();
+    let st = state();
+    let router = |role| {
+        routes()
+            .layer(Extension(ctx_as(role)))
+            .with_state(st.clone())
+    };
+    let path = format!("/apps/{id}/restart");
+    for role in [Role::Admin, Role::Owner] {
+        assert_eq!(
+            status(router(role), post(&path, "")).await,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let held = st.app_locks.try_lock(id);
+    assert!(held.is_some());
+    // A restart in progress refuses a second restart, a deploy and a rollback.
+    for (p, body) in [
+        (path.clone(), "confirm=yes".to_owned()),
+        (
+            format!("/apps/{id}/deploy"),
+            "digest=sha256:x&key=abcdefgh".to_owned(),
+        ),
+        (
+            format!("/apps/{id}/rollback"),
+            format!("deployment={id}&key=abcdefgh"),
+        ),
+    ] {
+        assert_eq!(
+            status(router(Role::Admin), post(&p, &body)).await,
+            StatusCode::CONFLICT,
+            "{p}"
+        );
+    }
+    drop(held);
+    // Another app is not held back.
+    let other = Uuid::new_v4();
+    assert!(st.app_locks.try_lock(other).is_some());
+}
+
+#[tokio::test]
+async fn the_log_download_is_for_owner_and_admin_and_keeps_the_page_tail_cap() {
+    let id = Uuid::new_v4();
+    let get = |q: &str| {
+        Request::get(format!("/apps/{id}/logs/download{q}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        status(as_role(Role::Viewer), get("")).await,
+        StatusCode::FORBIDDEN
+    );
+    for role in [Role::Admin, Role::Owner] {
+        assert_eq!(
+            status(as_role(role), get("?tail=2001")).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(as_role(role), get("?tail=abc")).await,
+            StatusCode::BAD_REQUEST
         );
     }
 }

@@ -99,6 +99,9 @@ pub async fn rollback_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    if st.app_locks.try_lock(id).is_none() {
+        return refused(&cx, StatusCode::CONFLICT, "restart.busy");
+    }
     let Ok(target) = Uuid::parse_str(f.deployment.trim()) else {
         return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "rollback.invalid");
     };

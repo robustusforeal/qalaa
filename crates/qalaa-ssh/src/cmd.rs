@@ -65,6 +65,10 @@ pub fn remove(name: &str) -> Result<String, RuntimeError> {
     Ok(format!("docker rm -f {}", container(name)?))
 }
 
+pub fn restart(name: &str) -> Result<String, RuntimeError> {
+    Ok(format!("docker restart -t 30 {}", container(name)?))
+}
+
 pub fn logs(name: &str, tail: u32) -> Result<String, RuntimeError> {
     Ok(format!("docker logs --tail {tail} {}", container(name)?))
 }
@@ -396,6 +400,7 @@ mod tests {
         for h in hostile() {
             assert!(stop(h).is_err(), "{h:?}");
             assert!(remove(h).is_err());
+            assert!(restart(h).is_err());
             assert!(logs(h, 10).is_err());
             assert!(exec_shell(h).is_err());
             assert!(pull(h).is_err());
@@ -436,6 +441,10 @@ mod tests {
         assert_eq!(
             stop("qalaa-web-1a2b").unwrap(),
             "docker stop -t 30 'qalaa-web-1a2b'"
+        );
+        assert_eq!(
+            restart("qalaa-web-1a2b").unwrap(),
+            "docker restart -t 30 'qalaa-web-1a2b'"
         );
         assert_eq!(logs("c1", 50).unwrap(), "docker logs --tail 50 'c1'");
         assert_eq!(

@@ -985,6 +985,31 @@ pub async fn add_server(pool: &PgPool, s: &ServerRecord) -> Result<bool, sqlx::E
     Ok(n == 1)
 }
 
+/// Changes where a server is reached and the key pinned for it. The row keeps its id, so
+/// apps and history stay attached. False if the server does not exist.
+pub async fn update_server_target(
+    pool: &PgPool,
+    id: Uuid,
+    host: &str,
+    port: u16,
+    ssh_user: &str,
+    host_key_fingerprint: &str,
+) -> Result<bool, sqlx::Error> {
+    let n = sqlx::query(
+        "UPDATE servers SET host = $2, port = $3, ssh_user = $4, host_key_fingerprint = $5
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(host)
+    .bind(i32::from(port))
+    .bind(ssh_user)
+    .bind(host_key_fingerprint)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n == 1)
+}
+
 pub async fn remove_server(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query("DELETE FROM servers WHERE id = $1")
         .bind(id)

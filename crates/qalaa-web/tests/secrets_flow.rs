@@ -141,6 +141,10 @@ async fn a_saved_secret_is_never_shown_and_only_its_name_is_audited() {
     let (s, html) = page(st.clone()).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains("DB_PASSWORD") && html.contains("Set"));
+    assert!(
+        !html.contains("secrets/paste"),
+        "a viewer gets no paste form"
+    );
     assert!(!html.contains(VALUE), "the value must never be rendered");
     assert!(html.contains("takes effect on the next deploy"));
 
@@ -174,6 +178,65 @@ async fn a_saved_secret_is_never_shown_and_only_its_name_is_audited() {
     assert_eq!(s, StatusCode::SEE_OTHER);
     let (_, html) = page(st.clone()).await;
     assert!(!html.contains("DB_PASSWORD"));
+}
+
+async fn names_of(st: &AppState, app: Uuid) -> Vec<String> {
+    let row: Vec<u8> = sqlx::query_scalar("SELECT env_enc FROM apps WHERE id = $1")
+        .bind(app)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap();
+    let mut names: Vec<String> = apps::open_env(&st.vault, app, &row)
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_pasted_env_is_previewed_by_name_then_saved_at_once_and_a_refused_paste_changes_nothing()
+{
+    let (st, app) = setup().await;
+    let enc = |s: &str| s.replace('=', "%3D").replace('\n', "%0A");
+    let good = format!("A=1\nDB_PASSWORD={VALUE}\n");
+    let paste = |path: &str, text: &str| {
+        post(
+            &format!("/apps/{app}/secrets/{path}"),
+            &format!("text={}", enc(text)),
+        )
+    };
+
+    // Preview: names only, nothing saved.
+    let (s, html) = send(&st, Role::Admin, paste("paste", &good)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("DB_PASSWORD") && !html.contains("<td>Sup3r"));
+    assert!(names_of(&st, app).await.is_empty());
+
+    // A bad line refuses the whole paste, names the line, and leaves the env as it was.
+    let bad = format!("A=1\nDB_PASSWORD={VALUE}\nbroken line\n");
+    for path in ["paste", "paste/confirm"] {
+        let (s, html) = send(&st, Role::Admin, paste(path, &bad)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert!(html.contains(">3<") && !html.contains("broken line"));
+    }
+    assert!(names_of(&st, app).await.is_empty());
+
+    // Confirm saves both, with one audit row that lists names and no value.
+    let (s, _) = send(&st, Role::Admin, paste("paste/confirm", &good)).await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert_eq!(names_of(&st, app).await, ["A", "DB_PASSWORD"]);
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT detail::text FROM audit_log WHERE resource = $1 AND action = 'app.secrets_import'",
+    )
+    .bind(format!("app:{app}"))
+    .fetch_all(&st.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].contains("DB_PASSWORD") && !rows[0].contains(VALUE));
 }
 
 #[tokio::test]

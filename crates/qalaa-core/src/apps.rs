@@ -285,6 +285,20 @@ async fn begin(
     }
 }
 
+/// True while a deploy, a rollback or a recovery holds the app. A hand restart must wait.
+pub async fn deploy_in_progress(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
+    if crate::recovery_store::app_reserved(pool, app).await? {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments
+                         WHERE app_id = $1 AND status IN ('pending', 'running'))",
+    )
+    .bind(app)
+    .fetch_one(pool)
+    .await
+}
+
 /// Whether a deployment of the app already exists under this idempotency key. A retry of a
 /// request that started a deploy must reach `begin_*`, which replays it, and not any rule
 /// that would ask again.
