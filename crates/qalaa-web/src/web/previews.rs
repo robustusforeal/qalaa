@@ -510,7 +510,7 @@ async fn render(
     if can_manage {
         let v = shown.map_or_else(|| Shown::stored(&cfg), Shown::from_form);
         let inner = format!(
-            "{}{}<p>{}</p>{}{}<p>{}</p>{}{}",
+            "{}{}<p>{}</p>{}{}<p>{}</p>{}<p>{}</p>{}",
             checkbox("enabled", v.enabled, &t(l, "previews.field.enabled")),
             field(
                 l,
@@ -538,11 +538,8 @@ async fn render(
                 &v.secrets,
                 "dir=\"ltr\" rows=\"4\""
             ),
-            format!(
-                "<p>{}</p>{}",
-                esc(&t(l, "previews.hint.secrets")),
-                submit(l, "previews.save")
-            ),
+            esc(&t(l, "previews.hint.secrets")),
+            submit(l, "previews.save"),
         );
         body.push_str(&anchored(
             "preview-settings",
