@@ -32,10 +32,13 @@ chosen environment. Nothing is rebuilt. The panel refuses, with a message, when:
 - the target environment is the app's own, or belongs to another project;
 - the app is not running;
 - there is no twin in the target environment (nothing is created for you);
-- the twin uses a different image repository, or already runs this digest.
+- the twin uses a different image repository, or already runs this digest;
+- the app has a deployment waiting or running (its digest may not be the one that ends up serving);
+- the twin is a managed database.
 
 A promotion goes through the same approval and freeze rules as a deploy of the twin, and is a
 normal deployment of the twin: it appears in its history and can be rolled back. A user who is
 limited to chosen apps needs access to the source app, and the twin must be one of theirs.
-It is recorded as `app.promote`, project and environment changes as `project.create`,
+It is recorded as `app.promote` (when the twin needs an approval, at the time of the request, with
+`awaiting_approval`; the start of the deployment is also recorded as `deploy.start`), project and environment changes as `project.create`,
 `project.env_create` and `app.environment_set` (see [audit-actions.md](audit-actions.md)).

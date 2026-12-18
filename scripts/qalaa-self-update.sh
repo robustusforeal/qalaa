@@ -28,9 +28,12 @@ ID=$NIL_ID
 VERSION=0.0.0
 BACKUP=""
 WORK=""
+ACTIVE=0
+PREV=""
 
 cleanup() {
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+  if [ "$ACTIVE" -eq 1 ]; then rm -f "$OUT_DIR/active"; fi
 }
 trap cleanup EXIT
 
@@ -76,10 +79,12 @@ urldecode() {
 # setenv <NAME> <value>: export it only when it is not empty
 setenv() { [ -z "$2" ] || export "$1=$2"; }
 
-# dump_db <url> <file>: pg_dump of a postgres:// URL. The connection goes to the process in
+# with_db <url> <command...>: runs the command with the connection of a postgres:// URL in
 # its environment, never in its arguments, so the password is not in the process list.
-dump_db() (
-  rest="${1#*://}"
+with_db() (
+  url="$1"
+  shift
+  rest="${url#*://}"
   authority="${rest%%/*}"
   path="${rest#"$authority"}"
   path="${path#/}"
@@ -116,8 +121,27 @@ dump_db() (
   setenv PGPASSWORD "$(urldecode "$pass")"
   setenv PGDATABASE "$(urldecode "${path%%\?*}")"
   setenv PGSSLMODE "$sslmode"
-  exec pg_dump --format=custom --file "$2"
+  exec "$@"
 )
+
+# db_migrations: how many migrations the database has applied (empty when it cannot be read)
+db_migrations() {
+  with_db "$DB_URL" psql -X -A -t -c "SELECT count(*) FROM _sqlx_migrations" 2>/dev/null || true
+}
+
+# restore_binaries: put the saved programs back, each with an atomic rename. Returns 1 if any
+# one could not be restored; the saved copies stay in $PREV either way.
+restore_binaries() {
+  rc=0
+  for name in qalaa-web qalaa-proxy; do
+    if [ -f "$PREV/$name" ]; then
+      if ! install -m 0755 "$PREV/$name" "$BIN_DIR/$name-new" || ! mv -f "$BIN_DIR/$name-new" "$BIN_DIR/$name"; then
+        rc=1
+      fi
+    fi
+  done
+  return "$rc"
+}
 
 healthy() {
   bind="$(env_value QALAA_BIND)"
@@ -146,6 +170,10 @@ if [ ! -f "$REQ" ] || [ -L "$REQ" ]; then
   exit 0
 fi
 TEXT="$(head -c 2048 "$REQ")"
+# "active" is in place before the request goes, so the panel never sees a gap in between
+ACTIVE=1
+: >"$OUT_DIR/active"
+chmod 644 "$OUT_DIR/active"
 rm -f "$REQ"
 
 REQ_ID="" REQ_TAG="" REQ_VERSION="" REQ_ASSET="" REQ_SHA=""
@@ -195,12 +223,13 @@ if [ -z "$DB_URL" ]; then
 fi
 [ -n "$DB_URL" ] || fail backup_failed
 BACKUP="$OUT_DIR/backups/qalaa-$(date -u +%Y%m%dT%H%M%SZ)-before-$VERSION.dump"
-if ! dump_db "$DB_URL" "$BACKUP" 2>/dev/null; then
+if ! with_db "$DB_URL" pg_dump --format=custom --file "$BACKUP" 2>/dev/null; then
   rm -f "$BACKUP"
   BACKUP=""
   fail backup_failed
 fi
 chmod 600 "$BACKUP"
+BEFORE_MIG="$(db_migrations)"
 
 # 2. download and verify: the sums must agree with the request and with the release list
 WORK="$(mktemp -d)"
@@ -222,31 +251,43 @@ NEW="$WORK/x/qalaa-$VERSION-linux-$ARCH"
 [ -x "$NEW/qalaa-web" ] || fail unpack_failed
 [ "$("$NEW/qalaa-web" --version 2>/dev/null | awk '{print $2}')" = "$VERSION" ] || fail unpack_failed
 
-# 4. keep the old programs, then put the new ones in place with an atomic rename each
-PREV="$WORK/previous"
+# 4. keep the old programs (outside the work folder, so they survive whatever happens), then
+# put the new ones in place with an atomic rename each
+PREV="$OUT_DIR/previous"
+rm -rf "$PREV"
 mkdir "$PREV"
 for name in qalaa-web qalaa-proxy; do
   if [ -f "$BIN_DIR/$name" ]; then cp -p "$BIN_DIR/$name" "$PREV/$name" || fail install_failed; fi
 done
 for name in qalaa-web qalaa-proxy; do
   if [ -f "$PREV/$name" ] && [ -f "$NEW/$name" ]; then
-    install -m 0755 "$NEW/$name" "$BIN_DIR/$name-new" || fail install_failed
-    mv -f "$BIN_DIR/$name-new" "$BIN_DIR/$name" || fail install_failed
+    if ! install -m 0755 "$NEW/$name" "$BIN_DIR/$name-new" || ! mv -f "$BIN_DIR/$name-new" "$BIN_DIR/$name"; then
+      restore_binaries || true
+      fail install_failed
+    fi
   fi
 done
 
-# 5. restart and check; go back to the old programs when the new one is not healthy
+# 5. restart and check; go back when the new one is not healthy
 systemctl restart "$SERVICE" || true
 if healthy; then
   write_result succeeded ok
   exit 0
 fi
-for name in qalaa-web qalaa-proxy; do
-  if [ -f "$PREV/$name" ]; then
-    install -m 0755 "$PREV/$name" "$BIN_DIR/$name-new" && mv -f "$BIN_DIR/$name-new" "$BIN_DIR/$name"
+# The new version may have applied migrations that the old program does not know, and then
+# it cannot start on that database. When the count changed (or cannot be read), the database
+# is restored from the backup taken above. Writes made since then are lost.
+systemctl stop "$SERVICE" || true
+AFTER_MIG="$(db_migrations)"
+if [ -z "$BEFORE_MIG" ] || [ "$BEFORE_MIG" != "$AFTER_MIG" ]; then
+  if ! with_db "$DB_URL" sh -c 'exec pg_restore --clean --if-exists --no-owner --single-transaction -d "$PGDATABASE" "$1"' sh "$BACKUP" 2>/dev/null; then
+    restore_binaries || true
+    write_result failed health_failed_rollback_failed
+    exit 1
   fi
-done
-systemctl restart "$SERVICE" || true
+fi
+restore_binaries || true
+systemctl start "$SERVICE" || true
 if healthy; then
   write_result rolled_back health_failed_rolled_back
 else

@@ -36,7 +36,11 @@ systemd runs as root on the host does the work.
 5. Keeps the old `qalaa-web` and `qalaa-proxy`, then replaces them with an atomic rename each.
 6. Restarts the `qalaa` unit and polls `qalaa-web --healthcheck` (the `/healthz` route) for up
    to a minute.
-7. If the new version is not healthy, puts the old programs back, restarts, and checks again.
+7. If the new version is not healthy, stops it and compares the number of applied migrations
+   with the count taken at the backup. If it changed (or cannot be read), restores the database
+   from the backup with `pg_restore`, because an older program cannot start on a database that
+   a newer one migrated; writes made since the backup are lost. Then it puts the old programs
+   back, starts the service and checks again.
 8. Writes `result` (status, version, reason code, backup path, time) for the page.
 
 The panel's own user cannot make the script write outside its result folder: the result and
@@ -53,7 +57,11 @@ systemctl daemon-reload
 systemctl enable --now qalaa-update.path
 ```
 
-The script needs `curl`, `tar`, `sha256sum`, `install` and `pg_dump` (the PostgreSQL client,
+The path unit watches the default request folder. With another `QALAA_UPDATE_DIR`, override it:
+`systemctl edit qalaa-update.path` and write
+`[Path]`, an empty `PathExists=` line, then `PathExists=<your folder>/request`.
+
+The script needs `curl`, `tar`, `sha256sum`, `install` and `pg_dump`, `pg_restore` and `psql` (the PostgreSQL client,
 version equal to or newer than the server). It reads `QALAA_DATABASE_URL` (or the file named by
 `QALAA_DATABASE_URL_FILE`) and `QALAA_BIND` from `/etc/qalaa/qalaa.env`. To use other paths, put
 `QALAA_UPDATE_DIR`, `QALAA_UPDATE_RESULT_DIR`, `QALAA_ENV_FILE`, `QALAA_BIN_DIR` or
@@ -69,6 +77,9 @@ and `QALAA_UPDATE_RESULT_DIR`. See [configuration.md](configuration.md).
   `PGSSLMODE` in the environment of the `pg_dump` process only, so the password is not in the
   process list. Only the `postgres://user:password@host:port/db?sslmode=...` form is read;
   other query options are ignored.
-- A failure halfway through replacing the two programs is reported as `install_failed`; check
-  the host. Restoring the database from the backup is a manual step: see
+- While the script runs, it keeps an `active` file in the result folder, and the panel
+  accepts no new request until it is gone (a file older than 30 minutes is taken as a crashed
+  run). A failure while replacing the two programs restores the ones already replaced and is
+  reported as `install_failed`. The original programs stay in `<result dir>/previous` until the
+  next update. Restoring the database from the backup in any other case is manual: see
   [backups.md](backups.md).

@@ -38,6 +38,8 @@ pub struct Source<'a> {
 pub struct Twin<'a> {
     pub repo: &'a str,
     pub digest: &'a str,
+    /// A container of the twin is serving. A new app has a pinned digest but runs nothing.
+    pub running: bool,
 }
 
 /// Why a promotion is refused. Each reason has a message in the catalogs.
@@ -85,7 +87,7 @@ pub fn check_promote(
     if twin.repo != source.repo {
         return Err(Refusal::RepoMismatch);
     }
-    if twin.digest == source.digest {
+    if twin.running && twin.digest == source.digest {
         return Err(Refusal::AlreadyCurrent);
     }
     Ok(())
@@ -115,7 +117,21 @@ mod tests {
     }
 
     fn twin(repo: &'static str, digest: &'static str) -> Option<Twin<'static>> {
-        Some(Twin { repo, digest })
+        Some(Twin {
+            repo,
+            digest,
+            running: true,
+        })
+    }
+
+    #[test]
+    fn a_twin_that_has_the_digest_but_runs_nothing_still_gets_the_promotion() {
+        let idle = Some(Twin {
+            repo: "ghcr.io/acme/web",
+            digest: A,
+            running: false,
+        });
+        assert_eq!(check_promote(&source(true), place(1, 11), idle), Ok(()));
     }
 
     #[test]

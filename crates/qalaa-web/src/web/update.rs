@@ -143,21 +143,42 @@ async fn read_result() -> Option<String> {
         .flatten()
 }
 
+/// An `active` marker older than this is a crashed run, not a running one.
+const ACTIVE_MAX: Duration = Duration::from_secs(1800);
+
+/// An update is pending while its request waits, and while the script runs: the script
+/// removes the request first and keeps `active` in its result folder until it ends.
+fn is_pending() -> bool {
+    if dir().join("request").exists() {
+        return true;
+    }
+    std::fs::metadata(result_dir().join("active"))
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < ACTIVE_MAX))
+}
+
 async fn pending() -> bool {
-    let path = dir().join("request");
-    tokio::task::spawn_blocking(move || path.exists())
+    tokio::task::spawn_blocking(is_pending)
         .await
         .unwrap_or(false)
 }
 
-/// The request becomes visible to the script only when it is complete: written under
-/// another name, then renamed.
-async fn write_request(text: String) -> std::io::Result<()> {
+/// One publication at a time, so two submissions cannot both pass the pending check.
+static PUBLISH: Mutex<()> = Mutex::new(());
+
+/// Publishes the request if nothing is pending: `Ok(false)` when something is. The file is
+/// written under a name of its own, then renamed, so the script never sees a partial one.
+async fn publish_request(id: Uuid, text: String) -> std::io::Result<bool> {
     let d = dir();
-    tokio::task::spawn_blocking(move || {
-        let tmp = d.join("request-new");
+    tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+        let _one = PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+        if is_pending() {
+            return Ok(false);
+        }
+        let tmp = d.join(format!("request-{}", id.simple()));
         std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, d.join("request"))
+        std::fs::rename(&tmp, d.join("request"))?;
+        Ok(true)
     })
     .await
     .map_err(std::io::Error::other)?
@@ -340,16 +361,17 @@ pub async fn apply_post(
     let Some(req) = Request::for_release(Uuid::new_v4(), &release) else {
         return refused(&cx, StatusCode::CONFLICT, "update.state.no_asset");
     };
-    if pending().await {
-        return refused(&cx, StatusCode::CONFLICT, "update.pending");
-    }
-    if let Err(e) = write_request(req.render()).await {
-        tracing::error!("write update request failed: {e}");
-        return refused(
-            &cx,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "update.write_failed",
-        );
+    match publish_request(req.id, req.render()).await {
+        Ok(true) => {}
+        Ok(false) => return refused(&cx, StatusCode::CONFLICT, "update.pending"),
+        Err(e) => {
+            tracing::error!("write update request failed: {e}");
+            return refused(
+                &cx,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "update.write_failed",
+            );
+        }
     }
     audit(
         &st,

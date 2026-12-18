@@ -514,7 +514,26 @@ pub async fn promote_post(
         }
     };
     // A twin the user may not reach is the same as no twin: it is not named.
-    let twin_row = twin_row.filter(|r| a.info.scope.allows(r.app_id));
+    let mut twin_row = twin_row.filter(|r| a.info.scope.allows(r.app_id));
+    // A managed database is never a promotion target: the generic deploy would replace it.
+    if let Some(r) = &twin_row {
+        match qalaa_core::database_store::is_database(&st.pool, r.app_id).await {
+            Ok(false) => {}
+            Ok(true) => twin_row = None,
+            Err(e) => {
+                tracing::error!("database check failed: {e}");
+                return internal(cx.locale);
+            }
+        }
+    }
+    match store_p::deploy_in_flight(&st.pool, id).await {
+        Ok(false) => {}
+        Ok(true) => return refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
+        Err(e) => {
+            tracing::error!("deployment check failed: {e}");
+            return internal(cx.locale);
+        }
+    }
     let verdict = projects::check_promote(
         &Source {
             place: place.place,
@@ -529,6 +548,7 @@ pub async fn promote_post(
         twin_row.as_ref().map(|r| Twin {
             repo: &r.repo,
             digest: &r.digest,
+            running: r.running,
         }),
     );
     if let Err(refusal) = verdict {
@@ -565,7 +585,24 @@ pub async fn promote_post(
             return refused(&cx, StatusCode::CONFLICT, "gate.other_pending");
         }
         Ok(Verdict::Frozen) => return refused(&cx, StatusCode::CONFLICT, "gate.frozen"),
-        Ok(Verdict::Pending(_)) => return redirect(&format!("/apps/{twin_id}")),
+        Ok(Verdict::Pending(approval)) => {
+            // The approval decides later, and its own events do not know where the image
+            // came from, so the origin is recorded now.
+            audit(
+                &st,
+                who(a),
+                actions::APP_PROMOTE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({
+                    "from_app": id, "from_environment": place.environment_name,
+                    "to_environment": target.name, "approval": approval,
+                    "digest": digest.as_str(), "awaiting_approval": true,
+                }),
+            )
+            .await;
+            return redirect(&format!("/apps/{twin_id}"));
+        }
         Err(e) => {
             tracing::error!("deploy rules check failed: {e}");
             return internal(cx.locale);
@@ -584,6 +621,16 @@ pub async fn promote_post(
                     "to_environment": target.name, "deployment": dep,
                     "digest": digest.as_str(),
                 }),
+            )
+            .await;
+            // The usual start event too, so subscribers see a promotion like any deploy.
+            audit(
+                &st,
+                who(a),
+                actions::DEPLOY_START,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "deployment": dep, "digest": digest.as_str() }),
             )
             .await;
             let job = Job {

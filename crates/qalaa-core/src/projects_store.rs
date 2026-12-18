@@ -49,6 +49,7 @@ pub struct TwinRow {
     pub app_name: String,
     pub repo: String,
     pub digest: String,
+    pub running: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -252,20 +253,35 @@ pub async fn find_twin(
     environment: Uuid,
     component: &str,
 ) -> Result<Option<TwinRow>, sqlx::Error> {
-    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT id, name, image_repo, pinned_digest FROM apps
+    let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "SELECT id, name, image_repo, pinned_digest, (current_container IS NOT NULL) FROM apps
           WHERE environment_id = $1 AND COALESCE(component, name) = $2",
     )
     .bind(environment)
     .bind(component)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(app_id, app_name, repo, digest)| TwinRow {
-        app_id,
-        app_name,
-        repo,
-        digest,
-    }))
+    Ok(
+        row.map(|(app_id, app_name, repo, digest, running)| TwinRow {
+            app_id,
+            app_name,
+            repo,
+            digest,
+            running,
+        }),
+    )
+}
+
+/// Whether a deployment of the app is waiting or running. A promotion of such an app would
+/// copy a digest that may not be the one that ends up serving.
+pub async fn deploy_in_flight(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments
+                         WHERE app_id = $1 AND status IN ('pending', 'running'))",
+    )
+    .bind(app)
+    .fetch_one(pool)
+    .await
 }
 
 /// Puts an app into an environment under a component name (`None` keeps the app name).
