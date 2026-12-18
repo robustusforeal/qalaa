@@ -139,6 +139,8 @@ the log says what to add.
 - At most 5 builds may wait for one app. More are refused with 429.
 - Only one build per app runs at a time (a partial unique index). Builds of different apps
   run side by side, up to `QALAA_BUILD_CONCURRENCY`.
+- Pull request and merge request events are handled by the same endpoint after the same
+  credential check; see [previews.md](previews.md).
 - The queue is the `builds` table, so queued builds survive a restart. A build that was
   running when the panel stopped is marked failed (`interrupted`).
 

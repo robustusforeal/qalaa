@@ -25,6 +25,7 @@ Every page in this folder is listed once below. The pages are in English, except
 | [volumes.md](volumes.md) | Named volumes for apps, and deleting an app with or without its data. |
 | [adopt.md](adopt.md) | Bring a running container under management. |
 | [builds.md](builds.md) | Built-in builds, registries and gated promotion. |
+| [previews.md](previews.md) | A preview deployment for each pull request. |
 | [deploy-rules.md](deploy-rules.md) | Approval and freeze rules for deploys. |
 | [auto-rollback.md](auto-rollback.md) | Roll back automatically after a bad deploy. |
 | [templates.md](templates.md) | One-click templates. |
