@@ -550,6 +550,7 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
 }
 
 /// What the build flow gets from the inspect step.
+#[allow(clippy::large_enum_variant)] // built once per build, never stored in bulk
 pub enum Resolved {
     Dockerfile,
     Generated {
