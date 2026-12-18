@@ -20,6 +20,7 @@ pub const ERROR_KEYS: &[&str] = &[
     "builds.invalid.migration",
     "builds.invalid.dbimage",
     "builds.invalid.builder",
+    "builds.invalid.plan",
     "registries.invalid.host",
     "registries.invalid.user",
     "registries.invalid.password",

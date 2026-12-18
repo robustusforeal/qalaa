@@ -142,6 +142,9 @@ impl Fixture {
             context_dir: "",
             dockerfile_path: "",
             fetch_submodules: false,
+            plan_install: "",
+            plan_build: "",
+            plan_start: "",
         };
         assert_eq!(
             builds::save_config(&self.pool, &input).await.unwrap(),
