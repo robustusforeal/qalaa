@@ -345,7 +345,7 @@ async fn steps<H: BuildHost>(
                     "build plan (no Dockerfile in the repository)",
                     &effective.describe(&plan.source.overrides),
                 );
-                progress.detected = Some(detected);
+                progress.detected = Some(*detected);
                 generated = Some(BuildPlan {
                     source: SourceBuild {
                         overrides: plan.source.overrides.clone(),
