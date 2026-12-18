@@ -70,7 +70,7 @@ async fn resolve(name: &str) -> HashSet<IpAddr> {
 
 /// True when the domain resolves to at least one address of the server. Only DNS names
 /// are looked up: no connection is made to either side.
-async fn dns_points_to(domain: &str, server_host: &str) -> bool {
+pub(super) async fn dns_points_to(domain: &str, server_host: &str) -> bool {
     let want = resolve(server_host).await;
     !want.is_empty() && !resolve(domain).await.is_disjoint(&want)
 }

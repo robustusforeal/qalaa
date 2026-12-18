@@ -48,6 +48,7 @@ mod oidc_settings;
 mod ops_worker;
 mod outgoing;
 mod password_change;
+mod previews;
 mod projects;
 mod proxy_mode;
 mod recovery;
@@ -159,6 +160,11 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
+        .route("/apps/{id}/previews", get(previews::get))
+        .route(
+            "/apps/{id}/previews/settings",
+            post(previews::settings_post),
+        )
         .route("/backups", get(backups::get))
         .route(
             "/backups/storage",

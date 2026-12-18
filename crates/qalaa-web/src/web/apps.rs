@@ -632,10 +632,12 @@ pub async fn detail_get(
         esc(&t(l, "usage.link")),
     );
     let body = format!(
-        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
+        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),
+        app.id,
+        esc(&t(l, "previews.title")),
         esc(&t(l, "apps.detail.history")),
     );
     page(l, StatusCode::OK, "apps.title", &nav(&cx), &body)

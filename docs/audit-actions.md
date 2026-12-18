@@ -131,6 +131,11 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `build.run` | A build started. |
 | `build.finish` | A build ended. |
 | `hook.rejected` | A push webhook was rejected. See [builds.md](builds.md). |
+| `preview.settings_set` | The pull request preview settings of an app were changed. See [previews.md](previews.md). |
+| `preview.create` | A preview was created for a pull request. |
+| `preview.redeploy` | A new commit on a pull request queued a rebuild of its preview. |
+| `preview.remove` | A preview was removed because its pull request closed or merged. |
+| `preview.refused` | A preview was not made: the limit was reached, the pull request came from a fork, or the name or address was taken. The row says which. |
 | `registry.add` | A registry login was added. |
 | `registry.remove` | A registry login was removed. |
 | `project.create` | A project was created. |
