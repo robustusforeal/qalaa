@@ -146,7 +146,8 @@ fn pair_value_start(b: &[u8], at: usize) -> Option<(usize, &'static str)> {
     }
     match b.get(j) {
         Some(b'=') => {}
-        Some(b':') if b.get(j + 1) != Some(&b'/') => {}
+        // Only `://` is a URL scheme; `:/secret` is a value that starts with a slash.
+        Some(b':') if !(b.get(j + 1) == Some(&b'/') && b.get(j + 2) == Some(&b'/')) => {}
         _ => return None,
     }
     j += 1;
@@ -543,6 +544,13 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&out).is_ok(),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_colon_value_that_starts_with_a_slash_is_masked() {
+        assert_eq!(redact("token:/s3cr3t"), "token:[redacted]");
+        assert_eq!(redact("token: /s3cr3t"), "token: [redacted]");
+        assert_eq!(redact("token://host"), "token://host");
     }
 
     #[test]

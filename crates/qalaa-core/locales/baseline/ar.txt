@@ -1687,6 +1687,9 @@ workspace.done.title
 workspace.done.created
 workspace.done.health
 workspace.done.domains
+workspace.done.skipped
+workspace.done.skipped_warn
+workspace.defaults
 workspace.note.unknown_server
 workspace.note.server_differs
 workspace.note.image_differs

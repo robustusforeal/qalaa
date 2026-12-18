@@ -50,7 +50,11 @@ run finds nothing to do.
 
 A hostname that belongs to another app is not planned: the plan lists it as a note. A health change
 is written only if the stored settings are still the ones the plan showed, so a change made meanwhile is
-never overwritten. Pasted files may be up to 1 MiB.
+never overwritten. The plan is bound to the ids of the apps and servers it was made for, so one that was
+replaced meanwhile makes the plan stale. All writes of one apply happen in a single transaction: if one
+fails, none stays. Changes skipped at write time (a name or hostname taken meanwhile) are counted and shown
+on the result page with a warning. A file that is refused is never shown again in the form, because it may
+hold a pasted secret: paste it again after fixing it. Pasted files may be up to 1 MiB.
 
 ## Not included yet
 

@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::app_env;
-use crate::apps::{self, CreateOutcome, NewApp};
+use crate::apps;
 use crate::auth::crypto::SecretBox;
 use crate::deploy::{
     AppName, Expect, ImageRepo, parse_health_path, parse_health_timeout, parse_port,
@@ -29,7 +29,7 @@ use crate::deploy::{
 use crate::health_store::{self, HealthSettings};
 use crate::import::UNPINNED_DIGEST;
 use crate::proxy_config::Hostname;
-use crate::proxy_store::{self, AddDomain};
+use crate::proxy_store;
 use crate::store;
 
 /// Every i18n key this module's parsing can return. A test checks each one exists.
@@ -182,7 +182,9 @@ fn read_app(i: usize, raw: RawApp, issues: &mut Vec<Issue>) -> Option<DesiredApp
     if let Err(k) = AppName::parse(&raw.name) {
         issues.push(issue(at("name"), k));
     }
-    if raw.server.trim().is_empty() || raw.server.len() > 100 {
+    // The same rule as registering a server: 1 to 100 characters, no control characters.
+    let server = raw.server.trim();
+    if server.is_empty() || server.chars().count() > 100 || server.chars().any(char::is_control) {
         issues.push(issue(at("server"), "workspace.err.server"));
     }
     if raw.image.contains('@') || ImageRepo::parse(&raw.image).is_err() {
@@ -298,6 +300,7 @@ pub fn parse(text: &str) -> Result<Workspace, Vec<Issue>> {
 /// What the panel holds for one app now.
 #[derive(Debug, Clone)]
 pub struct PanelApp {
+    pub id: Uuid,
     pub name: String,
     pub server: String,
     pub image: String,
@@ -307,18 +310,32 @@ pub struct PanelApp {
     pub env_names: Vec<String>,
 }
 
-/// One change that applying would make.
+/// A server of the panel: the plan binds a new app to its id, not to a name that could be
+/// reused by another server before the plan is applied.
+#[derive(Debug, Clone)]
+pub struct PanelServer {
+    pub id: Uuid,
+    pub name: String,
+}
+
+/// One change that applying would make. Each carries the ids it was planned against, so an app
+/// or a server replaced in between changes the fingerprint and the plan is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    CreateApp(DesiredApp),
+    CreateApp {
+        app: DesiredApp,
+        server_id: Uuid,
+    },
     /// `from` is what the panel holds now: the apply step writes only if it still does.
     SetHealth {
         app: String,
+        app_id: Uuid,
         from: HealthSettings,
         health: HealthSettings,
     },
     AddDomain {
         app: String,
+        app_id: Uuid,
         host: String,
     },
 }
@@ -375,8 +392,8 @@ fn note(app: &str, kind: NoteKind, detail: impl Into<String>) -> Note {
     }
 }
 
-/// Compares the file with the panel. `servers` are the names of the servers that exist.
-pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
+/// Compares the file with the panel. `servers` are the servers that exist.
+pub fn plan(file: &Workspace, servers: &[PanelServer], panel: &[PanelApp]) -> Plan {
     let by_name: BTreeMap<&str, &PanelApp> = panel.iter().map(|a| (a.name.as_str(), a)).collect();
     let owners: BTreeMap<&str, &str> = panel
         .iter()
@@ -390,10 +407,13 @@ pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
             out.notes.push(note(&want.name, NoteKind::DomainTaken, d));
         }
         let Some(have) = by_name.get(want.name.as_str()) else {
-            if servers.contains(&want.server) {
+            if let Some(server) = servers.iter().find(|s| s.name == want.server) {
                 let mut create = want.clone();
                 create.domains.retain(|d| !taken(d));
-                out.changes.push(Change::CreateApp(create));
+                out.changes.push(Change::CreateApp {
+                    app: create,
+                    server_id: server.id,
+                });
             } else {
                 out.notes
                     .push(note(&want.name, NoteKind::UnknownServer, &want.server));
@@ -423,6 +443,7 @@ pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
         {
             out.changes.push(Change::SetHealth {
                 app: want.name.clone(),
+                app_id: have.id,
                 from: have.health.clone(),
                 health: h.clone(),
             });
@@ -434,6 +455,7 @@ pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
         {
             out.changes.push(Change::AddDomain {
                 app: want.name.clone(),
+                app_id: have.id,
                 host: host.clone(),
             });
         }
@@ -473,8 +495,8 @@ impl Plan {
         let mut text = String::new();
         for c in &self.changes {
             match c {
-                Change::CreateApp(a) => text.push_str(&format!(
-                    "create|{}|{}|{}|{}|{}|{}\n",
+                Change::CreateApp { app: a, server_id } => text.push_str(&format!(
+                    "create|{}|{}|{server_id}|{}|{}|{}|{}\n",
                     a.name,
                     a.server,
                     a.image,
@@ -484,12 +506,19 @@ impl Plan {
                         .as_ref()
                         .map_or_else(|| "-".to_owned(), health_text)
                 )),
-                Change::SetHealth { app, from, health } => text.push_str(&format!(
-                    "health|{app}|{}|{}\n",
+                Change::SetHealth {
+                    app,
+                    app_id,
+                    from,
+                    health,
+                } => text.push_str(&format!(
+                    "health|{app}|{app_id}|{}|{}\n",
                     health_text(from),
                     health_text(health)
                 )),
-                Change::AddDomain { app, host } => text.push_str(&format!("domain|{app}|{host}\n")),
+                Change::AddDomain { app, app_id, host } => {
+                    text.push_str(&format!("domain|{app}|{app_id}|{host}\n"));
+                }
             }
         }
         Sha256::digest(text.as_bytes())
@@ -516,11 +545,14 @@ pub async fn current(
     pool: &sqlx::PgPool,
     vault: &SecretBox,
     wanted: &[String],
-) -> Result<(Vec<PanelApp>, Vec<String>), WorkspaceError> {
+) -> Result<(Vec<PanelApp>, Vec<PanelServer>), WorkspaceError> {
     let servers = store::list_server_records(pool)
         .await?
         .into_iter()
-        .map(|s| s.name)
+        .map(|s| PanelServer {
+            id: s.id,
+            name: s.name,
+        })
         .collect();
     let mut out = Vec::new();
     for a in apps::list_apps(pool).await? {
@@ -542,6 +574,7 @@ pub async fn current(
             .map(|d| d.hostname)
             .collect();
         out.push(PanelApp {
+            id: a.id,
             name: a.name,
             server: a.server_name,
             image: a.image_repo,
@@ -557,7 +590,7 @@ pub async fn current(
 /// Writes the new health settings only while the stored ones are still `from`, in one statement,
 /// so a change made after the plan was shown is never overwritten.
 async fn set_health_if_unchanged(
-    pool: &sqlx::PgPool,
+    tx: &mut sqlx::PgConnection,
     app: Uuid,
     from: &HealthSettings,
     to: &HealthSettings,
@@ -577,7 +610,70 @@ async fn set_health_if_unchanged(
     .bind(&to.path)
     .bind(to.expect.as_str())
     .bind(i32::try_from(to.timeout_secs).unwrap_or(60))
-    .execute(pool)
+    .execute(tx)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Inserts the app unless its name is taken. `false` means it was not created.
+async fn insert_app(
+    tx: &mut sqlx::PgConnection,
+    id: Uuid,
+    server_id: Uuid,
+    a: &DesiredApp,
+    env_enc: &[u8],
+) -> Result<bool, sqlx::Error> {
+    let health_path = a.health.as_ref().map_or("/", |h| h.path.as_str());
+    let done = sqlx::query(
+        "INSERT INTO apps (id, name, server_id, image_repo, pinned_digest, internal_port, \
+         health_path, env_enc) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(&a.name)
+    .bind(server_id)
+    .bind(&a.image)
+    .bind(UNPINNED_DIGEST)
+    .bind(i32::from(a.port))
+    .bind(health_path)
+    .bind(env_enc)
+    .execute(tx)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+async fn save_health(
+    tx: &mut sqlx::PgConnection,
+    app: Uuid,
+    s: &HealthSettings,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE apps SET health_enabled = $2, health_path = $3, health_expect = $4, \
+         health_timeout_secs = $5 WHERE id = $1",
+    )
+    .bind(app)
+    .bind(s.enabled)
+    .bind(&s.path)
+    .bind(s.expect.as_str())
+    .bind(i32::try_from(s.timeout_secs).unwrap_or(60))
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// Adds the hostname unless it is taken. `false` means it was not added.
+async fn insert_domain(
+    tx: &mut sqlx::PgConnection,
+    app: Uuid,
+    host: &str,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "INSERT INTO domains (id, app_id, hostname) VALUES ($1, $2, $3) \
+         ON CONFLICT (hostname) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(app)
+    .bind(host)
+    .execute(tx)
     .await?;
     Ok(done.rows_affected() == 1)
 }
@@ -591,85 +687,71 @@ pub struct Applied {
     pub skipped: u32,
 }
 
-/// Applies the changes of a plan. Each is written through the store the app pages use. A
-/// second run finds nothing left to do: names and hostnames are unique in the database, so two
+/// Applies the changes of a plan in one transaction, with the same statements the app pages
+/// use. A second run finds nothing left to do: names and hostnames are unique in the database, so two
 /// runs at once cannot both create the same thing.
 pub async fn apply(
     pool: &sqlx::PgPool,
     vault: &SecretBox,
     changes: &[Change],
 ) -> Result<Applied, WorkspaceError> {
-    let servers = store::list_server_records(pool).await?;
-    let mut ids: BTreeMap<String, Uuid> = apps::list_apps(pool)
-        .await?
-        .into_iter()
-        .map(|a| (a.name, a.id))
-        .collect();
     let mut out = Applied::default();
+    // One transaction: if any write fails, nothing of the plan stays.
+    let mut tx = pool.begin().await?;
     for c in changes {
-        match c {
-            Change::CreateApp(a) => {
-                let Some(server) = servers.iter().find(|s| s.name == a.server) else {
-                    out.skipped += 1;
-                    continue;
-                };
-                let id = Uuid::new_v4();
-                let sealed = apps::seal_env(vault, id, &[]).map_err(|_| WorkspaceError::Stored)?;
-                let health_path = a.health.as_ref().map_or("/", |h| h.path.as_str());
-                let made = apps::create_app(
-                    pool,
-                    &NewApp {
-                        id,
-                        name: &a.name,
-                        server_id: server.id,
-                        image_repo: &a.image,
-                        digest: UNPINNED_DIGEST,
-                        port: a.port,
-                        health_path,
-                        env_enc: &sealed,
-                    },
-                )
-                .await?;
-                if made != CreateOutcome::Created {
-                    out.skipped += 1;
-                    continue;
-                }
-                ids.insert(a.name.clone(), id);
-                out.created.push(a.name.clone());
-                if let Some(h) = &a.health {
-                    health_store::save(pool, id, h).await?;
-                }
-                for host in &a.domains {
-                    match proxy_store::add_domain(pool, Uuid::new_v4(), id, host).await? {
-                        AddDomain::Added => out.domains_added += 1,
-                        AddDomain::Duplicate => out.skipped += 1,
-                    }
-                }
+        apply_one(&mut tx, vault, c, &mut out).await?;
+    }
+    tx.commit().await?;
+    Ok(out)
+}
+
+async fn apply_one(
+    tx: &mut sqlx::PgConnection,
+    vault: &SecretBox,
+    change: &Change,
+    out: &mut Applied,
+) -> Result<(), WorkspaceError> {
+    match change {
+        Change::CreateApp { app: a, server_id } => {
+            let id = Uuid::new_v4();
+            let sealed = apps::seal_env(vault, id, &[]).map_err(|_| WorkspaceError::Stored)?;
+            if !insert_app(tx, id, *server_id, a, &sealed).await? {
+                out.skipped += 1;
+                return Ok(());
             }
-            Change::SetHealth { app, from, health } => {
-                let Some(id) = ids.get(app) else {
-                    out.skipped += 1;
-                    continue;
-                };
-                if set_health_if_unchanged(pool, *id, from, health).await? {
-                    out.health_set += 1;
+            out.created.push(a.name.clone());
+            if let Some(h) = &a.health {
+                save_health(tx, id, h).await?;
+            }
+            for host in &a.domains {
+                if insert_domain(tx, id, host).await? {
+                    out.domains_added += 1;
                 } else {
                     out.skipped += 1;
                 }
             }
-            Change::AddDomain { app, host } => {
-                let Some(id) = ids.get(app) else {
-                    out.skipped += 1;
-                    continue;
-                };
-                match proxy_store::add_domain(pool, Uuid::new_v4(), *id, host).await? {
-                    AddDomain::Added => out.domains_added += 1,
-                    AddDomain::Duplicate => out.skipped += 1,
-                }
+        }
+        Change::SetHealth {
+            app_id,
+            from,
+            health,
+            ..
+        } => {
+            if set_health_if_unchanged(tx, *app_id, from, health).await? {
+                out.health_set += 1;
+            } else {
+                out.skipped += 1;
+            }
+        }
+        Change::AddDomain { app_id, host, .. } => {
+            if insert_domain(tx, *app_id, host).await? {
+                out.domains_added += 1;
+            } else {
+                out.skipped += 1;
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -701,8 +783,19 @@ mod tests {
         }
     }
 
+    fn srv(names: &[&str]) -> Vec<PanelServer> {
+        (1u128..)
+            .zip(names)
+            .map(|(i, n)| PanelServer {
+                id: Uuid::from_u128(i),
+                name: (*n).to_owned(),
+            })
+            .collect()
+    }
+
     fn panel_of(a: &DesiredApp) -> PanelApp {
         PanelApp {
+            id: Uuid::from_u128(100),
             name: a.name.clone(),
             server: a.server.clone(),
             image: a.image.clone(),
@@ -798,9 +891,11 @@ mod tests {
         let file = Workspace {
             apps: vec![first(GOOD)],
         };
-        let p = plan(&file, &["prod".to_owned()], &[]);
-        assert!(matches!(p.changes.as_slice(), [Change::CreateApp(a)] if a.name == "web"));
-        let p = plan(&file, &["other".to_owned()], &[]);
+        let p = plan(&file, &srv(&["prod"]), &[]);
+        assert!(
+            matches!(p.changes.as_slice(), [Change::CreateApp { app: a, .. }] if a.name == "web")
+        );
+        let p = plan(&file, &srv(&["other"]), &[]);
         assert!(p.changes.is_empty());
         assert!(
             p.notes
@@ -817,7 +912,7 @@ mod tests {
         };
         let mut have = panel_of(&want);
         assert_eq!(
-            plan(&file, &["prod".into()], &[have.clone()]),
+            plan(&file, &srv(&["prod"]), &[have.clone()]),
             Plan::default()
         );
 
@@ -826,7 +921,7 @@ mod tests {
         have.server = "elsewhere".into();
         have.env_names = vec!["SESSION_KEY".into(), "EXTRA".into()];
         have.domains = vec!["old.example.com".into()];
-        let p = plan(&file, &["prod".into()], &[have, panel_stray()]);
+        let p = plan(&file, &srv(&["prod"]), &[have, panel_stray()]);
         let kinds: Vec<NoteKind> = p.notes.iter().map(|n| n.kind).collect();
         for k in [
             NoteKind::ImageDiffers,
@@ -844,6 +939,7 @@ mod tests {
             p.changes,
             [Change::AddDomain {
                 app: "web".into(),
+                app_id: Uuid::from_u128(100),
                 host: "app.example.com".into()
             }]
         );
@@ -868,14 +964,14 @@ mod tests {
         };
         let mut have = panel_of(&want);
         have.health.timeout_secs = 5;
-        let p = plan(&file, &["prod".into()], &[have.clone()]);
+        let p = plan(&file, &srv(&["prod"]), &[have.clone()]);
         assert!(matches!(p.changes.as_slice(), [Change::SetHealth { app, .. }] if app == "web"));
         let mut no_health = want;
         no_health.health = None;
         let file = Workspace {
             apps: vec![no_health],
         };
-        assert!(plan(&file, &["prod".into()], &[have]).changes.is_empty());
+        assert!(plan(&file, &srv(&["prod"]), &[have]).changes.is_empty());
     }
 
     #[test]
@@ -883,14 +979,14 @@ mod tests {
         let file = Workspace {
             apps: vec![first(GOOD)],
         };
-        let a = plan(&file, &["prod".into()], &[]);
-        let b = plan(&file, &["prod".into(), "x".into()], &[]);
+        let a = plan(&file, &srv(&["prod"]), &[]);
+        let b = plan(&file, &srv(&["prod", "x"]), &[]);
         assert_eq!(a.digest(), b.digest());
         assert_eq!(a.digest().len(), 64);
         assert_ne!(a.digest(), Plan::default().digest());
         let mut c = file.clone();
         c.apps[0].port = 9000;
-        assert_ne!(plan(&c, &["prod".into()], &[]).digest(), a.digest());
+        assert_ne!(plan(&c, &srv(&["prod"]), &[]).digest(), a.digest());
     }
 
     #[test]
@@ -906,12 +1002,14 @@ mod tests {
             domains: Vec::new(),
             ..panel_of(&want)
         };
-        let p = plan(&file, &["prod".into()], &[have, owner.clone()]);
+        let p = plan(&file, &srv(&["prod"]), &[have, owner.clone()]);
         assert!(p.changes.is_empty(), "{:?}", p.changes);
         assert!(p.notes.iter().any(|n| n.kind == NoteKind::DomainTaken));
         // The app is new: it is created without that domain.
-        let p = plan(&file, &["prod".into()], &[owner]);
-        assert!(matches!(p.changes.as_slice(), [Change::CreateApp(a)] if a.domains.is_empty()));
+        let p = plan(&file, &srv(&["prod"]), &[owner]);
+        assert!(
+            matches!(p.changes.as_slice(), [Change::CreateApp { app: a, .. }] if a.domains.is_empty())
+        );
         assert!(p.notes.iter().any(|n| n.kind == NoteKind::DomainTaken));
     }
 
@@ -920,19 +1018,45 @@ mod tests {
         let file = Workspace {
             apps: vec![first(GOOD)],
         };
-        let before = plan(&file, &["prod".into()], &[]).digest();
+        let before = plan(&file, &srv(&["prod"]), &[]).digest();
         let mut off = file.clone();
         if let Some(h) = off.apps[0].health.as_mut() {
             h.enabled = false;
         }
-        assert_ne!(plan(&off, &["prod".into()], &[]).digest(), before);
+        assert_ne!(plan(&off, &srv(&["prod"]), &[]).digest(), before);
 
         let want = first(GOOD);
         let mut have = panel_of(&want);
         have.health.timeout_secs = 5;
-        let one = plan(&file, &["prod".into()], &[have.clone()]).digest();
+        let one = plan(&file, &srv(&["prod"]), &[have.clone()]).digest();
         have.health.timeout_secs = 6;
-        assert_ne!(plan(&file, &["prod".into()], &[have]).digest(), one);
+        assert_ne!(plan(&file, &srv(&["prod"]), &[have]).digest(), one);
+    }
+
+    #[test]
+    fn a_replaced_app_or_server_changes_the_fingerprint() {
+        let file = Workspace {
+            apps: vec![first(GOOD)],
+        };
+        let one = plan(&file, &srv(&["prod"]), &[]).digest();
+        let mut moved = srv(&["prod"]);
+        moved[0].id = Uuid::from_u128(77);
+        assert_ne!(plan(&file, &moved, &[]).digest(), one);
+
+        let mut have = panel_of(&first(GOOD));
+        have.domains = Vec::new();
+        let one = plan(&file, &srv(&["prod"]), &[have.clone()]).digest();
+        have.id = Uuid::from_u128(101);
+        assert_ne!(plan(&file, &srv(&["prod"]), &[have]).digest(), one);
+    }
+
+    #[test]
+    fn a_server_name_follows_the_registration_rule_in_characters() {
+        let named = |n: &str| GOOD.replace("\"prod\"", &format!("{n:?}"));
+        assert!(parse(&named(&"é".repeat(100))).is_ok());
+        assert_eq!(keys(&named(&"é".repeat(101))), ["workspace.err.server"]);
+        assert_eq!(keys(&named("   ")), ["workspace.err.server"]);
+        assert_eq!(keys(&named("a\tb")), ["workspace.err.server"]);
     }
 
     #[test]

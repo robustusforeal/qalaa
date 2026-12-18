@@ -66,7 +66,8 @@ is refused and logged as `authz.denied`.
 ## Limits
 
 - The scan runs under a deadline of 9 minutes on the server. When it expires the scanner container is
-  stopped and removed and the export is deleted, also if the connection drops. A scan that finds more than
+  stopped and removed and the export is deleted, also if the connection drops. The removal of a container
+  that `--rm` already deleted is ignored, so a finished scan is never reported as an error. A scan that finds more than
   20,000 lines is treated as not finished (unavailable), never as a shorter list, so Block fails closed.
 - An override ticked while the deploy waits for approval is kept in memory with the Owner who asked for
   it and goes with the approved deploy. It is lost when the panel restarts, and the deploy is then refused.

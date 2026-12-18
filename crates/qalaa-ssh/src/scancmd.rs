@@ -30,7 +30,7 @@ pub fn scan_script(reference: &str, scanner: &str) -> Result<String, RuntimeErro
     let scan = image(scanner)?;
     Ok(format!(
         "set -eu; t=$(mktemp -d); n=qalaa-scan-$$; \
-         trap 'docker rm -f \"$n\" >/dev/null 2>&1; rm -rf \"$t\"' EXIT; trap 'exit 143' HUP INT TERM; \
+         trap 'docker rm -f \"$n\" >/dev/null 2>&1 || true; rm -rf \"$t\"' EXIT; trap 'exit 143' HUP INT TERM; \
          docker save -o \"$t/image.tar\" {img}; chmod 644 \"$t/image.tar\"; \
          timeout -k 10 {DEADLINE_SECS} docker run --name \"$n\" --rm --read-only --cap-drop ALL \
          --security-opt no-new-privileges --pids-limit 256 --memory 1g --tmpfs /tmp \
@@ -79,7 +79,8 @@ mod tests {
         };
         assert!(!s.contains("chmod 755"), "the directory must stay 0700");
         assert!(s.contains("timeout -k 10 540 docker run --name"));
-        assert!(s.contains("docker rm -f"));
+        // The container is already gone after `--rm`, so its removal must not abort the cleanup.
+        assert!(s.contains(">/dev/null 2>&1 || true; rm -rf \"$t\"' EXIT"));
         assert!(s.contains("EXIT; trap 'exit 143' HUP INT TERM"));
         // An overflow is an error, never a silently cut list.
         assert!(!s.contains("head -n") && s.contains("exit 3"));

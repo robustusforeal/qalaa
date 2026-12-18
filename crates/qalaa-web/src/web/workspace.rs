@@ -86,12 +86,25 @@ pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> R
 
 fn change_row(l: Locale, c: &Change) -> String {
     let (app, what, detail) = match c {
-        Change::CreateApp(a) => (
-            a.name.as_str(),
-            "workspace.change.create",
-            format!("{}, {}:{}, {}", a.server, a.image, a.port, a.domains.len()),
-        ),
-        Change::SetHealth { app, from, health } => (
+        Change::CreateApp { app: a, .. } => {
+            let hosts = if a.domains.is_empty() {
+                "-".to_owned()
+            } else {
+                a.domains.join(", ")
+            };
+            let health = a
+                .health
+                .as_ref()
+                .map_or_else(|| t(l, "workspace.defaults"), workspace::health_text);
+            (
+                a.name.as_str(),
+                "workspace.change.create",
+                format!("{}, {}:{}, {hosts}, {health}", a.server, a.image, a.port),
+            )
+        }
+        Change::SetHealth {
+            app, from, health, ..
+        } => (
             app.as_str(),
             "workspace.change.health",
             format!(
@@ -100,7 +113,9 @@ fn change_row(l: Locale, c: &Change) -> String {
                 workspace::health_text(health)
             ),
         ),
-        Change::AddDomain { app, host } => (app.as_str(), "workspace.change.domain", host.clone()),
+        Change::AddDomain { app, host, .. } => {
+            (app.as_str(), "workspace.change.domain", host.clone())
+        }
     };
     format!(
         "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\" dir=\"ltr\">{}</td></tr>",
@@ -131,7 +146,7 @@ fn plan_body(cx: &Ctx, file: &str, plan: &Plan) -> String {
         if plan
             .changes
             .iter()
-            .any(|c| matches!(c, Change::CreateApp(_)))
+            .any(|c| matches!(c, Change::CreateApp { .. }))
         {
             body.push_str(&format!("<p>{}</p>", esc(&t(l, "workspace.unpinned"))));
         }
@@ -171,7 +186,8 @@ async fn make_plan(st: &AppState, cx: &Ctx, text: &str) -> Result<(Workspace, Pl
             return Err(input_page(
                 cx,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                text,
+                // A rejected file is never shown again: it may hold a pasted secret.
+                "",
                 &issues,
             ));
         }
@@ -255,17 +271,24 @@ pub async fn apply_post(
                 .map(|n| format!("<li>{}</li>", esc(n)))
                 .collect();
             let body = format!(
-                "<ul><li>{}: {}</li><li>{}: {}</li><li>{}: {}</li></ul>{}",
+                "<ul><li>{}: {}</li><li>{}: {}</li><li>{}: {}</li><li>{}: {}</li></ul>{}{}",
                 esc(&t(l, "workspace.done.created")),
                 done.created.len(),
                 esc(&t(l, "workspace.done.health")),
                 done.health_set,
                 esc(&t(l, "workspace.done.domains")),
                 done.domains_added,
+                esc(&t(l, "workspace.done.skipped")),
+                done.skipped,
                 if created.is_empty() {
                     String::new()
                 } else {
                     format!("<ul>{created}</ul>")
+                },
+                if done.skipped > 0 {
+                    alert(l, "workspace.done.skipped_warn")
+                } else {
+                    String::new()
                 },
             );
             page(l, StatusCode::OK, "workspace.done.title", &nav(&cx), &body)
