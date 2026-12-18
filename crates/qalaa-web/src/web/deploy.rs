@@ -12,8 +12,10 @@ use qalaa_core::apps::{self, AppRecord, Begin, Finish};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo};
-use qalaa_core::deploy_flow::{self, Plan, Switch, Timing};
+use qalaa_core::deploy_flow::{self, Plan, ScanPlan, Switch, Timing};
 use qalaa_core::role::Role;
+use qalaa_core::scan::{Mode, Scanned, Severity};
+use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::{app_ops_store, health_store, proxy_apply, proxy_store, volumes_store};
 use qalaa_ssh::SshDocker;
@@ -27,6 +29,7 @@ use super::autorollback;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, page, redirect};
+use super::scan;
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -40,6 +43,9 @@ pub struct DeployForm {
     /// A checkbox the Owner can tick during a freeze window.
     #[serde(default)]
     override_freeze: String,
+    /// A checkbox the Owner can tick to deploy although a blocking scan rule refuses.
+    #[serde(default)]
+    override_scan: String,
 }
 
 pub(super) fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
@@ -95,6 +101,12 @@ pub async fn deploy_post(
             return internal(cx.locale);
         }
     };
+    let scan_override = !f.override_scan.is_empty();
+    if scan_override
+        && let Err(r) = authorize(&st, &cx, Action::ManageDeployPolicy, &resource).await
+    {
+        return r;
+    }
     let ask = !f.override_freeze.is_empty();
     match approvals::check(&st, id, &digest, a.info.user_id, who(a), ask, key).await {
         Ok(Verdict::Go) => {}
@@ -120,6 +132,9 @@ pub async fn deploy_post(
                 serde_json::json!({ "deployment": dep, "digest": digest.as_str() }),
             )
             .await;
+            if scan_override {
+                scan::arm_override(dep);
+            }
             let job = Job {
                 app,
                 server,
@@ -157,6 +172,8 @@ pub(super) struct Recorded {
     code: Option<&'static str>,
     error: Option<String>,
     logs: Option<String>,
+    /// What the scan of the image found, when the app has a scan rule.
+    scan: Option<Scanned>,
 }
 
 impl Recorded {
@@ -165,6 +182,7 @@ impl Recorded {
             code: Some(code),
             error: Some(error.to_owned()),
             logs: None,
+            scan: None,
         }
     }
 }
@@ -213,6 +231,9 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
     } else {
         apps::finish_deployment(&st.pool, &finish, ok).await
     };
+    if let Some(s) = &res.scan {
+        record_scan(&st, &job, s).await;
+    }
     let landed = matches!(recorded, Ok(true));
     match recorded {
         Ok(true) => {}
@@ -246,6 +267,48 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
         autorollback::watch_after_deploy(&st, job.app.id, job.dep, &job.digest, &container);
     }
     ok && landed
+}
+
+/// Saves what the scan found, and audits the Owner's override when it let the deploy through.
+async fn record_scan(st: &AppState, job: &Job, s: &Scanned) {
+    if let Err(e) = scan_store::save_result(&st.pool, job.dep, job.app.id, s).await {
+        tracing::error!(app = %job.app.id, deployment = %job.dep, error = %e, "scan result not saved");
+    }
+    if s.overridden {
+        audit(
+            st,
+            job.actor,
+            actions::DEPLOY_SCAN_OVERRIDE,
+            &format!("app:{}", job.app.id),
+            Outcome::Success,
+            serde_json::json!({
+                "deployment": job.dep,
+                "status": s.status.as_str(),
+                "threshold": s.threshold.as_str(),
+                "critical": s.report.count(Severity::Critical),
+                "high": s.report.count(Severity::High),
+            }),
+        )
+        .await;
+    }
+}
+
+/// The scan the deploy runs, or `None` for an app without a rule. A rollback or a recovery
+/// puts back a version that ran before, so it is scanned and recorded but never refused.
+async fn scan_plan(st: &AppState, job: &Job, hold: bool) -> Result<Option<ScanPlan>, sqlx::Error> {
+    let owner_override = scan::take_override(job.dep);
+    let mut policy = scan_store::get_policy(&st.pool, job.app.id).await?;
+    if policy.mode == Mode::Off {
+        return Ok(None);
+    }
+    if (hold || job.rollback_of.is_some()) && policy.mode == Mode::Block {
+        policy.mode = Mode::Warn;
+    }
+    Ok(Some(ScanPlan {
+        policy,
+        scanner: st.cfg.scanner_image.clone(),
+        owner_override,
+    }))
 }
 
 /// Queues the one failure mail. Runs after the outcome is recorded, in its own task, so
@@ -439,6 +502,16 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
             );
         }
     };
+    let scan = match scan_plan(st, job, hold).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(app = %app.id, deployment = %job.dep, error = %e, "scan rule unreadable");
+            return (
+                false,
+                Recorded::failed("invalid_config", "stored scan rule is unreadable"),
+            );
+        }
+    };
     let plan = Plan {
         spec: ContainerSpec {
             name: container.to_owned(),
@@ -457,6 +530,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
         // app may need that data to answer, and a failed check here would remove it first.
         check_health: health.enabled && !hold,
         old_container: app.current_container.clone(),
+        scan,
     };
     let docker = docker_of(&job.server);
     let switch = ProxySwitch {
@@ -477,6 +551,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
                 code: None,
                 error: out.detail,
                 logs: None,
+                scan: out.scan,
             },
         ),
         Err(f) => (
@@ -485,6 +560,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
                 code: Some(f.code()),
                 error: out.detail,
                 logs: out.logs,
+                scan: out.scan,
             },
         ),
     }

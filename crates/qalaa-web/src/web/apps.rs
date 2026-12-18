@@ -13,6 +13,8 @@ use qalaa_core::auth::token::new_token;
 use qalaa_core::deploy::{AppName, Digest, ImageRepo, parse_env, parse_health_path, parse_port};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
+use qalaa_core::scan;
+use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::templates::{self, Template};
 use qalaa_core::volumes_store::{self, AddOutcome};
@@ -70,10 +72,11 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let can_add = policy::allowed(a.info.role, Action::ManageApps);
     let add = if can_add {
         format!(
-            "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a> | <a href=\"/apps/import\">{}</a></p>",
+            "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a> | <a href=\"/apps/import\">{}</a> | <a href=\"/workspace\">{}</a></p>",
             esc(&t(l, "apps.add")),
             esc(&t(l, "templates.link")),
-            esc(&t(l, "import.link"))
+            esc(&t(l, "import.link")),
+            esc(&t(l, "workspace.link"))
         )
     } else {
         String::new()
@@ -473,8 +476,8 @@ async fn add_template_volumes(
 // ---- detail ----------------------------------------------------------------
 
 /// `offer_override`: a freeze window applies now and the viewer is the Owner, who may
-/// deploy anyway by ticking the box.
-pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool) -> String {
+/// deploy anyway by ticking the box. `offer_scan`: the same for a blocking scan rule.
+pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: bool) -> String {
     let l = cx.locale;
     let override_box = if offer_override {
         format!(
@@ -483,6 +486,11 @@ pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool) -> String {
         )
     } else {
         String::new()
+    };
+    let override_box = if offer_scan {
+        format!("{override_box}{}", super::scan::override_box(l))
+    } else {
+        override_box
     };
     // A fresh key per page view: a double click or a replayed POST reuses it and cannot
     // start a second deploy, while a new page view is a new, deliberate attempt.
@@ -538,6 +546,13 @@ pub async fn detail_get(
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);
+    let scans = match scan_store::list_for_app(&st.pool, id, HISTORY).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("scans of app {id} unavailable: {e}");
+            Vec::new()
+        }
+    };
     let row = |k: &str, v: String| {
         format!(
             "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
@@ -562,12 +577,16 @@ pub async fn detail_get(
         ),
     );
     let deploy = if can_manage {
-        let offer = a.info.role == Role::Owner
-            && super::approvals::frozen_now(&st, id).await.unwrap_or(false);
+        let is_owner = a.info.role == Role::Owner;
+        let offer = is_owner && super::approvals::frozen_now(&st, id).await.unwrap_or(false);
+        let offer_scan = is_owner
+            && scan_store::get_policy(&st.pool, id)
+                .await
+                .is_ok_and(|p| p.mode == scan::Mode::Block);
         format!(
             "<h2>{}</h2>{}",
             esc(&t(l, "deploy.title")),
-            deploy_form(&cx, &app, offer)
+            deploy_form(&cx, &app, offer, offer_scan)
         )
     } else {
         String::new()
@@ -594,8 +613,13 @@ pub async fn detail_get(
             } else {
                 String::new()
             };
+            let scan_note = scans
+                .iter()
+                .find(|s| s.deployment == d.id)
+                .map(|s| super::scan::badge(l, s))
+                .unwrap_or_default();
             format!(
-                "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}{badge}</td><td>{why}</td></tr>",
+                "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}{badge}</td><td>{why}{scan_note}</td></tr>",
                 esc(&d.created_at),
                 esc(short(&d.digest)),
                 status_label(l, d.status),
@@ -620,6 +644,14 @@ pub async fn detail_get(
     let rollback = super::rollback::section(&st, &cx, &app, can_manage).await;
     let health = super::health::section(&st, &cx, &app, can_manage).await;
     let auto_rollback = super::autorollback::section(&st, &cx, &app, can_manage).await;
+    let scan_rule = super::scan::section(
+        &st,
+        &cx,
+        &app,
+        policy::allowed(a.info.role, Action::ManageDeployPolicy),
+        &scans,
+    )
+    .await;
     let limits = super::limits::section(&st, &cx, &app, can_manage).await;
     let maintenance = super::maintenance::section(&st, &cx, &app, can_manage).await;
     let volumes = super::volumes::section(&st, &cx, &app, can_manage).await;
@@ -632,7 +664,7 @@ pub async fn detail_get(
         esc(&t(l, "usage.link")),
     );
     let body = format!(
-        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
+        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{scan_rule}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),

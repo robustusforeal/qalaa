@@ -1,0 +1,783 @@
+//! The workspace file: apps, domains, env variable names and health settings written down in
+//! one JSON file. The panel reads it strictly, compares it with its own state and lists what
+//! would change (the plan). Only after that is a plan applied, through the same stores the app
+//! pages use.
+//!
+//! What the file holds: for each app its name, server (by name), image repository (no tag, no
+//! digest), port, optional health settings, env variable NAMES and domains. Values never
+//! appear: an env entry is a name, and a name with an `=` in it is refused. Unknown fields are
+//! refused, so a typo or a pasted secret cannot slip in as a field.
+//!
+//! What applying does: it creates the apps that do not exist yet (with the all-zero placeholder
+//! digest of an import, so nothing can be deployed by mistake), sets health settings that
+//! differ, and adds missing domains. It never deploys, never deletes, never touches a value, and
+//! never changes the image, port or server of an app that exists: those differences are listed
+//! as notes. Errors are i18n keys.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
+
+use crate::app_env;
+use crate::apps::{self, CreateOutcome, NewApp};
+use crate::auth::crypto::SecretBox;
+use crate::deploy::{
+    AppName, Expect, ImageRepo, parse_health_path, parse_health_timeout, parse_port,
+};
+use crate::health_store::{self, HealthSettings};
+use crate::import::UNPINNED_DIGEST;
+use crate::proxy_config::Hostname;
+use crate::proxy_store::{self, AddDomain};
+use crate::store;
+
+/// Every i18n key this module's parsing can return. A test checks each one exists.
+pub const ERROR_KEYS: &[&str] = &[
+    "workspace.err.json",
+    "workspace.err.too_big",
+    "workspace.err.version",
+    "workspace.err.too_many",
+    "workspace.err.duplicate_app",
+    "workspace.err.duplicate_domain",
+    "workspace.err.image",
+    "workspace.err.server",
+    "workspace.err.too_many_names",
+    "workspace.err.duplicate_env",
+];
+
+pub const VERSION: u32 = 1;
+pub const MAX_BYTES: usize = 1 << 20;
+pub const MAX_APPS: usize = 200;
+pub const MAX_DOMAINS: usize = 20;
+pub const MAX_ENV_NAMES: usize = 100;
+/// Problems reported at once. Reading stops collecting after this many.
+const MAX_ISSUES: usize = 50;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile {
+    version: u32,
+    apps: Vec<RawApp>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApp {
+    name: String,
+    server: String,
+    image: String,
+    port: u32,
+    #[serde(default)]
+    health: Option<RawHealth>,
+    #[serde(default)]
+    env: Vec<String>,
+    #[serde(default)]
+    domains: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHealth {
+    enabled: bool,
+    path: String,
+    expect: String,
+    timeout_secs: u32,
+}
+
+/// One problem found in the file: where, and the i18n key that says what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub at: String,
+    pub key: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesiredApp {
+    pub name: String,
+    pub server: String,
+    pub image: String,
+    pub port: u16,
+    pub health: Option<HealthSettings>,
+    pub env: Vec<String>,
+    pub domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    pub apps: Vec<DesiredApp>,
+}
+
+fn issue(at: impl Into<String>, key: &'static str) -> Issue {
+    Issue { at: at.into(), key }
+}
+
+fn read_app(i: usize, raw: RawApp, issues: &mut Vec<Issue>) -> Option<DesiredApp> {
+    let at = |field: &str| format!("apps[{i}].{field}");
+    let before = issues.len();
+    if let Err(k) = AppName::parse(&raw.name) {
+        issues.push(issue(at("name"), k));
+    }
+    if raw.server.trim().is_empty() || raw.server.len() > 100 {
+        issues.push(issue(at("server"), "workspace.err.server"));
+    }
+    if raw.image.contains('@') || ImageRepo::parse(&raw.image).is_err() {
+        issues.push(issue(at("image"), "workspace.err.image"));
+    }
+    let port = parse_port(&raw.port.to_string()).unwrap_or_else(|k| {
+        issues.push(issue(at("port"), k));
+        0
+    });
+    let health = raw.health.and_then(|h| {
+        let path = parse_health_path(&h.path);
+        let expect = Expect::parse(&h.expect);
+        let timeout = parse_health_timeout(&h.timeout_secs.to_string());
+        for (field, err) in [
+            ("health.path", path.as_ref().err().copied()),
+            ("health.expect", expect.as_ref().err().copied()),
+            ("health.timeout_secs", timeout.as_ref().err().copied()),
+        ] {
+            if let Some(k) = err {
+                issues.push(issue(at(field), k));
+            }
+        }
+        Some(HealthSettings {
+            enabled: h.enabled,
+            path: path.ok()?,
+            expect: expect.ok()?,
+            timeout_secs: timeout.ok()?,
+        })
+    });
+    if raw.env.len() > MAX_ENV_NAMES {
+        issues.push(issue(at("env"), "workspace.err.too_many_names"));
+    }
+    let mut seen = BTreeSet::new();
+    for (j, name) in raw.env.iter().enumerate() {
+        if let Err(k) = app_env::validate_name(name) {
+            issues.push(issue(format!("apps[{i}].env[{j}]"), k));
+        } else if !seen.insert(name.as_str()) {
+            issues.push(issue(
+                format!("apps[{i}].env[{j}]"),
+                "workspace.err.duplicate_env",
+            ));
+        }
+    }
+    if raw.domains.len() > MAX_DOMAINS {
+        issues.push(issue(at("domains"), "workspace.err.too_many_names"));
+    }
+    let mut domains = Vec::new();
+    for (j, d) in raw.domains.iter().enumerate() {
+        match Hostname::parse(d.trim()) {
+            Ok(h) => domains.push(h.as_str().to_owned()),
+            Err(k) => issues.push(issue(format!("apps[{i}].domains[{j}]"), k)),
+        }
+    }
+    (issues.len() == before).then_some(DesiredApp {
+        name: raw.name,
+        server: raw.server.trim().to_owned(),
+        image: raw.image,
+        port,
+        health,
+        env: raw.env,
+        domains,
+    })
+}
+
+/// Reads and checks the file. Every problem found is returned (up to a limit), not only the
+/// first, so one pass over the file is enough to fix it.
+pub fn parse(text: &str) -> Result<Workspace, Vec<Issue>> {
+    if text.len() > MAX_BYTES {
+        return Err(vec![issue("file", "workspace.err.too_big")]);
+    }
+    let Ok(raw) = serde_json::from_str::<RawFile>(text) else {
+        return Err(vec![issue("file", "workspace.err.json")]);
+    };
+    if raw.version != VERSION {
+        return Err(vec![issue("version", "workspace.err.version")]);
+    }
+    if raw.apps.len() > MAX_APPS {
+        return Err(vec![issue("apps", "workspace.err.too_many")]);
+    }
+    let mut issues = Vec::new();
+    let mut apps = Vec::new();
+    let mut names = BTreeSet::new();
+    let mut hosts = BTreeSet::new();
+    for (i, a) in raw.apps.into_iter().enumerate() {
+        if !names.insert(a.name.clone()) {
+            issues.push(issue(
+                format!("apps[{i}].name"),
+                "workspace.err.duplicate_app",
+            ));
+        }
+        if let Some(app) = read_app(i, a, &mut issues) {
+            for d in &app.domains {
+                if !hosts.insert(d.clone()) {
+                    issues.push(issue(
+                        format!("apps[{i}].domains"),
+                        "workspace.err.duplicate_domain",
+                    ));
+                }
+            }
+            apps.push(app);
+        }
+        issues.truncate(MAX_ISSUES);
+    }
+    if issues.is_empty() {
+        Ok(Workspace { apps })
+    } else {
+        Err(issues)
+    }
+}
+
+// ---- the plan ---------------------------------------------------------------------------
+
+/// What the panel holds for one app now.
+#[derive(Debug, Clone)]
+pub struct PanelApp {
+    pub name: String,
+    pub server: String,
+    pub image: String,
+    pub port: u16,
+    pub health: HealthSettings,
+    pub domains: Vec<String>,
+    pub env_names: Vec<String>,
+}
+
+/// One change that applying would make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    CreateApp(DesiredApp),
+    SetHealth { app: String, health: HealthSettings },
+    AddDomain { app: String, host: String },
+}
+
+/// A difference that applying will not touch, shown so nothing is hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteKind {
+    UnknownServer,
+    ServerDiffers,
+    ImageDiffers,
+    PortDiffers,
+    EnvMissing,
+    EnvExtra,
+    DomainExtra,
+    NotInFile,
+}
+
+impl NoteKind {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::UnknownServer => "workspace.note.unknown_server",
+            Self::ServerDiffers => "workspace.note.server_differs",
+            Self::ImageDiffers => "workspace.note.image_differs",
+            Self::PortDiffers => "workspace.note.port_differs",
+            Self::EnvMissing => "workspace.note.env_missing",
+            Self::EnvExtra => "workspace.note.env_extra",
+            Self::DomainExtra => "workspace.note.domain_extra",
+            Self::NotInFile => "workspace.note.not_in_file",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub app: String,
+    pub kind: NoteKind,
+    /// The value that differs (a server name, an image, a variable name, a host). Never a secret.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub changes: Vec<Change>,
+    pub notes: Vec<Note>,
+}
+
+fn note(app: &str, kind: NoteKind, detail: impl Into<String>) -> Note {
+    Note {
+        app: app.to_owned(),
+        kind,
+        detail: detail.into(),
+    }
+}
+
+/// Compares the file with the panel. `servers` are the names of the servers that exist.
+pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
+    let by_name: BTreeMap<&str, &PanelApp> = panel.iter().map(|a| (a.name.as_str(), a)).collect();
+    let mut out = Plan::default();
+    for want in &file.apps {
+        let Some(have) = by_name.get(want.name.as_str()) else {
+            if servers.contains(&want.server) {
+                out.changes.push(Change::CreateApp(want.clone()));
+            } else {
+                out.notes
+                    .push(note(&want.name, NoteKind::UnknownServer, &want.server));
+            }
+            for n in &want.env {
+                out.notes.push(note(&want.name, NoteKind::EnvMissing, n));
+            }
+            continue;
+        };
+        if have.server != want.server {
+            out.notes
+                .push(note(&want.name, NoteKind::ServerDiffers, &have.server));
+        }
+        if have.image != want.image {
+            out.notes
+                .push(note(&want.name, NoteKind::ImageDiffers, &have.image));
+        }
+        if have.port != want.port {
+            out.notes.push(note(
+                &want.name,
+                NoteKind::PortDiffers,
+                have.port.to_string(),
+            ));
+        }
+        if let Some(h) = &want.health
+            && *h != have.health
+        {
+            out.changes.push(Change::SetHealth {
+                app: want.name.clone(),
+                health: h.clone(),
+            });
+        }
+        for host in want.domains.iter().filter(|d| !have.domains.contains(d)) {
+            out.changes.push(Change::AddDomain {
+                app: want.name.clone(),
+                host: host.clone(),
+            });
+        }
+        for host in have.domains.iter().filter(|d| !want.domains.contains(d)) {
+            out.notes
+                .push(note(&want.name, NoteKind::DomainExtra, host));
+        }
+        for n in want.env.iter().filter(|n| !have.env_names.contains(n)) {
+            out.notes.push(note(&want.name, NoteKind::EnvMissing, n));
+        }
+        for n in have.env_names.iter().filter(|n| !want.env.contains(n)) {
+            out.notes.push(note(&want.name, NoteKind::EnvExtra, n));
+        }
+    }
+    let listed: BTreeSet<&str> = file.apps.iter().map(|a| a.name.as_str()).collect();
+    for have in panel.iter().filter(|a| !listed.contains(a.name.as_str())) {
+        out.notes.push(note(&have.name, NoteKind::NotInFile, ""));
+    }
+    out
+}
+
+impl Plan {
+    /// A fingerprint of the changes. The apply step compares it with the plan the person saw,
+    /// so a state that moved in between is refused, not applied blind.
+    pub fn digest(&self) -> String {
+        let mut text = String::new();
+        for c in &self.changes {
+            match c {
+                Change::CreateApp(a) => text.push_str(&format!(
+                    "create|{}|{}|{}|{}|{}\n",
+                    a.name,
+                    a.server,
+                    a.image,
+                    a.port,
+                    a.domains.join(",")
+                )),
+                Change::SetHealth { app, health } => text.push_str(&format!(
+                    "health|{app}|{}|{}|{}|{}\n",
+                    health.enabled,
+                    health.path,
+                    health.expect.as_str(),
+                    health.timeout_secs
+                )),
+                Change::AddDomain { app, host } => text.push_str(&format!("domain|{app}|{host}\n")),
+            }
+        }
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}
+
+// ---- reading the panel and applying ------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("an app's stored values could not be read")]
+    Stored,
+}
+
+/// The panel's apps as the plan compares them, and the names of its servers.
+pub async fn current(
+    pool: &sqlx::PgPool,
+    vault: &SecretBox,
+) -> Result<(Vec<PanelApp>, Vec<String>), WorkspaceError> {
+    let servers = store::list_server_records(pool)
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let mut out = Vec::new();
+    for a in apps::list_apps(pool).await? {
+        let Some(health) = health_store::get(pool, a.id).await? else {
+            continue;
+        };
+        let env_names = apps::open_env(vault, a.id, &a.env_enc)
+            .map_err(|_| WorkspaceError::Stored)?
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        let domains = proxy_store::list_domains(pool, a.id)
+            .await?
+            .into_iter()
+            .map(|d| d.hostname)
+            .collect();
+        out.push(PanelApp {
+            name: a.name,
+            server: a.server_name,
+            image: a.image_repo,
+            port: a.internal_port,
+            health,
+            domains,
+            env_names,
+        });
+    }
+    Ok((out, servers))
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub created: Vec<String>,
+    pub health_set: u32,
+    pub domains_added: u32,
+    /// Changes that found their target gone or taken by someone else meanwhile.
+    pub skipped: u32,
+}
+
+/// Applies the changes of a plan. Each is written through the store the app pages use. A
+/// second run finds nothing left to do: names and hostnames are unique in the database, so two
+/// runs at once cannot both create the same thing.
+pub async fn apply(
+    pool: &sqlx::PgPool,
+    vault: &SecretBox,
+    changes: &[Change],
+) -> Result<Applied, WorkspaceError> {
+    let servers = store::list_server_records(pool).await?;
+    let mut ids: BTreeMap<String, Uuid> = apps::list_apps(pool)
+        .await?
+        .into_iter()
+        .map(|a| (a.name, a.id))
+        .collect();
+    let mut out = Applied::default();
+    for c in changes {
+        match c {
+            Change::CreateApp(a) => {
+                let Some(server) = servers.iter().find(|s| s.name == a.server) else {
+                    out.skipped += 1;
+                    continue;
+                };
+                let id = Uuid::new_v4();
+                let sealed = apps::seal_env(vault, id, &[]).map_err(|_| WorkspaceError::Stored)?;
+                let health_path = a.health.as_ref().map_or("/", |h| h.path.as_str());
+                let made = apps::create_app(
+                    pool,
+                    &NewApp {
+                        id,
+                        name: &a.name,
+                        server_id: server.id,
+                        image_repo: &a.image,
+                        digest: UNPINNED_DIGEST,
+                        port: a.port,
+                        health_path,
+                        env_enc: &sealed,
+                    },
+                )
+                .await?;
+                if made != CreateOutcome::Created {
+                    out.skipped += 1;
+                    continue;
+                }
+                ids.insert(a.name.clone(), id);
+                out.created.push(a.name.clone());
+                if let Some(h) = &a.health {
+                    health_store::save(pool, id, h).await?;
+                }
+                for host in &a.domains {
+                    match proxy_store::add_domain(pool, Uuid::new_v4(), id, host).await? {
+                        AddDomain::Added => out.domains_added += 1,
+                        AddDomain::Duplicate => out.skipped += 1,
+                    }
+                }
+            }
+            Change::SetHealth { app, health } => {
+                let Some(id) = ids.get(app) else {
+                    out.skipped += 1;
+                    continue;
+                };
+                if health_store::save(pool, *id, health).await? {
+                    out.health_set += 1;
+                } else {
+                    out.skipped += 1;
+                }
+            }
+            Change::AddDomain { app, host } => {
+                let Some(id) = ids.get(app) else {
+                    out.skipped += 1;
+                    continue;
+                };
+                match proxy_store::add_domain(pool, Uuid::new_v4(), *id, host).await? {
+                    AddDomain::Added => out.domains_added += 1,
+                    AddDomain::Duplicate => out.skipped += 1,
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{AR_JSON, EN_JSON, parse as parse_catalog};
+
+    const GOOD: &str = r#"{
+      "version": 1,
+      "apps": [{
+        "name": "web", "server": "prod", "image": "ghcr.io/acme/web", "port": 8080,
+        "health": {"enabled": true, "path": "/healthz", "expect": "2xx", "timeout_secs": 60},
+        "env": ["DATABASE_URL", "SESSION_KEY"],
+        "domains": ["app.example.com"]
+      }]
+    }"#;
+
+    fn first(text: &str) -> DesiredApp {
+        let Ok(w) = parse(text) else {
+            panic!("the file must read");
+        };
+        w.apps[0].clone()
+    }
+
+    fn keys(text: &str) -> Vec<&'static str> {
+        match parse(text) {
+            Ok(_) => Vec::new(),
+            Err(v) => v.into_iter().map(|i| i.key).collect(),
+        }
+    }
+
+    fn panel_of(a: &DesiredApp) -> PanelApp {
+        PanelApp {
+            name: a.name.clone(),
+            server: a.server.clone(),
+            image: a.image.clone(),
+            port: a.port,
+            health: a.health.clone().unwrap_or(HealthSettings {
+                enabled: true,
+                path: "/".into(),
+                expect: Expect::Ok2xx3xx,
+                timeout_secs: 60,
+            }),
+            domains: a.domains.clone(),
+            env_names: a.env.clone(),
+        }
+    }
+
+    #[test]
+    fn a_good_file_reads_into_checked_values() {
+        let a = first(GOOD);
+        assert_eq!((a.name.as_str(), a.port), ("web", 8080));
+        assert_eq!(a.domains, ["app.example.com"]);
+        assert_eq!(a.health.map(|h| h.expect), Some(Expect::Ok2xx));
+    }
+
+    #[test]
+    fn a_secret_value_cannot_enter_through_a_name_or_a_field() {
+        let with_value = GOOD.replace("\"DATABASE_URL\"", "\"DATABASE_URL=postgres://u:p@h/db\"");
+        assert_eq!(keys(&with_value), ["secrets.invalid.name"]);
+        let with_field = GOOD.replace(
+            "\"port\": 8080,",
+            "\"port\": 8080, \"env_values\": {\"A\": \"b\"},",
+        );
+        assert_eq!(keys(&with_field), ["workspace.err.json"]);
+        let digest = GOOD.replace("ghcr.io/acme/web\"", "ghcr.io/acme/web@sha256:aa\"");
+        assert_eq!(keys(&digest), ["workspace.err.image"]);
+    }
+
+    #[test]
+    fn every_problem_is_reported_with_its_place() {
+        let bad = r#"{"version":1,"apps":[
+          {"name":"Web","server":"","image":"x","port":0,"env":["a"],"domains":["not a host"]},
+          {"name":"web","server":"s","image":"ghcr.io/a/b","port":80,
+           "health":{"enabled":true,"path":"x","expect":"5xx","timeout_secs":0}}]}"#;
+        let Err(v) = parse(bad) else {
+            panic!("must be refused");
+        };
+        let at: Vec<&str> = v.iter().map(|i| i.at.as_str()).collect();
+        for want in [
+            "apps[0].name",
+            "apps[0].server",
+            "apps[0].port",
+            "apps[0].env[0]",
+            "apps[0].domains[0]",
+            "apps[1].health.path",
+            "apps[1].health.expect",
+            "apps[1].health.timeout_secs",
+        ] {
+            assert!(at.contains(&want), "{want} in {at:?}");
+        }
+    }
+
+    #[test]
+    fn the_shape_of_the_whole_file_is_checked_first() {
+        assert_eq!(keys("not json"), ["workspace.err.json"]);
+        assert_eq!(
+            keys(r#"{"version":2,"apps":[]}"#),
+            ["workspace.err.version"]
+        );
+        assert_eq!(
+            keys(r#"{"version":1,"apps":[],"extra":1}"#),
+            ["workspace.err.json"]
+        );
+        assert_eq!(keys(&" ".repeat(MAX_BYTES + 1)), ["workspace.err.too_big"]);
+        let twice = GOOD.replace(
+            "\"apps\": [{",
+            "\"apps\": [{\"name\":\"web\",\"server\":\"p\",\"image\":\"ghcr.io/a/b\",\"port\":1},{",
+        );
+        assert_eq!(keys(&twice), ["workspace.err.duplicate_app"]);
+    }
+
+    #[test]
+    fn a_missing_app_is_created_only_on_a_server_that_exists() {
+        let file = Workspace {
+            apps: vec![first(GOOD)],
+        };
+        let p = plan(&file, &["prod".to_owned()], &[]);
+        assert!(matches!(p.changes.as_slice(), [Change::CreateApp(a)] if a.name == "web"));
+        let p = plan(&file, &["other".to_owned()], &[]);
+        assert!(p.changes.is_empty());
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.kind == NoteKind::UnknownServer && n.detail == "prod")
+        );
+    }
+
+    #[test]
+    fn a_plan_over_matching_state_has_no_changes_and_notes_what_it_will_not_touch() {
+        let want = first(GOOD);
+        let file = Workspace {
+            apps: vec![want.clone()],
+        };
+        let mut have = panel_of(&want);
+        assert_eq!(
+            plan(&file, &["prod".into()], &[have.clone()]),
+            Plan::default()
+        );
+
+        have.image = "ghcr.io/acme/other".into();
+        have.port = 9090;
+        have.server = "elsewhere".into();
+        have.env_names = vec!["SESSION_KEY".into(), "EXTRA".into()];
+        have.domains = vec!["old.example.com".into()];
+        let p = plan(&file, &["prod".into()], &[have, panel_stray()]);
+        let kinds: Vec<NoteKind> = p.notes.iter().map(|n| n.kind).collect();
+        for k in [
+            NoteKind::ImageDiffers,
+            NoteKind::PortDiffers,
+            NoteKind::ServerDiffers,
+            NoteKind::EnvMissing,
+            NoteKind::EnvExtra,
+            NoteKind::DomainExtra,
+            NoteKind::NotInFile,
+        ] {
+            assert!(kinds.contains(&k), "{k:?}");
+        }
+        // Only the missing domain is a change: nothing else is applied to an existing app.
+        assert_eq!(
+            p.changes,
+            [Change::AddDomain {
+                app: "web".into(),
+                host: "app.example.com".into()
+            }]
+        );
+    }
+
+    fn panel_of_name(name: &str) -> PanelApp {
+        let mut a = panel_of(&first(GOOD));
+        a.name = name.into();
+        a
+    }
+
+    fn panel_stray() -> PanelApp {
+        panel_of_name("stray")
+    }
+
+    #[test]
+    fn different_health_settings_are_a_change_and_omitted_ones_are_left_alone() {
+        let want = first(GOOD);
+        let file = Workspace {
+            apps: vec![want.clone()],
+        };
+        let mut have = panel_of(&want);
+        have.health.timeout_secs = 5;
+        let p = plan(&file, &["prod".into()], &[have.clone()]);
+        assert!(matches!(p.changes.as_slice(), [Change::SetHealth { app, .. }] if app == "web"));
+        let mut no_health = want;
+        no_health.health = None;
+        let file = Workspace {
+            apps: vec![no_health],
+        };
+        assert!(plan(&file, &["prod".into()], &[have]).changes.is_empty());
+    }
+
+    #[test]
+    fn the_digest_follows_the_changes_and_nothing_else() {
+        let file = Workspace {
+            apps: vec![first(GOOD)],
+        };
+        let a = plan(&file, &["prod".into()], &[]);
+        let b = plan(&file, &["prod".into(), "x".into()], &[]);
+        assert_eq!(a.digest(), b.digest());
+        assert_eq!(a.digest().len(), 64);
+        assert_ne!(a.digest(), Plan::default().digest());
+        let mut c = file.clone();
+        c.apps[0].port = 9000;
+        assert_ne!(plan(&c, &["prod".into()], &[]).digest(), a.digest());
+    }
+
+    #[test]
+    fn parsing_never_panics_on_odd_input() {
+        for text in [
+            "",
+            "{",
+            "[]",
+            "null",
+            "\u{0}",
+            &"[".repeat(5000),
+            "{\"version\":1,\"apps\":[{}]}",
+        ] {
+            let _ = parse(text);
+        }
+    }
+
+    #[test]
+    fn every_workspace_key_is_translated() {
+        let (ar, en) = (
+            parse_catalog(AR_JSON).unwrap(),
+            parse_catalog(EN_JSON).unwrap(),
+        );
+        let notes = [
+            NoteKind::UnknownServer,
+            NoteKind::ServerDiffers,
+            NoteKind::ImageDiffers,
+            NoteKind::PortDiffers,
+            NoteKind::EnvMissing,
+            NoteKind::EnvExtra,
+            NoteKind::DomainExtra,
+            NoteKind::NotInFile,
+        ]
+        .map(NoteKind::label_key);
+        for k in ERROR_KEYS.iter().copied().chain(notes) {
+            assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
+        }
+    }
+}

@@ -104,6 +104,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         p("/maintenance"),
         p("/auto-rollback"),
         p("/deploy-policy"),
+        p("/scan-policy"),
         p("/builds/run"),
         p("/builds/settings"),
         p("/move"),
@@ -196,6 +197,7 @@ async fn every_page_that_is_not_named_safe_is_closed_to_a_limited_user() {
         "/home".to_owned(),
         "/apps/new".to_owned(),
         "/apps/import".to_owned(),
+        "/workspace".to_owned(),
         "/apps/templates".to_owned(),
         "/settings/appearance".to_owned(),
     ];
@@ -203,7 +205,14 @@ async fn every_page_that_is_not_named_safe_is_closed_to_a_limited_user() {
         let s = status(Role::Admin, AppScope::Only(vec![id]), get(&p)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
     }
-    for p in ["/apps/new", "/servers/new", "/alerts/test", "/users/invite"] {
+    for p in [
+        "/apps/new",
+        "/servers/new",
+        "/alerts/test",
+        "/users/invite",
+        "/workspace/plan",
+        "/workspace/apply",
+    ] {
         let s = status(Role::Admin, AppScope::Only(vec![id]), post(p)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
     }

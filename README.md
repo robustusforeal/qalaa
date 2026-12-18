@@ -87,6 +87,8 @@ More in [docs/DESIGN.md](docs/DESIGN.md) (Arabic) and [docs/threat-model.md](doc
 | 3 | Hardening: long real-world trial on a dedicated server, external security review |
 | 4 | Public announcement, one-line install, signed releases |
 
+Also planned or started, outside the phases: [workspace as code](docs/workspace.md) (a declarative file with a reviewed plan; plan and apply exist, deletion and export do not) and [image scanning before deploy](docs/image-scanning.md).
+
 ## Install
 
 > No signed release is published yet: the release pipeline is written but has not run on a real tag. These steps describe the first release.
