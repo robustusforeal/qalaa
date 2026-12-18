@@ -335,7 +335,14 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
              dockerfile_path = EXCLUDED.dockerfile_path,
              fetch_submodules = EXCLUDED.fetch_submodules,
              plan_install = EXCLUDED.plan_install, plan_build = EXCLUDED.plan_build,
-             plan_start = EXCLUDED.plan_start, updated_at = now()",
+             plan_start = EXCLUDED.plan_start,
+             detected_plan = CASE WHEN t.repo_url IS DISTINCT FROM EXCLUDED.repo_url
+                 OR t.branch IS DISTINCT FROM EXCLUDED.branch
+                 OR t.context_dir IS DISTINCT FROM EXCLUDED.context_dir
+                 OR t.dockerfile_path IS DISTINCT FROM EXCLUDED.dockerfile_path
+                 OR t.fetch_submodules IS DISTINCT FROM EXCLUDED.fetch_submodules
+                 THEN NULL ELSE t.detected_plan END,
+             updated_at = now()",
     )
     .bind(c.app)
     .bind(c.repo_url)
@@ -371,18 +378,18 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
 }
 
 /// Saves the plan detected for an app (a `build_source::SourcePlan` as JSON), so the page can
-/// show it. Nothing happens when the app has no build settings.
+/// show it. `false` when the app has no build settings (it may have been deleted meanwhile).
 pub async fn set_detected_plan(
     pool: &PgPool,
     app: Uuid,
     plan: &serde_json::Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE app_build_config SET detected_plan = $2 WHERE app_id = $1")
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query("UPDATE app_build_config SET detected_plan = $2 WHERE app_id = $1")
         .bind(app)
         .bind(plan)
         .execute(pool)
         .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
 }
 
 // ---- builds ----------------------------------------------------------------

@@ -373,6 +373,7 @@
   "builds.plan.no_builder": "The app has no valid builder server. Choose one in the build settings first.",
   "builds.plan.failed": "The branch could not be fetched or inspected on the builder.",
   "builds.plan.undetected": "No Dockerfile was found and the language could not be detected, or no start command could be found. Add a Dockerfile, or set the start command in the build settings.",
+  "builds.plan.need_start": "A language was detected but no start command could be found. Set the start command in the build settings, then build.",
   "builds.code.plan_failed": "No Dockerfile, and no build plan could be made from the source",
   "builds.code.source_failed": "The code could not be fetched",
   "builds.code.build_failed": "Building or pushing the image failed",

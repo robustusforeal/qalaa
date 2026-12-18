@@ -9,7 +9,7 @@ use qalaa_core::build::{
     validate_registry_user,
 };
 use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
-use qalaa_core::build_source::{MARK_DOCKERFILE, READ_FILES};
+use qalaa_core::build_source::{MARK_DOCKERFILE, PROBE_FILES, READ_FILES};
 use qalaa_core::deploy::Digest;
 
 use crate::cmd::{Start, quote};
@@ -118,7 +118,7 @@ pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
         url = quote(plan.repo_url.as_str()),
     ));
     if plan.fetch_submodules {
-        s.push_str(&submodule_step(&sha));
+        s.push_str(&submodule_step(Some(sha.as_str())));
     }
     s.push_str(&format!("echo \"checked out \"{sha}\" of \"{branch}\n"));
     Ok(Start { script: s, stdin })
@@ -142,8 +142,11 @@ const SUBMODULE_LINE_RE: &str = concat!(
 /// `GIT_SSH_COMMAND` already exported), one level deep. Every address in `.gitmodules` must
 /// pass `SUBMODULE_LINE_RE` and hold no `..` before anything is fetched; only the https and
 /// ssh transports are allowed at all, so `file:` and `ext::` cannot run. The outer commit is
-/// checked again afterwards.
-fn submodule_step(sha: &str) -> String {
+/// checked again afterwards (when its id is known: a shallow clone of a branch has none).
+fn submodule_step(sha: Option<&str>) -> String {
+    let verify = sha.map_or_else(String::new, |sha| {
+        format!("[ \"$(git rev-parse HEAD)\" = {sha} ]\n")
+    });
     format!(
         "if [ -f .gitmodules ]; then\n\
          git config -f .gitmodules --get-regexp '^submodule\\..*\\.url$' | while IFS= read -r l; do \
@@ -153,7 +156,7 @@ fn submodule_step(sha: &str) -> String {
          export GIT_ALLOW_PROTOCOL=https:ssh\n\
          git submodule sync -q\n\
          git submodule update -q --init --force\n\
-         [ \"$(git rev-parse HEAD)\" = {sha} ]\n\
+         {verify}\
          fi\n",
         re = quote(SUBMODULE_LINE_RE),
     )
@@ -166,16 +169,24 @@ fn submodule_step(sha: &str) -> String {
 /// build folder. The output is only parsed by the panel, never run.
 fn inspect_body(plan: &BuildPlan, dir: &str) -> Result<String, String> {
     let (ctx, file) = build_paths(plan)?;
-    let dockerfile = match (file.is_empty(), ctx.is_empty()) {
-        (false, _) => file.clone(),
-        (true, true) => "Dockerfile".to_owned(),
-        (true, false) => format!("{ctx}/Dockerfile"),
+    // Docker's default lookup also takes a lowercase `dockerfile`; a configured path is exact.
+    let dockerfiles = if !file.is_empty() {
+        vec![file.clone()]
+    } else if ctx.is_empty() {
+        vec!["Dockerfile".to_owned(), "dockerfile".to_owned()]
+    } else {
+        vec![format!("{ctx}/Dockerfile"), format!("{ctx}/dockerfile")]
     };
+    let found: Vec<String> = dockerfiles
+        .iter()
+        .map(|f| format!("[ -f {} ]", quote(f)))
+        .collect();
     let mut s = format!("cd {dir}\n");
-    s.push_str(&stay_inside(&[ctx.as_str(), file.as_str()]));
+    // A configured Dockerfile that does not exist is not an error here: detection follows.
+    s.push_str(&stay_inside(&[ctx.as_str()], &[file.as_str()]));
     s.push_str(&format!(
-        "if [ -f {} ]; then echo {MARK_DOCKERFILE}; exit 0; fi\n",
-        quote(&dockerfile)
+        "if {}; then echo {MARK_DOCKERFILE}; exit 0; fi\n",
+        found.join(" || ")
     ));
     if !ctx.is_empty() {
         s.push_str(&format!("cd {}\n", quote(&ctx)));
@@ -184,9 +195,15 @@ fn inspect_body(plan: &BuildPlan, dir: &str) -> Result<String, String> {
         "find . -maxdepth 2 -type f -not -path './.git/*' -not -path '*/node_modules/*' \
          | head -n 500 | sed 's|^\\./||; s/^/P /'\n",
     );
+    // The listing is capped, so the files detection depends on are tested one by one.
+    s.push_str(&format!(
+        "for f in {}; do if [ -f \"$f\" ]; then echo \"P $f\"; fi; done\n",
+        PROBE_FILES.join(" ")
+    ));
     s.push_str(&format!("for f in {}; do ", READ_FILES.join(" ")));
     s.push_str(
-        "if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then head -c 65536 \"$f\" | sed \"s/^/F $f:/\"; echo; fi; done\n",
+        "if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then \
+         if [ -s \"$f\" ]; then head -c 65536 \"$f\" | sed \"s/^/F $f:/\"; else echo \"F $f:\"; fi; echo; fi; done\n",
     );
     Ok(s)
 }
@@ -210,6 +227,10 @@ pub fn detect(plan: &BuildPlan) -> Result<Start, String> {
         quote(plan.branch.as_str()),
         quote(plan.repo_url.as_str()),
     ));
+    if plan.fetch_submodules {
+        s.push_str("cd \"$t/src\"\n");
+        s.push_str(&submodule_step(None));
+    }
     s.push_str(&inspect_body(plan, "\"$t/src\"")?);
     Ok(Start { script: s, stdin })
 }
@@ -223,6 +244,12 @@ pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
     // A Dockerfile the panel generated (no Dockerfile in the repository) is written next to
     // the other temporary files, outside the build context, and used with `-f`.
     let generated = plan.source.dockerfile.is_some();
+    // The repository's Dockerfile is not used then, so it need not exist.
+    let (must, may) = if generated {
+        ([ctx.as_str(), ""], [file.as_str()])
+    } else {
+        ([ctx.as_str(), file.as_str()], [""])
+    };
     if let Some(text) = &plan.source.dockerfile {
         s.push_str(&format!(
             "printf '%s' {} > \"$t/Dockerfile.qalaa\"\n",
@@ -234,7 +261,7 @@ pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
          docker build --pull -t {tag} {file_arg}{ctx_arg} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n\
          docker push {tag} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 8000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n",
         dir = src_dir(plan),
-        inside = stay_inside(&[ctx.as_str(), file.as_str()]),
+        inside = stay_inside(&must, &may),
         file_arg = if generated {
             "-f \"$t/Dockerfile.qalaa\" ".to_owned()
         } else if file.is_empty() {
@@ -261,22 +288,34 @@ fn build_paths(plan: &BuildPlan) -> Result<(String, String), String> {
 
 /// A script part that stops the build when one of the given paths, once symlinks are
 /// resolved, is not inside the repository: a link in the repository must not lead the build
-/// context to the builder's own files. Empty paths are skipped.
-fn stay_inside(paths: &[&str]) -> String {
-    let list: Vec<String> = paths
-        .iter()
-        .filter(|p| !p.is_empty())
-        .map(|p| quote(p))
-        .collect();
-    if list.is_empty() {
+/// context to the builder's own files. Empty paths are skipped. A path in `optional` that
+/// does not exist (not even as a link) is skipped too; an existing one is checked.
+fn stay_inside(required: &[&str], optional: &[&str]) -> String {
+    let list = |l: &[&str]| {
+        l.iter()
+            .filter(|p| !p.is_empty())
+            .map(|p| quote(p))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (req, opt) = (list(required), list(optional));
+    if req.is_empty() && opt.is_empty() {
         return String::new();
     }
-    format!(
-        "r=$(pwd -P)\n\
-         for p in {}; do c=$(realpath -e -- \"$p\" 2>/dev/null) && case \"$c\" in \"$r\"|\"$r\"/*) ;; *) false;; esac \
-         || {{ echo 'a build path leaves the repository' >&2; exit {EXIT_PATH_OUTSIDE}; }}; done\n",
-        list.join(" ")
-    )
+    let check = format!(
+        "c=$(realpath -e -- \"$p\" 2>/dev/null) && case \"$c\" in \"$r\"|\"$r\"/*) ;; *) false;; esac \
+         || {{ echo 'a build path leaves the repository' >&2; exit {EXIT_PATH_OUTSIDE}; }}"
+    );
+    let mut s = "r=$(pwd -P)\n".to_owned();
+    if !req.is_empty() {
+        s.push_str(&format!("for p in {req}; do {check}; done\n"));
+    }
+    if !opt.is_empty() {
+        s.push_str(&format!(
+            "for p in {opt}; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; {check}; done\n"
+        ));
+    }
+    s
 }
 
 /// The exit and log part shared by the scripts that run a command in a container with a
@@ -512,7 +551,9 @@ mod tests {
     #[test]
     fn inspect_prints_the_dockerfile_mark_or_a_listing_and_runs_nothing_from_the_repository() {
         let s = inspect(&plan()).unwrap().script;
-        assert!(s.contains("if [ -f 'Dockerfile' ]; then echo QALAA-DOCKERFILE; exit 0; fi"));
+        assert!(s.contains(
+            "if [ -f 'Dockerfile' ] || [ -f 'dockerfile' ]; then echo QALAA-DOCKERFILE; exit 0; fi"
+        ));
         assert!(s.contains("find . -maxdepth 2 -type f"));
         assert!(s.contains("[ ! -L \"$f\" ]") && s.contains("head -c 65536"));
         for f in qalaa_core::build_source::READ_FILES {
@@ -521,18 +562,66 @@ mod tests {
         let mut p = plan();
         p.context_dir = "svc".into();
         let s = inspect(&p).unwrap().script;
-        assert!(s.contains("if [ -f 'svc/Dockerfile' ]"));
+        assert!(s.contains("if [ -f 'svc/Dockerfile' ] || [ -f 'svc/dockerfile' ]"));
         assert!(s.contains("cd 'svc'\nfind"));
         assert!(s.find("realpath").unwrap() < s.find("find .").unwrap());
         p.dockerfile_path = "docker/Dockerfile.prod".into();
-        assert!(
-            inspect(&p)
-                .unwrap()
-                .script
-                .contains("if [ -f 'docker/Dockerfile.prod' ]")
-        );
+        let s = inspect(&p).unwrap().script;
+        // A configured path is exact (no lowercase twin), and it may be missing.
+        assert!(s.contains("if [ -f 'docker/Dockerfile.prod' ]; then echo"));
+        assert!(!s.contains("dockerfile'"));
+        assert!(s.contains(
+            "for p in 'docker/Dockerfile.prod'; do [ -e \"$p\" ] || [ -L \"$p\" ] || continue; c=$(realpath -e --"
+        ));
+        assert!(s.contains("for p in 'svc'; do c=$(realpath -e --"));
         p.context_dir = "../x".into();
         assert!(inspect(&p).is_err());
+    }
+
+    #[test]
+    fn inspect_tests_the_files_detection_needs_outside_the_capped_listing() {
+        let s = inspect(&plan()).unwrap().script;
+        let probe = s.find("if [ -f \"$f\" ]; then echo \"P $f\"; fi").unwrap();
+        assert!(s.find("head -n 500").unwrap() < probe);
+        for f in qalaa_core::build_source::PROBE_FILES {
+            assert!(s[..s.find("head -c 65536").unwrap()].contains(f), "{f}");
+        }
+        assert!(s.contains("public/index.php") && s.contains("yarn.lock"));
+        // An existing empty manifest still gives an `F name:` record.
+        assert!(s.contains("if [ -s \"$f\" ]; then head -c 65536"));
+        assert!(s.contains("else echo \"F $f:\"; fi"));
+    }
+
+    #[test]
+    fn a_missing_dockerfile_is_not_required_when_the_generated_one_is_used() {
+        let mut p = plan();
+        p.dockerfile_path = "docker/Dockerfile.prod".into();
+        p.source.dockerfile = Some("FROM scratch\n".into());
+        let b = build_push(&p).unwrap().script;
+        assert!(b.contains("continue; c=$(realpath -e --"));
+        assert!(!b.contains("for p in 'docker/Dockerfile.prod'; do c="));
+        // The repository's own Dockerfile stays checked and required.
+        p.source.dockerfile = None;
+        let b = build_push(&p).unwrap().script;
+        assert!(b.contains("for p in 'docker/Dockerfile.prod'; do c=$(realpath -e --"));
+        assert!(!b.contains("continue;"));
+    }
+
+    #[test]
+    fn detect_initialises_submodules_only_when_asked() {
+        let off = detect(&plan()).unwrap().script;
+        assert!(!off.contains("submodule update") && !off.contains(".gitmodules"));
+        let mut p = plan();
+        p.fetch_submodules = true;
+        let on = detect(&p).unwrap().script;
+        let clone = on.find("git clone -q --depth 1").unwrap();
+        let update = on.find("git submodule update -q --init --force").unwrap();
+        let find = on.find("find . -maxdepth 2").unwrap();
+        assert!(clone < update && update < find);
+        assert!(on.contains("cd \"$t/src\"\nif [ -f .gitmodules ]"));
+        assert!(on.contains("GIT_ALLOW_PROTOCOL=https:ssh") && on.contains("grep -Eq"));
+        // No commit is known in a shallow clone, so none is compared.
+        assert!(!on.contains("git rev-parse HEAD"));
     }
 
     #[test]

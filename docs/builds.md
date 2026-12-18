@@ -68,8 +68,8 @@ git push -> POST /hooks/git/<app>   (HMAC-SHA256, replay-safe, rate limited)
 ## Building without a Dockerfile
 
 A repository that has a Dockerfile keeps using it, exactly as described above. When the
-Dockerfile that the build would use (the *Dockerfile path*, or `Dockerfile` in the *Build
-folder*) is missing, Qalaa looks at the build folder instead, detects the language and makes
+Dockerfile that the build would use (the *Dockerfile path*, or `Dockerfile` or `dockerfile`
+in the *Build folder*) is missing, which includes a configured path that does not exist, Qalaa looks at the build folder instead, detects the language and makes
 a Dockerfile itself. The image then goes through the same build, push, check, migration
 dry-run and promote steps as any other.
 
@@ -106,11 +106,15 @@ binary to `/out/app`, because that is the file the final image runs.
 - The app runs as a non-root user: `node`, `www-data`, or a new `app` user (Python, Go),
   and `nginx` for the static image. The install and build steps run as root, so an app
   cannot write to its own folder at run time. Write to a volume instead.
-- `PORT` is set (3000 for Node.js, 8000 for Python, 8080 for the others) and the default
-  start commands listen on it. The app's internal port in Qalaa must be the same number.
-- `.git` is removed from the image. Other files in the build folder are copied, so a `.env`
-  file in the repository ends up in the image, as it would with a hand-written Dockerfile.
-  A static site publishes every file of its folder.
+- `PORT` is set (3000 for Node.js, 8000 for Python, 8080 for the others), but a command you
+  write yourself, or a `start` script of the repository, does not have to use it. Make the
+  app listen on the configured port, and set the app's internal port in Qalaa to the same
+  number.
+- `.git` is excluded from the image: the files are copied through a first build stage that
+  deletes it, so it is in no layer. The copied files are made readable for the non-root
+  user. Other files in the build folder are copied, so a `.env` file in the repository ends
+  up in the image, as it would with a hand-written Dockerfile. A static site publishes every
+  file of its folder.
 - Each command is written as a JSON string in the exec form (`RUN ["sh","-c","..."]`).
   A quote or backslash in a command is escaped and a line break is refused, so a command
   can never add a Dockerfile instruction of its own.

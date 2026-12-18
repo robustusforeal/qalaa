@@ -80,11 +80,36 @@ async fn settings_keep_clear_and_replace_the_sealed_secret_and_key() {
     );
     assert!(c.detected_plan.is_none());
     let detected = serde_json::json!({ "language": "node" });
-    builds::set_detected_plan(&pool, app, &detected)
-        .await
-        .unwrap();
+    assert!(
+        builds::set_detected_plan(&pool, app, &detected)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !builds::set_detected_plan(&pool, Uuid::new_v4(), &detected)
+            .await
+            .unwrap(),
+        "no settings, nothing saved"
+    );
     let c = builds::get_config(&pool, app).await.unwrap().unwrap();
-    assert_eq!(c.detected_plan, Some(detected));
+    assert_eq!(c.detected_plan, Some(detected.clone()));
+
+    // Only the command overrides changed: the detected plan stays. A source setting changed:
+    // it goes, because it describes another checkout.
+    let same = ConfigInput {
+        plan_start: "node other.js",
+        ..input(app, server, None, KeyChange::Keep, &checks)
+    };
+    builds::save_config(&pool, &same).await.unwrap();
+    let c2 = builds::get_config(&pool, app).await.unwrap().unwrap();
+    assert_eq!(c2.detected_plan, Some(detected));
+    let moved = ConfigInput {
+        context_dir: "services/api",
+        ..input(app, server, None, KeyChange::Keep, &checks)
+    };
+    builds::save_config(&pool, &moved).await.unwrap();
+    let c3 = builds::get_config(&pool, app).await.unwrap().unwrap();
+    assert!(c3.detected_plan.is_none());
     assert_eq!(
         builds::open_hook_secret(&vault(), app, &c.hook_secret_enc)
             .unwrap()

@@ -16,7 +16,7 @@ use qalaa_core::build::{
     parse_checks, parse_db_image, parse_repo_path, parse_timeout, validate_command,
     validate_hook_secret,
 };
-use qalaa_core::build_source::{self, Resolved, SourcePlan};
+use qalaa_core::build_source::{self, Inspected, Language, SourcePlan};
 use qalaa_core::builds::{self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, Saved};
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord};
@@ -555,6 +555,12 @@ fn plan_section(cx: &Ctx, app: &AppRecord, cfg: &BuildConfig, can_manage: bool) 
                     used.port.to_string()
                 ),
             ));
+            if used.language != Language::Static && used.start.is_empty() {
+                out.push_str(&format!(
+                    "<p class=\"sub\">{}</p>",
+                    esc(&t(l, "builds.plan.need_start"))
+                ));
+            }
         }
         (Some(v), None) if v["dockerfile"].as_bool() == Some(true) => {
             out.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.plan.dockerfile"))));
@@ -875,28 +881,36 @@ pub async fn detect_post(
             return refused(&cx, StatusCode::BAD_GATEWAY, "builds.plan.failed");
         }
     };
-    let (kept, summary) = match build_source::resolve(&out, &overrides_of(&cfg)) {
-        Ok(Resolved::Generated { detected, .. }) => (
-            serde_json::to_value(&detected).ok(),
-            detected.language.label(),
-        ),
-        Ok(Resolved::Dockerfile) => (
+    // A plan with no start command yet is still saved and shown: the page asks for one.
+    let (kept, summary) = match build_source::parse_inspect(&out) {
+        Inspected::Dockerfile => (
             Some(serde_json::json!({ "dockerfile": true })),
             "dockerfile",
         ),
-        Err(_) => {
-            return refused(
-                &cx,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "builds.plan.undetected",
-            );
-        }
+        Inspected::Source(listing) => match build_source::detect(&listing) {
+            Some(detected) => (
+                serde_json::to_value(&detected).ok(),
+                detected.language.label(),
+            ),
+            None => {
+                return refused(
+                    &cx,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "builds.plan.undetected",
+                );
+            }
+        },
     };
-    if let Some(json) = kept
-        && let Err(e) = builds::set_detected_plan(&st.pool, id, &json).await
-    {
-        tracing::error!("the detected plan was not saved: {e}");
-        return internal(cx.locale);
+    if let Some(json) = kept {
+        match builds::set_detected_plan(&st.pool, id, &json).await {
+            Ok(true) => {}
+            // The app, or its build settings, went away while the builder was looking.
+            Ok(false) => return not_found(cx.locale),
+            Err(e) => {
+                tracing::error!("the detected plan was not saved: {e}");
+                return internal(cx.locale);
+            }
+        }
     }
     audit(
         &st,

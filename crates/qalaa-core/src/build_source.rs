@@ -16,6 +16,25 @@ use serde::{Deserialize, Serialize};
 
 /// Printed by the inspect step when the repository has its own Dockerfile.
 pub const MARK_DOCKERFILE: &str = "QALAA-DOCKERFILE";
+/// Files whose presence detection depends on. The inspect step tests each with `[ -f ]` and
+/// prints a `P` line, so the 500-entry cap of the listing can never hide one of them.
+pub const PROBE_FILES: &[&str] = &[
+    "public/index.php",
+    "index.php",
+    "public/index.html",
+    "index.html",
+    "main.py",
+    "app.py",
+    "manage.py",
+    "index.js",
+    "server.js",
+    "app.js",
+    "main.go",
+    "go.mod",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
 /// The small files whose content the inspect step prints, from the build folder.
 pub const READ_FILES: &[&str] = &[
     "package.json",
@@ -465,6 +484,12 @@ fn root_ok(r: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)))
 }
 
+/// The folder is copied through a first stage so `.git` never reaches an image layer. The
+/// fetch step runs with `umask 077`, so the files are made readable for the non-root user
+/// of the final stage.
+const SRC_STAGE: &str =
+    "FROM alpine:3.20 AS src\nCOPY . /src\nRUN rm -rf /src/.git && chmod -R a+rX /src\n";
+
 /// The Dockerfile of a finished plan. Official base images with a pinned version; the
 /// process runs as a non-root user where the image has one to use. Refuses a plan whose
 /// parts are not safe to write into a Dockerfile.
@@ -488,8 +513,12 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
     let port = p.port;
     match p.language {
         Language::Node => {
-            let _ = write!(d, "FROM node:{}-slim\nWORKDIR /app\nCOPY . .\n", p.version);
-            d.push_str("RUN rm -rf .git\n");
+            d.push_str(SRC_STAGE);
+            let _ = write!(
+                d,
+                "FROM node:{}-slim\nWORKDIR /app\nCOPY --from=src /src/ /app/\n",
+                p.version
+            );
             steps(&mut d)?;
             let _ = write!(
                 d,
@@ -498,12 +527,12 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
             d.push_str(&exec_form("CMD", &p.start)?);
         }
         Language::Python => {
+            d.push_str(SRC_STAGE);
             let _ = write!(
                 d,
-                "FROM python:{}-slim\nWORKDIR /app\nENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\nCOPY . .\n",
+                "FROM python:{}-slim\nWORKDIR /app\nENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\nCOPY --from=src /src/ /app/\n",
                 p.version
             );
-            d.push_str("RUN rm -rf .git\n");
             steps(&mut d)?;
             let _ = write!(
                 d,
@@ -518,6 +547,8 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
                 p.version
             );
             steps(&mut d)?;
+            // The final image copies only this file, so it must be readable and runnable.
+            d.push_str("RUN chmod a+rx /out/app\n");
             let _ = write!(
                 d,
                 "FROM alpine:3.20\nRUN adduser -D -u 10001 app\nWORKDIR /app\nCOPY --from=build /out/app /app/app\nENV PORT={port}\nEXPOSE {port}\nUSER app\n"
@@ -525,11 +556,12 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
             d.push_str(&exec_form("CMD", &p.start)?);
         }
         Language::Php => {
+            d.push_str(SRC_STAGE);
             let _ = write!(
                 d,
                 "FROM php:{}-cli\nWORKDIR /app\n\
                  RUN apt-get update && apt-get install -y --no-install-recommends git unzip && rm -rf /var/lib/apt/lists/*\n\
-                 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer\nCOPY . .\nRUN rm -rf .git\n",
+                 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer\nCOPY --from=src /src/ /app/\n",
                 p.version
             );
             steps(&mut d)?;
@@ -537,11 +569,10 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
             d.push_str(&exec_form("CMD", &p.start)?);
         }
         Language::Static => {
-            // The folder is copied through a first stage so `.git` never reaches the image.
+            d.push_str(SRC_STAGE);
             let _ = write!(
                 d,
-                "FROM alpine:3.20 AS site\nCOPY . /src\nRUN rm -rf /src/.git\n\
-                 FROM nginxinc/nginx-unprivileged:{}-alpine\nCOPY --from=site /src/{}/ /usr/share/nginx/html/\nEXPOSE {port}\n",
+                "FROM nginxinc/nginx-unprivileged:{}-alpine\nCOPY --from=src /src/{}/ /usr/share/nginx/html/\nEXPOSE {port}\n",
                 p.version, p.root
             );
         }
@@ -748,6 +779,13 @@ mod tests {
         assert_eq!(l.files, ["package.json", "src/a.js"]);
         assert_eq!(l.contents.len(), 1);
         assert!(serde_json::from_str::<serde_json::Value>(&l.contents["package.json"]).is_ok());
+        // An existing empty manifest is an empty `F` record, so it is still found.
+        let Inspected::Source(e) = parse_inspect("P requirements.txt\nF requirements.txt:\n")
+        else {
+            panic!("a listing");
+        };
+        assert!(e.contents.contains_key("requirements.txt"));
+        assert_eq!(detect(&e).map(|p| p.language), Some(Language::Python));
         assert!(matches!(parse_inspect(""), Inspected::Dockerfile));
         assert!(matches!(
             parse_inspect(&format!("{MARK_DOCKERFILE}\n")),
@@ -783,7 +821,11 @@ mod tests {
         ))
         .unwrap();
         let d = render_dockerfile(&node).unwrap();
-        assert!(d.starts_with("FROM node:22-slim\n"));
+        // `.git` is dropped and the files made readable in a first stage, then copied over.
+        assert!(d.starts_with("FROM alpine:3.20 AS src\nCOPY . /src\n"));
+        assert!(d.contains("RUN rm -rf /src/.git && chmod -R a+rX /src\n"));
+        assert!(d.contains("FROM node:22-slim\nWORKDIR /app\nCOPY --from=src /src/ /app/\n"));
+        assert!(!d.contains("COPY . ."));
         assert!(d.contains("RUN [\"sh\",\"-c\",\"npm install\"]\n"));
         assert!(d.contains("USER node\n") && d.ends_with("CMD [\"sh\",\"-c\",\"npm start\"]\n"));
 
@@ -793,21 +835,27 @@ mod tests {
         ))
         .unwrap();
         let d = render_dockerfile(&py).unwrap();
-        assert!(d.starts_with("FROM python:3.12-slim\n") && d.contains("USER app\n"));
+        assert!(d.contains("FROM python:3.12-slim\n") && d.contains("USER app\n"));
+        assert!(d.contains("COPY --from=src /src/ /app/\n") && !d.contains("COPY . ."));
 
         let go = detect(&repo(&["go.mod"], &[("go.mod", "go 1.22\n")])).unwrap();
         let d = render_dockerfile(&go).unwrap();
         assert!(d.starts_with("FROM golang:1.22-alpine AS build\n"));
-        assert!(d.contains("FROM alpine:3.20\n") && d.contains("USER app\n"));
+        assert!(
+            d.contains("RUN chmod a+rx /out/app\nFROM alpine:3.20\n") && d.contains("USER app\n")
+        );
 
         let php = detect(&repo(&["composer.json"], &[("composer.json", "{}")])).unwrap();
         let d = render_dockerfile(&php).unwrap();
-        assert!(d.starts_with("FROM php:8.3-cli\n") && d.contains("USER www-data\n"));
+        assert!(d.contains("FROM php:8.3-cli\n") && d.contains("USER www-data\n"));
+        assert!(d.contains("chmod -R a+rX /src") && d.contains("COPY --from=src /src/ /app/\n"));
+        assert!(!d.contains("COPY . ."));
 
         let st = detect(&repo(&["public/index.html"], &[])).unwrap();
         let d = render_dockerfile(&st).unwrap();
         assert!(d.contains("nginx-unprivileged:1.27-alpine") && d.contains("/src/public/"));
-        assert!(d.contains("rm -rf /src/.git"));
+        assert!(d.contains("rm -rf /src/.git && chmod -R a+rX /src"));
+        assert!(d.contains("COPY --from=src /src/public/"));
     }
 
     /// The instructions a generated Dockerfile may contain, at the start of a line.
