@@ -20,7 +20,7 @@ const UP_LIMIT: Duration = Duration::from_secs(20 * 60);
 const STOP_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// End of the here-document. The checked file can not contain it (it is refused below).
-const EOF_MARK: &str = "QALAA_STACK_COMPOSE_EOF";
+const EOF_MARK: &str = "END_OF_QALAA_STACK_COMPOSE";
 
 pub struct StackUp<'a> {
     pub project: &'a str,
