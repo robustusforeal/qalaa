@@ -7,6 +7,10 @@ use super::content::{self, AppState};
 use super::wave::{self, Profile};
 use crate::monitor::{Entity, Sample};
 
+/// History may hold an outage in the first 90 minutes of a UTC day. Seeding inside that window
+/// made the newest sample "down", so the last two hours before `now` stay clear of outages.
+const OUTAGE_FREE_TAIL_SECS: i64 = 2 * 3600;
+
 /// One server with what runs on it.
 pub struct FleetServer {
     pub id: Uuid,
@@ -91,7 +95,8 @@ impl FleetServer {
     /// failed probes (`now` marks where it ends); the live feed (`history` false) never does.
     pub fn samples(&self, t: i64, history: bool, now: i64) -> Vec<Sample> {
         let mut out = Vec::new();
-        let up = !(history && wave::was_down(self.seed, t));
+        // The newest hours are never an outage, whatever the time of day the seed runs at.
+        let up = !(history && t < now - OUTAGE_FREE_TAIL_SECS && wave::was_down(self.seed, t));
         out.push(Sample {
             entity: Entity::Server,
             metric: "server_up",
@@ -188,6 +193,25 @@ mod tests {
                     if sm.entity == Entity::App(failed) {
                         assert_eq!(sm.value, 0.0);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_newest_history_sample_is_up_at_any_time_of_day() {
+        let (f, _) = fleet();
+        let day0 = 1_800_000_000 - 1_800_000_000 % 86_400;
+        for s in &f.servers {
+            for day in 0..400 {
+                for quarter in 0..96 {
+                    let now = day0 + day * 86_400 + quarter * 900;
+                    let up = s
+                        .samples(now, true, now)
+                        .into_iter()
+                        .find(|x| x.metric == "server_up")
+                        .map(|x| x.value);
+                    assert_eq!(up, Some(1.0), "day {day} quarter {quarter}");
                 }
             }
         }

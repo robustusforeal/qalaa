@@ -78,6 +78,46 @@ pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>, sqlx:
         .transpose()
 }
 
+/// The interface language code a user stored, or none when nothing is stored yet (or the
+/// user is gone).
+pub async fn user_language(pool: &PgPool, id: Uuid) -> Result<Option<String>, sqlx::Error> {
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT language FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.flatten())
+}
+
+/// Stores a language for a user. Last write wins; `code` is a code of the language table.
+pub async fn set_user_language(pool: &PgPool, id: Uuid, code: &str) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("UPDATE users SET language = $2 WHERE id = $1")
+        .bind(id)
+        .bind(code)
+        .execute(pool)
+        .await?
+        .rows_affected()
+        == 1)
+}
+
+/// Stores a language only when the user has none yet: a conditional update, so two requests
+/// racing at the first sign-in cannot overwrite a choice made in between.
+pub async fn set_user_language_if_unset(
+    pool: &PgPool,
+    id: Uuid,
+    code: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("UPDATE users SET language = $2 WHERE id = $1 AND language IS NULL")
+            .bind(id)
+            .bind(code)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            == 1,
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct UserListItem {
     pub id: Uuid,

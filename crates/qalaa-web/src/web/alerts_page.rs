@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
-use qalaa_core::i18n::{Locale, t};
+use qalaa_core::i18n::{Locale, REFERENCE, t};
 use qalaa_core::monitor::channels::{self, ChannelError, ChannelView, Kind};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::webhook::{check, parse_url};
@@ -22,6 +22,7 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{alert, esc, field, form, page, redirect, submit, submit_danger};
+use super::lang_switch;
 use super::monitor_notify::{Hook, SystemResolver, new_secret_hex, send_channel_test, send_test};
 use super::state::AppState;
 
@@ -90,6 +91,11 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
             "required autocomplete=\"off\"",
         ));
     }
+    inner.push_str(&format!(
+        "<p><label>{}<br><select name=\"language\">{}</select></label></p>",
+        esc(&t(l, "channel.language")),
+        lang_switch::options(current.map_or(REFERENCE, |v| v.language))
+    ));
     inner.push_str(&format!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> {}</label></p>",
         if current.is_none_or(|v| v.enabled) {
@@ -438,6 +444,8 @@ pub struct ChannelForm {
     chat_id: String,
     #[serde(default)]
     enabled: Option<String>,
+    #[serde(default)]
+    language: String,
 }
 
 pub async fn channel_post(
@@ -493,9 +501,14 @@ pub async fn channel_post(
         )
         .await;
     }
+    let language = Locale::from_code(f.language.trim()).unwrap_or(REFERENCE);
     let enabled = f.enabled.is_some();
     let new_secret = (!secret.is_empty()).then_some(secret);
-    match channels::put(&st.pool, &st.vault, kind, new_secret, chat, enabled).await {
+    match channels::put(
+        &st.pool, &st.vault, kind, new_secret, chat, enabled, language,
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => return internal(cx.locale),
         Err(e) => {
@@ -509,7 +522,11 @@ pub async fn channel_post(
         actions::CHANNEL_SET,
         &format!("alert-channel:{}", kind.as_str()),
         Outcome::Success,
-        serde_json::json!({ "enabled": enabled, "secret_changed": new_secret.is_some() }),
+        serde_json::json!({
+            "enabled": enabled,
+            "secret_changed": new_secret.is_some(),
+            "language": language.code(),
+        }),
     )
     .await;
     redirect("/alerts")

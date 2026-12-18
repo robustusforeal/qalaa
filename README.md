@@ -127,6 +127,7 @@ Optional email alert (one mail when a deploy or rollback fails, at most one per 
 | `QALAA_ALERT_TO` | Recipients, separated by commas. Alerts stay off unless both this and the URL are set. |
 | `QALAA_ALERT_FROM` | Optional sender address. Defaults to the first recipient. |
 | `QALAA_PUBLIC_URL` | Optional address of the panel, such as `https://qalaa.example.com`, used for the link in the mail. |
+| `QALAA_ALERT_LANG` | Optional language code of alert mail, `ar` (default) or `en`. |
 
 The Owner can send a test alert from the Alerts page.
 

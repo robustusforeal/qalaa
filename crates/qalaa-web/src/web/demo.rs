@@ -96,7 +96,7 @@ pub async fn gate_mw(State(st): State<AppState>, req: Request, next: Next) -> Re
             .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         return r;
     }
-    let (locale, _) = locale_of(req.headers(), req.uri().query());
+    let (locale, _) = locale_of(req.headers(), req.uri().query(), None);
     if refuses(req.method(), req.uri().path()) {
         return refusal(locale, req.uri().path());
     }

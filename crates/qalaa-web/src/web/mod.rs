@@ -33,6 +33,7 @@ mod import;
 mod jobs;
 mod key_rotate;
 mod lang_switch;
+mod language_page;
 mod limits;
 mod logs;
 mod logs_search;
@@ -180,6 +181,7 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/import", get(import::get).post(import::preview_post))
         .route("/apps/import/apply", post(import::apply_post))
         .route("/apps/templates", get(templates::list_get))
+        .route("/apps/templates/{id}", get(templates::detail_get))
         .route("/apps/{id}", get(apps::detail_get))
         .route("/apps/logs.js", get(logs::script_get))
         .route("/sidebar.js", get(sidebar::script_get))
@@ -340,6 +342,10 @@ pub fn routes() -> Router<AppState> {
             post(sessions::end_others_post),
         )
         .route("/settings/sessions/{handle}/end", post(sessions::end_post))
+        .route(
+            "/settings/language",
+            get(language_page::get).post(language_page::post),
+        )
         .route(
             "/settings/password",
             get(password_change::get).post(password_change::post),

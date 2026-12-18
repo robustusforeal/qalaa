@@ -157,7 +157,7 @@ pub async fn send_webhook(st: &AppState, ev: &AlertEvent<'_>) -> Hook {
 }
 
 async fn send_channel(c: &ChannelConfig, ev: &AlertEvent<'_>) -> Hook {
-    match channels::request(c.kind, &c.secret, &c.chat_id, ev) {
+    match channels::request(c.kind, &c.secret, &c.chat_id, c.language, ev) {
         Ok(r) => match post_json(&r.url, &[], r.body).await {
             Ok(()) => Hook::Sent,
             Err(e) => Hook::Failed(e),
@@ -457,6 +457,7 @@ mod tests {
                 secret: secret.to_owned(),
                 chat_id: String::new(),
                 enabled: true,
+                language: qalaa_core::i18n::Locale::En,
             };
             match send_channel(&c, &test_event()).await {
                 Hook::Failed(e) => assert!(!e.contains("SECRETPART") && !e.contains("://")),

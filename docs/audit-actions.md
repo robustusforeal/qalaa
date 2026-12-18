@@ -42,6 +42,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `user.disable` | A user was disabled. |
 | `user.enable` | A user was enabled. |
 | `user.password_change` | A password was changed. |
+| `user.language_set` | A user saved the interface language of their account. |
 | `user.2fa_reset` | A second factor was reset. |
 | `user.recover_enrol` | A user enrolled again with a recovery step. |
 | `2fa.enrol` | A user enrolled a second factor. |

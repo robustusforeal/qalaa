@@ -336,6 +336,7 @@ async fn viewer_gets_403_on_every_write() {
         "/servers/new",
         "/apps/new",
         "/apps/templates",
+        "/apps/templates/whoami",
         "/apps/new?template=whoami",
     ] {
         assert_eq!(
@@ -648,6 +649,76 @@ async fn admin_sees_the_template_list_with_links_to_the_prefilled_form() {
         .unwrap();
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("/apps/new?template=whoami") && html.contains("traefik/whoami"));
+}
+
+async fn admin_page(uri: &str) -> (StatusCode, String) {
+    let res = as_role(Role::Admin)
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn any_signed_in_role_can_open_the_language_page() {
+    for role in [Role::Viewer, Role::Admin, Role::Owner] {
+        let res = as_role(role)
+            .oneshot(
+                Request::get("/settings/language")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            html.contains("name=\"language\"") && html.contains("action=\"/settings/language\"")
+        );
+        for l in Locale::ALL {
+            assert!(html.contains(&format!("<option value=\"{}\"", l.code())));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_store_filters_by_search_text_and_category() {
+    let (s, html) = admin_page("/apps/templates?q=grafana").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("/apps/new?template=grafana") && !html.contains("template=whoami"));
+    // The databases are not apps of a category: a category filter hides them.
+    let (_, html) = admin_page("/apps/templates?category=cms").await;
+    assert!(html.contains("template=ghost") && html.contains("template=wordpress"));
+    assert!(!html.contains("template=grafana") && !html.contains("/databases/new"));
+    let (_, html) = admin_page("/apps/templates?q=zzzz-no-such-app").await;
+    assert!(!html.contains("/apps/new?template="));
+    // The text is escaped, not echoed raw.
+    let (_, html) = admin_page("/apps/templates?q=%22%3Cscript%3E").await;
+    assert!(!html.contains("<script>") && html.contains("&lt;script&gt;"));
+}
+
+#[tokio::test]
+async fn the_info_page_of_an_app_shows_its_facts_and_links_to_the_install_form() {
+    let (s, html) = admin_page("/apps/templates/umami").await;
+    assert_eq!(s, StatusCode::OK);
+    for want in [
+        "ghcr.io/umami-software/umami:postgresql-v2.20.2",
+        "https://github.com/umami-software/umami",
+        "MIT",
+        "DATABASE_URL",
+        "/apps/new?template=umami",
+    ] {
+        assert!(html.contains(want), "{want}");
+    }
+    let (s, _) = admin_page("/apps/templates/no-such-app").await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

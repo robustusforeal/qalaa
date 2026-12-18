@@ -72,6 +72,9 @@ A pull request that adds an exception without a reason is not merged.
 - Write a test with the change. Security-relevant behavior (refusals, audit, redaction) needs a test that fails on the old code.
 - Keep files small and focused, prefer immutable data, avoid `unwrap` and `expect` outside tests.
 
+## Adding an app to the store
+
+An app is one entry in `TEMPLATES` in `crates/qalaa-core/src/templates.rs`. Give it a pinned version tag (never `latest`), the port and health path, the upstream project page and license, its minimum memory and disk, and a category. Write the description under `template.<id>.desc` in both `en.json` and `ar.json`. Mark every password or key as `Secret` (the operator types it) or `Generated` (Qalaa creates it); never give a secret a default. Data that must survive a deploy goes in a named volume, never a host path. Apps that need a command line or a privileged mode do not fit the store. The tests in that file check each entry, so a bad one fails CI.
 ## Commit messages
 
 `type: description`, where type is one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`.

@@ -284,18 +284,16 @@ fn template_notes(l: Locale, tpl: &Template) -> String {
     format!(
         "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}{volume_note}",
         esc(tpl.name),
-        esc(desc(l, tpl)),
+        esc(&desc(l, tpl)),
         esc(&t(l, "templates.hint")),
         esc(tpl.repo),
         esc(tpl.tag),
     )
 }
 
-pub(super) fn desc(l: Locale, tpl: &Template) -> &'static str {
-    match l {
-        Locale::Ar => tpl.desc_ar,
-        Locale::En => tpl.desc_en,
-    }
+/// The description of a template, from the catalog of the page language.
+pub(super) fn desc(l: Locale, tpl: &Template) -> String {
+    t(l, tpl.desc_key)
 }
 
 #[derive(Deserialize)]
