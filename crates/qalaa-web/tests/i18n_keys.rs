@@ -107,6 +107,7 @@ const DYNAMIC_PREFIXES: &[&str] = &[
     "security.unknown.",
     "sessions.",
     "template.",
+    "update.code.",
     "usage.range.",
 ];
 

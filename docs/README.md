@@ -30,6 +30,8 @@ Every page in this folder is listed once below. The pages are in English, except
 | [templates.md](templates.md) | One-click templates. |
 | [import.md](import.md) | Import apps from another panel. |
 | [moving-apps.md](moving-apps.md) | Move an app to another server. |
+| [projects.md](projects.md) | Projects with staging and production environments, and promotion. |
+| [self-update.md](self-update.md) | Update the panel from its own page. |
 | [recovery.md](recovery.md) | Recover a lost server. |
 | [backups.md](backups.md) | Scheduled backups, restore drills, the audit export and the panel's own database. |
 | [monitoring.md](monitoring.md) | Monitoring, alerts and the container terminal. |

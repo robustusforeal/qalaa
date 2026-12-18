@@ -319,6 +319,21 @@ async fn viewer_gets_403_on_every_write() {
         (format!("/servers/{id}/builder"), "on=1".to_owned()),
         ("/registries".to_owned(), "host=ghcr.io".to_owned()),
         (format!("/registries/{id}/delete"), String::new()),
+        ("/projects".to_owned(), "name=shop".to_owned()),
+        (format!("/projects/{id}/environments"), "name=qa".to_owned()),
+        (
+            format!("/projects/{id}/assign"),
+            format!("app={id}&environment={id}"),
+        ),
+        (
+            format!("/apps/{id}/promote"),
+            format!("target={id}&key=abcdefgh&confirm=yes"),
+        ),
+        ("/settings/update".to_owned(), "prereleases=yes".to_owned()),
+        (
+            "/settings/update/apply".to_owned(),
+            "tag=v9.9.9&confirm=yes".to_owned(),
+        ),
         ("/servers/key/new".to_owned(), "confirm=yes".to_owned()),
         ("/servers/key/test".to_owned(), String::new()),
         ("/servers/key/switch".to_owned(), "force=yes".to_owned()),
@@ -476,6 +491,41 @@ async fn every_role_may_read_the_build_pages_and_the_registry_list() {
 }
 
 #[tokio::test]
+async fn only_the_owner_reaches_the_panel_update() {
+    for role in [Role::Admin, Role::Viewer] {
+        let get = Request::get("/settings/update")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(status(as_role(role), get).await, StatusCode::FORBIDDEN);
+        for (path, body) in [
+            ("/settings/update", "prereleases=yes"),
+            ("/settings/update/apply", "tag=v9.9.9&confirm=yes"),
+        ] {
+            assert_eq!(
+                status(as_role(role), post(path, body)).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_role_may_read_the_projects_pages() {
+    let id = Uuid::new_v4();
+    for role in [Role::Viewer, Role::Admin, Role::Owner] {
+        for path in ["/projects".to_owned(), format!("/projects/{id}")] {
+            let req = Request::get(&path).body(Body::empty()).unwrap();
+            assert_ne!(
+                status(as_role(role), req).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_the_owner_reaches_user_management() {
     let get = || Request::get("/users").body(Body::empty()).unwrap();
     assert_eq!(
@@ -510,6 +560,12 @@ async fn admin_changes_secrets_but_only_the_owner_reaches_the_alert_test() {
             format!("/apps/{id}/rollback"),
             format!("deployment={id}&key=abcdefgh"),
         ),
+        (
+            format!("/apps/{id}/promote"),
+            format!("target={id}&key=abcdefgh&confirm=yes"),
+        ),
+        ("/projects".to_owned(), "name=shop".to_owned()),
+        (format!("/projects/{id}/environments"), "name=qa".to_owned()),
     ] {
         assert_ne!(
             status(as_role(Role::Admin), post(&path, &body)).await,

@@ -34,6 +34,7 @@ Logs are closed to the Viewer because an app can print secrets into them. Deploy
 ## Extra rules on top of the table
 
 - **Terminal.** The Owner also needs a recent confirmation: a second-factor code or the password, at most 5 minutes old. This applies to the terminal pages, the recordings and the WebSocket upgrade (`terminal::guard`). See [monitoring.md](monitoring.md).
+- **Panel update.** `ManageUpdates` is Owner only: it replaces the program that runs everything else. See [self-update.md](self-update.md). Promoting an app between environments needs `ManageApps`, like a deploy. See [projects.md](projects.md).
 - **Restore.** `RestoreBackups` is Owner only, and the restore page asks for the same recent confirmation as the terminal. See [backups.md](backups.md).
 - **API tokens.** An Admin sees and revokes only their own tokens. The Owner sees and revokes all of them. A token never has a role higher than the person who created it, and at use time it has the lower of its own role and its creator's current role. See [api.md](api.md#tokens).
 - **App limit.** A user or token can be limited to chosen apps, on top of the role. See [app-permissions.md](app-permissions.md).

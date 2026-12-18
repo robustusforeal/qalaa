@@ -1,0 +1,192 @@
+#!/bin/sh
+# Host-side updater of the Qalaa panel. systemd runs it as root when the panel writes an
+# update request (docs/self-update.md). It never trusts the request: every field is checked
+# again, the archive is verified against the release checksum list, the database is backed
+# up first, and the old program is put back if the new one does not answer its health check.
+#
+#   sh scripts/qalaa-self-update.sh
+#
+# Settings (environment, all optional):
+#   QALAA_UPDATE_DIR         where the panel writes "request"      (/var/lib/qalaa/update)
+#   QALAA_UPDATE_RESULT_DIR  root-owned: "result", "backups"       (/var/lib/qalaa-update)
+#   QALAA_ENV_FILE           the panel's environment file          (/etc/qalaa/qalaa.env)
+#   QALAA_BIN_DIR            where qalaa-web is installed          (/usr/local/bin)
+#   QALAA_SERVICE            the systemd unit of the panel         (qalaa)
+set -eu
+umask 077
+
+REQ_DIR="${QALAA_UPDATE_DIR:-/var/lib/qalaa/update}"
+OUT_DIR="${QALAA_UPDATE_RESULT_DIR:-/var/lib/qalaa-update}"
+ENV_FILE="${QALAA_ENV_FILE:-/etc/qalaa/qalaa.env}"
+BIN_DIR="${QALAA_BIN_DIR:-/usr/local/bin}"
+SERVICE="${QALAA_SERVICE:-qalaa}"
+BASE="https://github.com/robustusforeal/qalaa/releases/download"
+HEALTH_TRIES=30
+
+NIL_ID=00000000-0000-0000-0000-000000000000
+ID=$NIL_ID
+VERSION=0.0.0
+BACKUP=""
+WORK=""
+
+cleanup() {
+  if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+
+# write_result <succeeded|failed|rolled_back> <code>
+write_result() {
+  tmp="$OUT_DIR/result-new"
+  rm -f "$tmp"
+  printf 'id=%s\nstatus=%s\nversion=%s\ncode=%s\nbackup=%s\nfinished=%s\n' \
+    "$ID" "$1" "$VERSION" "$2" "$BACKUP" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$OUT_DIR/result"
+}
+
+# fail <code>: the update did not happen and nothing was changed
+fail() {
+  write_result failed "$1"
+  echo "update failed: $1" >&2
+  exit 1
+}
+
+# env_value <NAME>: the last NAME=value line of the env file, without quotes
+env_value() {
+  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+
+healthy() {
+  bind="$(env_value QALAA_BIND)"
+  i=0
+  while [ "$i" -lt "$HEALTH_TRIES" ]; do
+    if QALAA_BIND="${bind:-127.0.0.1:3000}" "$BIN_DIR/qalaa-web" --healthcheck >/dev/null 2>&1; then
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 2
+  done
+  return 1
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "run as root" >&2
+  exit 1
+fi
+mkdir -p "$OUT_DIR/backups"
+chmod 755 "$OUT_DIR"
+
+REQ="$REQ_DIR/request"
+if [ ! -f "$REQ" ] || [ -L "$REQ" ]; then
+  # nothing to do, or something that is not a plain file: never follow it
+  rm -f "$REQ"
+  exit 0
+fi
+TEXT="$(head -c 2048 "$REQ")"
+rm -f "$REQ"
+
+REQ_ID="" REQ_TAG="" REQ_VERSION="" REQ_ASSET="" REQ_SHA=""
+while IFS='=' read -r key value; do
+  case "$key" in
+    id) REQ_ID="$value" ;;
+    tag) REQ_TAG="$value" ;;
+    version) REQ_VERSION="$value" ;;
+    asset) REQ_ASSET="$value" ;;
+    sha256) REQ_SHA="$value" ;;
+    *) ;;
+  esac
+done <<EOF
+$TEXT
+EOF
+
+if printf '%s' "$REQ_ID" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+  ID="$REQ_ID"
+fi
+if printf '%s' "$REQ_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+  VERSION="$REQ_VERSION"
+else
+  fail request_invalid
+fi
+
+case "$(uname -m)" in
+  x86_64 | amd64) ARCH=x86_64 ;;
+  aarch64 | arm64) ARCH=aarch64 ;;
+  *) fail request_invalid ;;
+esac
+EXPECTED_ASSET="qalaa-$VERSION-linux-$ARCH.tar.gz"
+if [ "$ID" = "$NIL_ID" ] || [ "$REQ_TAG" != "v$VERSION" ] || [ "$REQ_ASSET" != "$EXPECTED_ASSET" ] ||
+  ! printf '%s' "$REQ_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
+  fail request_invalid
+fi
+
+CURRENT="$("$BIN_DIR/qalaa-web" --version 2>/dev/null | awk '{print $2}')"
+if [ "$CURRENT" = "$VERSION" ]; then
+  fail not_newer
+fi
+
+# 1. back up the database before anything else changes
+DB_URL="$(env_value QALAA_DATABASE_URL)"
+if [ -z "$DB_URL" ]; then
+  DB_FILE="$(env_value QALAA_DATABASE_URL_FILE)"
+  if [ -n "$DB_FILE" ] && [ -f "$DB_FILE" ]; then DB_URL="$(head -n 1 "$DB_FILE")"; fi
+fi
+[ -n "$DB_URL" ] || fail backup_failed
+BACKUP="$OUT_DIR/backups/qalaa-$(date -u +%Y%m%dT%H%M%SZ)-before-$VERSION.dump"
+if ! pg_dump --format=custom --file "$BACKUP" "$DB_URL" 2>/dev/null; then
+  rm -f "$BACKUP"
+  BACKUP=""
+  fail backup_failed
+fi
+chmod 600 "$BACKUP"
+
+# 2. download and verify: the sums must agree with the request and with the release list
+WORK="$(mktemp -d)"
+curl -fsSL --proto '=https' --tlsv1.2 --max-time 600 -o "$WORK/archive" \
+  "$BASE/$REQ_TAG/$EXPECTED_ASSET" || fail download_failed
+curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$WORK/sums" \
+  "$BASE/$REQ_TAG/SHA256SUMS" || fail download_failed
+LISTED="$(awk -v f="$EXPECTED_ASSET" '$2 == f || $2 == "*" f {print $1; exit}' "$WORK/sums")"
+[ -n "$LISTED" ] || fail checksum_missing
+ACTUAL="$(sha256sum "$WORK/archive" | awk '{print $1}')"
+if [ "$ACTUAL" != "$REQ_SHA" ] || [ "$ACTUAL" != "$LISTED" ]; then
+  fail checksum_mismatch
+fi
+
+# 3. unpack and try the new program before it replaces anything
+mkdir "$WORK/x"
+tar -xzf "$WORK/archive" -C "$WORK/x" || fail unpack_failed
+NEW="$WORK/x/qalaa-$VERSION-linux-$ARCH"
+[ -x "$NEW/qalaa-web" ] || fail unpack_failed
+[ "$("$NEW/qalaa-web" --version 2>/dev/null | awk '{print $2}')" = "$VERSION" ] || fail unpack_failed
+
+# 4. keep the old programs, then put the new ones in place with an atomic rename each
+PREV="$WORK/previous"
+mkdir "$PREV"
+for name in qalaa-web qalaa-proxy; do
+  if [ -f "$BIN_DIR/$name" ]; then cp -p "$BIN_DIR/$name" "$PREV/$name" || fail install_failed; fi
+done
+for name in qalaa-web qalaa-proxy; do
+  if [ -f "$PREV/$name" ] && [ -f "$NEW/$name" ]; then
+    install -m 0755 "$NEW/$name" "$BIN_DIR/$name-new" || fail install_failed
+    mv -f "$BIN_DIR/$name-new" "$BIN_DIR/$name" || fail install_failed
+  fi
+done
+
+# 5. restart and check; go back to the old programs when the new one is not healthy
+systemctl restart "$SERVICE" || true
+if healthy; then
+  write_result succeeded ok
+  exit 0
+fi
+for name in qalaa-web qalaa-proxy; do
+  if [ -f "$PREV/$name" ]; then
+    install -m 0755 "$PREV/$name" "$BIN_DIR/$name-new" && mv -f "$BIN_DIR/$name-new" "$BIN_DIR/$name"
+  fi
+done
+systemctl restart "$SERVICE" || true
+if healthy; then
+  write_result rolled_back health_failed_rolled_back
+else
+  write_result failed health_failed_rollback_failed
+fi
+exit 1
