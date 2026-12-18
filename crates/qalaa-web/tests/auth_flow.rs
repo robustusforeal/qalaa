@@ -539,6 +539,40 @@ async fn logout_revokes_the_session_and_actions_are_audited() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_language_switch_replaces_the_saved_one_and_is_audited_once() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "lena", Role::Owner).await;
+    assert!(store::set_user_language(&e.pool, id, "ar").await.unwrap());
+    let mut c = full_login(&e, "lena", &secret).await;
+    let rows = || async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT actor_id, resource, detail->>'language' FROM audit_log
+              WHERE action = 'user.language_set' AND actor_id = $1",
+        )
+        .bind(id.to_string())
+        .fetch_all(&e.pool)
+        .await
+        .unwrap()
+    };
+    assert!(rows().await.is_empty());
+
+    assert_eq!(c.get("/?lang=en").await.status, StatusCode::OK);
+    assert_eq!(
+        store::user_language(&e.pool, id).await.unwrap().as_deref(),
+        Some("en")
+    );
+    assert_eq!(
+        rows().await,
+        vec![(id.to_string(), format!("user:{id}"), "en".to_owned())]
+    );
+
+    // The same choice again changes nothing and adds no row.
+    assert_eq!(c.get("/?lang=en").await.status, StatusCode::OK);
+    assert_eq!(rows().await.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn a_totp_code_cannot_be_replayed_and_recovery_codes_work_once() {
     let e = env().await;
     let (id, secret) = make_user(&e, "dave", Role::Admin).await;
