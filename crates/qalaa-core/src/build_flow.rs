@@ -637,6 +637,7 @@ mod tests {
             host.calls(),
             [
                 "fetch",
+                "inspect",
                 "build",
                 "check0",
                 "check1",
@@ -711,7 +712,7 @@ mod tests {
         let out = run(&host, &dep, &plan(&["t1"], true, true)).await;
         assert_eq!(out.result, Err(Failure::Build));
         assert_eq!(out.pushed, None);
-        assert_eq!(host.calls(), ["fetch", "build", "cleanup"]);
+        assert_eq!(host.calls(), ["fetch", "inspect", "build", "cleanup"]);
         assert!(dep.calls().is_empty());
     }
 
