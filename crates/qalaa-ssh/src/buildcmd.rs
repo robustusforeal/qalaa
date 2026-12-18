@@ -492,13 +492,12 @@ mod tests {
         let text = "FROM node:22-slim\nRUN [\"sh\",\"-c\",\"echo 'hi' && $(id)\"]\n";
         p.source.dockerfile = Some(text.into());
         let b = build_push(&p).unwrap().script;
-        let head = b.lines().find(|l| l.starts_with("printf '%s' ")).unwrap();
-        assert_eq!(b.matches("printf '%s' ").count(), 1);
         // The text is several lines, so read the word from the whole script, not the line.
-        let start = b.find("printf '%s' ").unwrap() + "printf '%s' ".len();
+        // The prelude has a `printf '%s'` of its own, so take the one just before the target.
+        assert_eq!(b.matches(" > \"$t/Dockerfile.qalaa\"").count(), 1);
         let end = b.find(" > \"$t/Dockerfile.qalaa\"").unwrap();
+        let start = b[..end].rfind("printf '%s' ").unwrap() + "printf '%s' ".len();
         assert_eq!(unquote(&b[start..end]).as_deref(), Some(text));
-        assert!(head.starts_with("printf"));
         assert!(b.contains("-f \"$t/Dockerfile.qalaa\" . >"));
         assert!(b.find("Dockerfile.qalaa").unwrap() < b.find("docker build").unwrap());
         // Without one, nothing about it is in the script.
