@@ -946,6 +946,22 @@ volumes:
     }
 
     #[test]
+    fn alias_bombs_and_deep_nesting_are_refused_by_the_parser() {
+        // Each level repeats the one before nine times: far past the parser's limit on
+        // repeated aliases while the text itself stays tiny.
+        let mut bomb = String::from("a: &a [x,x,x,x,x,x,x,x,x]\n");
+        for i in 1..12 {
+            let prev = (b'a' + i - 1) as char;
+            let cur = (b'a' + i) as char;
+            bomb.push_str(&format!("{cur}: &{cur} [*{prev},*{prev},*{prev},*{prev},*{prev},*{prev},*{prev},*{prev},*{prev}]\n"));
+        }
+        assert!(bomb.len() < MAX_BYTES);
+        assert_eq!(refused(&bomb).key, "stack.refused.yaml");
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        assert_eq!(refused(&deep).key, "stack.refused.yaml");
+    }
+
+    #[test]
     fn shape_size_and_names_are_checked() {
         assert_eq!(refused("- a").key, "stack.refused.shape");
         assert_eq!(refused("services: [").key, "stack.refused.yaml");
