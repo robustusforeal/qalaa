@@ -39,6 +39,9 @@ pub enum Action {
     ManageDeployPolicy,
     /// Sign-in with an OpenID Connect provider: provider, secret, domains, roles. Owner only.
     ManageOidc,
+    /// The panel's own update check and update request. Owner only: it replaces the program
+    /// that runs everything else.
+    ManageUpdates,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -63,7 +66,9 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewLogs => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAppearance => matches!(role, Role::Owner),
         Action::ManageTokens => matches!(role, Role::Owner | Role::Admin),
-        Action::ManageDeployPolicy | Action::ManageOidc => matches!(role, Role::Owner),
+        Action::ManageDeployPolicy | Action::ManageOidc | Action::ManageUpdates => {
+            matches!(role, Role::Owner)
+        }
     }
 }
 
@@ -78,6 +83,13 @@ pub fn require(role: Role, action: Action) -> Result<(), Forbidden> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_owner_updates_the_panel() {
+        assert!(require(Role::Owner, Action::ManageUpdates).is_ok());
+        assert_eq!(require(Role::Admin, Action::ManageUpdates), Err(Forbidden));
+        assert_eq!(require(Role::Viewer, Action::ManageUpdates), Err(Forbidden));
+    }
 
     #[test]
     fn viewer_is_read_only() {

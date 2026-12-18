@@ -135,6 +135,12 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `hook.rejected` | A push webhook was rejected. See [builds.md](builds.md). |
 | `registry.add` | A registry login was added. |
 | `registry.remove` | A registry login was removed. |
+| `project.create` | A project was created. |
+| `project.env_create` | An environment was added to a project. |
+| `app.environment_set` | An app was put into a project environment. |
+| `app.promote` | The image running in one environment was deployed to its twin app in another environment of the same project. See [projects.md](projects.md). |
+| `update.settings_set` | The Owner changed the pre-release choice of the update check. |
+| `update.request` | The Owner asked for a panel update. See [self-update.md](self-update.md). |
 
 ### Databases
 

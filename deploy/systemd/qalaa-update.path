@@ -1,0 +1,10 @@
+[Unit]
+Description=Qalaa panel update request
+
+[Path]
+# The panel writes this file when the Owner asks for an update. The script removes it first.
+PathExists=/var/lib/qalaa/update/request
+Unit=qalaa-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -24,6 +24,7 @@ pub mod limits;
 pub mod logging;
 pub mod logsearch;
 pub mod monitor;
+pub mod projects;
 pub mod proxy_config;
 pub mod proxy_external;
 pub mod ratelimit;
@@ -37,6 +38,7 @@ pub mod secret;
 pub mod server;
 pub mod status;
 pub mod templates;
+pub mod update;
 pub mod volumes;
 
 #[cfg(feature = "db")]
@@ -85,6 +87,8 @@ pub mod oidc;
 pub mod outgoing;
 #[cfg(feature = "password")]
 pub mod passhash;
+#[cfg(feature = "db")]
+pub mod projects_store;
 #[cfg(feature = "password")]
 pub mod proxy_access;
 #[cfg(feature = "db")]
@@ -105,6 +109,8 @@ pub mod status_store;
 pub mod store;
 #[cfg(feature = "db")]
 pub mod terminal;
+#[cfg(feature = "db")]
+pub mod update_store;
 #[cfg(feature = "db")]
 pub mod volumes_store;
 #[cfg(feature = "db")]

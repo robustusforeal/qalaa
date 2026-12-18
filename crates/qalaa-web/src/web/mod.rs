@@ -48,6 +48,7 @@ mod oidc_settings;
 mod ops_worker;
 mod outgoing;
 mod password_change;
+mod projects;
 mod proxy_mode;
 mod recovery;
 mod recovery_worker;
@@ -70,6 +71,7 @@ mod status;
 mod templates;
 mod terminal;
 mod tokens;
+mod update;
 mod usage;
 mod users;
 mod volumes;
@@ -142,6 +144,19 @@ pub fn routes() -> Router<AppState> {
             get(registries::list_get).post(registries::add_post),
         )
         .route("/registries/{id}/delete", post(registries::delete_post))
+        .route(
+            "/projects",
+            get(projects::list_get).post(projects::create_post),
+        )
+        .route("/projects/{id}", get(projects::detail_get))
+        .route("/projects/{id}/environments", post(projects::env_post))
+        .route("/projects/{id}/assign", post(projects::assign_post))
+        .route("/apps/{id}/promote", post(projects::promote_post))
+        .route(
+            "/settings/update",
+            get(update::get).post(update::settings_post),
+        )
+        .route("/settings/update/apply", post(update::apply_post))
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
