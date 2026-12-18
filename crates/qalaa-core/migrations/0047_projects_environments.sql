@@ -19,14 +19,14 @@
 CREATE TABLE projects (
     id          UUID PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE CHECK (name ~ '^[a-z][a-z0-9-]{0,29}$'),
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 
 CREATE TABLE project_environments (
     id          UUID PRIMARY KEY,
     project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     name        TEXT NOT NULL CHECK (name ~ '^[a-z][a-z0-9-]{0,29}$'),
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     UNIQUE (project_id, name)
 );
 

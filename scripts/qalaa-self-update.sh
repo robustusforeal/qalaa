@@ -56,6 +56,69 @@ env_value() {
   sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
 }
 
+# urldecode <text>: percent-decoding with POSIX awk only
+urldecode() {
+  printf '%s' "$1" | awk '{
+    out = ""; n = length($0); i = 1
+    while (i <= n) {
+      c = substr($0, i, 1)
+      if (c == "%" && i + 2 <= n && substr($0, i + 1, 2) ~ /^[0-9A-Fa-f][0-9A-Fa-f]$/) {
+        hi = index("0123456789ABCDEF", toupper(substr($0, i + 1, 1))) - 1
+        lo = index("0123456789ABCDEF", toupper(substr($0, i + 2, 1))) - 1
+        out = out sprintf("%c", hi * 16 + lo)
+        i += 3
+      } else { out = out c; i += 1 }
+    }
+    printf "%s", out
+  }'
+}
+
+# setenv <NAME> <value>: export it only when it is not empty
+setenv() { [ -z "$2" ] || export "$1=$2"; }
+
+# dump_db <url> <file>: pg_dump of a postgres:// URL. The connection goes to the process in
+# its environment, never in its arguments, so the password is not in the process list.
+dump_db() (
+  rest="${1#*://}"
+  authority="${rest%%/*}"
+  path="${rest#"$authority"}"
+  path="${path#/}"
+  query=""
+  case "$path" in *\?*) query="${path#*\?}" ;; *) ;; esac
+  userinfo=""
+  case "$authority" in *@*) userinfo="${authority%@*}" ;; *) ;; esac
+  hostport="${authority##*@}"
+  pass=""
+  case "$userinfo" in *:*) pass="${userinfo#*:}" ;; *) ;; esac
+  host="${hostport%%:*}"
+  port=""
+  case "$hostport" in
+    \[*\]*)
+      host="${hostport%%\]*}"
+      host="${host#\[}"
+      port="${hostport#*\]}"
+      port="${port#:}"
+      ;;
+    *:*) port="${hostport#*:}" ;;
+    *) ;;
+  esac
+  sslmode=""
+  case "&$query&" in
+    *\&sslmode=*)
+      sslmode="${query#*sslmode=}"
+      sslmode="${sslmode%%&*}"
+      ;;
+    *) ;;
+  esac
+  setenv PGHOST "$(urldecode "$host")"
+  setenv PGPORT "$port"
+  setenv PGUSER "$(urldecode "${userinfo%%:*}")"
+  setenv PGPASSWORD "$(urldecode "$pass")"
+  setenv PGDATABASE "$(urldecode "${path%%\?*}")"
+  setenv PGSSLMODE "$sslmode"
+  exec pg_dump --format=custom --file "$2"
+)
+
 healthy() {
   bind="$(env_value QALAA_BIND)"
   i=0
@@ -132,7 +195,7 @@ if [ -z "$DB_URL" ]; then
 fi
 [ -n "$DB_URL" ] || fail backup_failed
 BACKUP="$OUT_DIR/backups/qalaa-$(date -u +%Y%m%dT%H%M%SZ)-before-$VERSION.dump"
-if ! pg_dump --format=custom --file "$BACKUP" "$DB_URL" 2>/dev/null; then
+if ! dump_db "$DB_URL" "$BACKUP" 2>/dev/null; then
   rm -f "$BACKUP"
   BACKUP=""
   fail backup_failed

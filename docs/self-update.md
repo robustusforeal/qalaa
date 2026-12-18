@@ -65,8 +65,10 @@ and `QALAA_UPDATE_RESULT_DIR`. See [configuration.md](configuration.md).
 - The Docker image has no host to restart: update that install by pulling the new image.
 - The script refuses only the version that is already running; it does not compare orders, so
   an Owner can install an older release on purpose. The page itself offers newer ones only.
-- The database URL is passed to `pg_dump` as an argument, so it is visible in the process list
-  of the host while the dump runs. Use a host where only trusted users log in.
+- The database URL is split into `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` and
+  `PGSSLMODE` in the environment of the `pg_dump` process only, so the password is not in the
+  process list. Only the `postgres://user:password@host:port/db?sslmode=...` form is read;
+  other query options are ignored.
 - A failure halfway through replacing the two programs is reported as `install_failed`; check
   the host. Restoring the database from the backup is a manual step: see
   [backups.md](backups.md).
