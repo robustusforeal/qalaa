@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -54,35 +54,99 @@ pub const MAX_ENV_NAMES: usize = 100;
 /// Problems reported at once. Reading stops collecting after this many.
 const MAX_ISSUES: usize = 50;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawFile {
     version: u32,
     apps: Vec<RawApp>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawApp {
     name: String,
     server: String,
     image: String,
     port: u32,
-    #[serde(default)]
     health: Option<RawHealth>,
-    #[serde(default)]
     env: Vec<String>,
-    #[serde(default)]
     domains: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawHealth {
     enabled: bool,
     path: String,
     expect: String,
     timeout_secs: u32,
+}
+
+// The file is parsed to a generic value and each field is read by hand with a type check, so
+// nothing is deserialized into a type chosen by the text. A key outside the allow-list, a
+// missing required field or a field of the wrong type makes the whole file invalid.
+
+fn object<'a>(v: &'a Value, allowed: &[&str]) -> Option<&'a Map<String, Value>> {
+    let m = v.as_object()?;
+    m.keys().all(|k| allowed.contains(&k.as_str())).then_some(m)
+}
+
+fn str_of(m: &Map<String, Value>, key: &str) -> Option<String> {
+    m.get(key)?.as_str().map(str::to_owned)
+}
+
+fn number(m: &Map<String, Value>, key: &str) -> Option<u32> {
+    u32::try_from(m.get(key)?.as_u64()?).ok()
+}
+
+/// A list of strings. Absent gives an empty list, any other type is rejected.
+fn strings(m: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
+    match m.get(key) {
+        None => Some(Vec::new()),
+        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(str::to_owned)).collect(),
+        Some(_) => None,
+    }
+}
+
+fn raw_health(v: &Value) -> Option<RawHealth> {
+    let m = object(v, &["enabled", "path", "expect", "timeout_secs"])?;
+    Some(RawHealth {
+        enabled: m.get("enabled")?.as_bool()?,
+        path: str_of(m, "path")?,
+        expect: str_of(m, "expect")?,
+        timeout_secs: number(m, "timeout_secs")?,
+    })
+}
+
+fn raw_app(v: &Value) -> Option<RawApp> {
+    let m = object(
+        v,
+        &[
+            "name", "server", "image", "port", "health", "env", "domains",
+        ],
+    )?;
+    let health = match m.get("health") {
+        None | Some(Value::Null) => None,
+        Some(h) => Some(raw_health(h)?),
+    };
+    Some(RawApp {
+        name: str_of(m, "name")?,
+        server: str_of(m, "server")?,
+        image: str_of(m, "image")?,
+        port: number(m, "port")?,
+        health,
+        env: strings(m, "env")?,
+        domains: strings(m, "domains")?,
+    })
+}
+
+fn raw_file(input: &str) -> Option<RawFile> {
+    let value = serde_json::from_str::<Value>(input).ok()?;
+    let m = object(&value, &["version", "apps"])?;
+    let apps = m
+        .get("apps")?
+        .as_array()?
+        .iter()
+        .map(raw_app)
+        .collect::<Option<Vec<_>>>()?;
+    Some(RawFile {
+        version: number(m, "version")?,
+        apps,
+    })
 }
 
 /// One problem found in the file: where, and the i18n key that says what.
@@ -189,7 +253,7 @@ pub fn parse(text: &str) -> Result<Workspace, Vec<Issue>> {
     if text.len() > MAX_BYTES {
         return Err(vec![issue("file", "workspace.err.too_big")]);
     }
-    let Ok(raw) = serde_json::from_str::<RawFile>(text) else {
+    let Some(raw) = raw_file(text) else {
         return Err(vec![issue("file", "workspace.err.json")]);
     };
     if raw.version != VERSION {
@@ -697,6 +761,17 @@ mod tests {
         ] {
             assert!(at.contains(&want), "{want} in {at:?}");
         }
+    }
+
+    #[test]
+    fn an_unknown_key_at_the_top_or_inside_an_app_or_its_health_is_rejected() {
+        let top = GOOD.replacen("\"version\": 1,", "\"version\": 1, \"extra\": 1,", 1);
+        let app = GOOD.replacen("\"port\": 8080,", "\"port\": 8080, \"extra\": 1,", 1);
+        let health = GOOD.replacen("\"enabled\": true,", "\"enabled\": true, \"extra\": 1,", 1);
+        for bad in [top, app, health] {
+            assert_eq!(keys(&bad), ["workspace.err.json"], "{bad}");
+        }
+        assert!(parse(GOOD).is_ok());
     }
 
     #[test]
