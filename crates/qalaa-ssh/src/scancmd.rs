@@ -1,7 +1,7 @@
 //! The command that scans one image on the app's server. The image is exported with
 //! `docker save` into a private temporary directory and handed to the scanner as a read-only
-//! file, so the scanner container gets no Docker socket and no network route to the image.
-//! The image never leaves the server. Both references are checked and quoted.
+//! file, so the scanner container gets no Docker socket. The temporary directory is mode 0700 and only the
+//! one file is mounted. The scanner runs under a deadline on the server and is removed on any exit. Both references are checked and quoted.
 
 use std::time::Duration;
 
@@ -14,6 +14,10 @@ use crate::cmd::{image, quote};
 /// A scan reads a whole image and may refresh its vulnerability data first.
 pub const SCAN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// The scanner is stopped on the server after this long, before the local limit gives up, so a
+/// stuck scan cannot keep its container and the exported image.
+const DEADLINE_SECS: u64 = 9 * 60;
+
 /// One finding per line: id, severity, package, installed version, fixed version.
 const TEMPLATE: &str = "{{range .Results}}{{range .Vulnerabilities}}{{.VulnerabilityID}}{{\"\\t\"}}{{.Severity}}{{\"\\t\"}}{{.PkgName}}{{\"\\t\"}}{{.InstalledVersion}}{{\"\\t\"}}{{.FixedVersion}}{{\"\\n\"}}{{end}}{{end}}";
 
@@ -25,13 +29,16 @@ pub fn scan_script(reference: &str, scanner: &str) -> Result<String, RuntimeErro
     let img = image(reference)?;
     let scan = image(scanner)?;
     Ok(format!(
-        "set -eu; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; chmod 755 \"$t\"; \
+        "set -eu; t=$(mktemp -d); n=qalaa-scan-$$; \
+         trap 'docker rm -f \"$n\" >/dev/null 2>&1; rm -rf \"$t\"' EXIT; trap 'exit 143' HUP INT TERM; \
          docker save -o \"$t/image.tar\" {img}; chmod 644 \"$t/image.tar\"; \
-         docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-         --pids-limit 256 --memory 1g --tmpfs /tmp \
+         timeout -k 10 {DEADLINE_SECS} docker run --name \"$n\" --rm --read-only --cap-drop ALL \
+         --security-opt no-new-privileges --pids-limit 256 --memory 1g --tmpfs /tmp \
          -v \"$t/image.tar:/image.tar:ro\" -v {CACHE_VOLUME}:/cache {scan} \
          image --input /image.tar --cache-dir /cache --quiet --format template \
-         --template {tpl} > \"$t/out\"; head -n {MAX_LINES} \"$t/out\"",
+         --template {tpl} > \"$t/out\"; \
+         if [ \"$(wc -l < \"$t/out\")\" -gt {MAX_LINES} ]; then echo too many findings >&2; exit 3; fi; \
+         cat \"$t/out\"",
         tpl = quote(TEMPLATE),
     ))
 }
@@ -63,6 +70,19 @@ mod tests {
         }
         assert!(s.contains(&format!("'{IMG}'")) && s.contains(&format!("'{SCANNER}'")));
         assert!(s.contains("/image.tar:/image.tar:ro"));
+    }
+
+    #[test]
+    fn the_export_stays_private_and_a_stuck_scan_is_stopped_on_the_server() {
+        let Ok(s) = scan_script(IMG, SCANNER) else {
+            panic!("a valid pair must build");
+        };
+        assert!(!s.contains("chmod 755"), "the directory must stay 0700");
+        assert!(s.contains("timeout -k 10 540 docker run --name"));
+        assert!(s.contains("docker rm -f"));
+        assert!(s.contains("EXIT; trap 'exit 143' HUP INT TERM"));
+        // An overflow is an error, never a silently cut list.
+        assert!(!s.contains("head -n") && s.contains("exit 3"));
     }
 
     #[test]

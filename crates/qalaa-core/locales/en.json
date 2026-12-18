@@ -1676,5 +1676,6 @@
   "workspace.err.image": "The image must be a repository without a digest.",
   "workspace.err.server": "The server name is empty or too long.",
   "workspace.err.too_many_names": "Too many entries.",
-  "workspace.err.duplicate_env": "The env variable name appears twice."
+  "workspace.err.duplicate_env": "The env variable name appears twice.",
+  "workspace.note.domain_taken": "Domain is already used by another app"
 }

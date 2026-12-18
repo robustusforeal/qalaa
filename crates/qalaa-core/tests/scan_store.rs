@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 //! The scan rule and the recorded scans against a real Postgres (QALAA_TEST_DATABASE_URL).
 //! Each test reads back only the rows of its own app.
 

@@ -112,7 +112,10 @@ async fn post(f: &Fixture, role: Role, path: &str, body: String) -> StatusCode {
 
 async fn digest_of(f: &Fixture) -> String {
     let file = workspace::parse(&f.file).unwrap();
-    let (panel, servers) = workspace::current(&f.pool, &f.st.vault).await.unwrap();
+    let wanted: Vec<String> = file.apps.iter().map(|a| a.name.clone()).collect();
+    let (panel, servers) = workspace::current(&f.pool, &f.st.vault, &wanted)
+        .await
+        .unwrap();
     workspace::plan(&file, &servers, &panel).digest()
 }
 

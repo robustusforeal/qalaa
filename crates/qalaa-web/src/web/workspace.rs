@@ -91,15 +91,13 @@ fn change_row(l: Locale, c: &Change) -> String {
             "workspace.change.create",
             format!("{}, {}:{}, {}", a.server, a.image, a.port, a.domains.len()),
         ),
-        Change::SetHealth { app, health } => (
+        Change::SetHealth { app, from, health } => (
             app.as_str(),
             "workspace.change.health",
             format!(
-                "{} {} {} {}",
-                health.enabled,
-                health.path,
-                health.expect.as_str(),
-                health.timeout_secs
+                "{} => {}",
+                workspace::health_text(from),
+                workspace::health_text(health)
             ),
         ),
         Change::AddDomain { app, host } => (app.as_str(), "workspace.change.domain", host.clone()),
@@ -178,7 +176,8 @@ async fn make_plan(st: &AppState, cx: &Ctx, text: &str) -> Result<(Workspace, Pl
             ));
         }
     };
-    match workspace::current(&st.pool, &st.vault).await {
+    let wanted: Vec<String> = file.apps.iter().map(|a| a.name.clone()).collect();
+    match workspace::current(&st.pool, &st.vault, &wanted).await {
         Ok((panel, servers)) => {
             let plan = workspace::plan(&file, &servers, &panel);
             Ok((file, plan))

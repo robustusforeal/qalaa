@@ -14,8 +14,10 @@ severity on the app page, and can refuse the deploy.
    needs control of the engine.
 4. It reads the scanner output, removes the temporary directory and goes on, or refuses.
 
-The image is never sent anywhere. The only traffic the scanner makes is what it needs to
-refresh its own vulnerability data. That data lives in the named volume `qalaa-scanner-cache` on the
+Qalaa sends the image only to the scanner, on the same server. The scanner container has no
+network restriction (it needs the network to refresh its vulnerability data), so a compromised scanner
+image could send the exported image to any host it can reach. Trust the scanner image you pin, or restrict
+its egress on the host. The export directory is private (mode 0700) and only the one file is mounted. That data lives in the named volume `qalaa-scanner-cache` on the
 server, so it is refreshed by the scanner on its own schedule, not for every scan.
 
 ## Set it up
@@ -57,10 +59,17 @@ is refused and logged as `authz.denied`.
 
 - A **rollback**, automatic or by hand, and the deploy of a **recovery**, put back a version that ran
   before. They are scanned and recorded when a rule exists, but never refused.
-- A deploy started by an **approved request**, by the API or by a build is refused like any other
-  and has no override box. Ask an Owner to deploy from the app page instead.
+- A deploy started by the API or by a build is refused like any other and has no override box. Ask
+  an Owner to deploy from the app page instead. A deploy that waits for approval keeps the override its
+  Owner ticked (see Limits).
 
 ## Limits
+
+- The scan runs under a deadline of 9 minutes on the server. When it expires the scanner container is
+  stopped and removed and the export is deleted, also if the connection drops. A scan that finds more than
+  20,000 lines is treated as not finished (unavailable), never as a shorter list, so Block fails closed.
+- An override ticked while the deploy waits for approval is kept in memory with the Owner who asked for
+  it and goes with the approved deploy. It is lost when the panel restarts, and the deploy is then refused.
 
 - A deploy that is refused stays refused after a panel restart in the middle of the click: the
   override is held in memory only for the moment between the click and the start of the run.

@@ -200,7 +200,8 @@ fn clip(s: Option<&str>) -> String {
 pub fn parse_report(out: &str) -> Report {
     let mut counts = [0u32; 5];
     let mut all: Vec<Finding> = Vec::new();
-    for line in out.lines().take(MAX_LINES) {
+    // Every line is counted: only the stored list is capped, so a refusal never rests on a part.
+    for line in out.lines() {
         let mut parts = line.split('\t');
         let (Some(id), Some(sev)) = (parts.next(), parts.next()) else {
             continue;
@@ -428,9 +429,12 @@ mod tests {
     }
 
     #[test]
-    fn reading_stops_at_the_line_limit() {
-        let text = "CVE-1\tLOW\ta\tb\tc\n".repeat(MAX_LINES + 100);
-        assert_eq!(parse_report(&text).total() as usize, MAX_LINES);
+    fn every_line_is_counted_even_past_the_line_limit() {
+        let mut text = "CVE-1\tLOW\ta\tb\tc\n".repeat(MAX_LINES + 100);
+        text.push_str("CVE-2\tCRITICAL\ta\tb\tc\n");
+        let r = parse_report(&text);
+        assert_eq!(r.total() as usize, MAX_LINES + 101);
+        assert_eq!(r.at_or_above(Severity::Critical), 1);
     }
 
     #[test]

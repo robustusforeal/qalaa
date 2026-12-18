@@ -48,6 +48,10 @@ What it never does: deploy, delete, change an image, port or server of an existi
 or touch proxy settings. Those differences are listed as notes. Applying a plan twice is safe: the second
 run finds nothing to do.
 
+A hostname that belongs to another app is not planned: the plan lists it as a note. A health change
+is written only if the stored settings are still the ones the plan showed, so a change made meanwhile is
+never overwritten. Pasted files may be up to 1 MiB.
+
 ## Not included yet
 
 - Deleting what the file leaves out (the plan only notes it).

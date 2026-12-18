@@ -1676,5 +1676,6 @@
   "workspace.err.image": "يجب أن تكون الصورة مستودعا بلا ملخص.",
   "workspace.err.server": "اسم الخادم فارغ أو طويل جدا.",
   "workspace.err.too_many_names": "عدد المدخلات كبير جدا.",
-  "workspace.err.duplicate_env": "اسم متغير البيئة مكرر."
+  "workspace.err.duplicate_env": "اسم متغير البيئة مكرر.",
+  "workspace.note.domain_taken": "النطاق مستخدم في تطبيق آخر"
 }

@@ -126,11 +126,19 @@ fn is_quote(b: Option<&u8>) -> bool {
 
 /// After a key ending at `at`: where its value starts, when a `=` or `:` (optionally after a
 /// closing quote, escaped or not, and spaces) follows. `://` is a URL, not a pair.
-fn pair_value_start(b: &[u8], at: usize) -> Option<usize> {
+fn pair_value_start(b: &[u8], at: usize) -> Option<(usize, &'static str)> {
     let mut j = at;
-    if b.get(j) == Some(&b'\\') && is_quote(b.get(j + 1)) {
+    // The quote text that keeps the line valid JSON when the value is not a string.
+    let mut wrap = "";
+    if b.get(j) == Some(&b'\\') && b.get(j + 1) == Some(&b'"') {
+        j += 2;
+        wrap = "\\\"";
+    } else if b.get(j) == Some(&b'\\') && is_quote(b.get(j + 1)) {
         j += 2;
     } else if is_quote(b.get(j)) {
+        if b.get(j) == Some(&b'"') {
+            wrap = "\"";
+        }
         j += 1;
     }
     while matches!(b.get(j), Some(b' ' | b'\t')) {
@@ -145,7 +153,7 @@ fn pair_value_start(b: &[u8], at: usize) -> Option<usize> {
     while matches!(b.get(j), Some(b' ' | b'\t')) {
         j += 1;
     }
-    Some(j)
+    Some((j, wrap))
 }
 
 /// The byte range of the value that starts at `vs`: the inside of a quoted value (a quote
@@ -155,23 +163,27 @@ fn pair_value_start(b: &[u8], at: usize) -> Option<usize> {
 /// clear. Every cut is on an ASCII byte, so the range is on character boundaries.
 fn value_span(line: &str, vs: usize) -> (usize, usize) {
     let b = line.as_bytes();
-    let quoted = match (b.get(vs), b.get(vs + 1)) {
-        (Some(b'\\'), Some(&q)) if q == b'"' || q == b'\'' => Some((2, true, q)),
-        (Some(&q), _) if q == b'"' || q == b'\'' => Some((1, false, q)),
+    let slashes = b
+        .get(vs..)
+        .map_or(0, |r| r.iter().take_while(|&&c| c == b'\\').count());
+    let quoted = match b.get(vs + slashes) {
+        Some(&q) if q == b'"' || q == b'\'' => Some((slashes + 1, slashes, q)),
         _ => None,
     };
-    if let Some((open, escaped, quote)) = quoted {
+    if let Some((open, depth, quote)) = quoted {
         let from = vs + open;
         let mut k = from;
         while k < b.len() {
-            if escaped {
-                if b[k] == b'\\' && b.get(k + 1) == Some(&quote) {
+            if b[k] == b'\\' {
+                // The value ends at a quote written with as many backslashes as its opening
+                // one. A quote with more is part of the value (embedded JSON).
+                let run = b[k..].iter().take_while(|&&c| c == b'\\').count();
+                let quote_follows = b.get(k + run) == Some(&quote);
+                if depth > 0 && quote_follows && run == depth {
                     break;
                 }
-                k += 1;
-            } else if b[k] == b'\\' {
-                k += 2;
-            } else if b[k] == quote {
+                k += run + usize::from(quote_follows);
+            } else if depth == 0 && b[k] == quote {
                 break;
             } else {
                 k += 1;
@@ -190,10 +202,10 @@ fn value_span(line: &str, vs: usize) -> (usize, usize) {
     let mut end = run_end(vs);
     let word = &line[vs..end];
     if (word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic"))
-        && b.get(end) == Some(&b' ')
+        && matches!(b.get(end), Some(b' ' | b'\t'))
     {
         let mut next = end;
-        while b.get(next) == Some(&b' ') {
+        while matches!(b.get(next), Some(b' ' | b'\t')) {
             next += 1;
         }
         end = run_end(next);
@@ -220,7 +232,7 @@ fn mask_pairs(line: &str) -> Option<String> {
         while i < b.len() && is_key_byte(b[i]) {
             i += 1;
         }
-        let Some(vs) = pair_value_start(b, i) else {
+        let Some((vs, wrap)) = pair_value_start(b, i) else {
             continue;
         };
         if !key_is_sensitive(&line[start..i]) {
@@ -228,12 +240,16 @@ fn mask_pairs(line: &str) -> Option<String> {
         }
         let (from, to) = value_span(line, vs);
         i = to.max(i);
-        if from == to || line[from..to].starts_with(MASK) {
+        if from == to || line[from..to] == *MASK {
             continue;
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(line.len()));
         buf.push_str(&line[copied..from]);
+        // A bare value after a JSON key (a number, true, null) gets quotes, so the line stays JSON.
+        let wrap = if from == vs { wrap } else { "" };
+        buf.push_str(wrap);
         buf.push_str(MASK);
+        buf.push_str(wrap);
         copied = to;
     }
     out.map(|mut masked| {
@@ -516,6 +532,44 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&out).is_ok(),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_secret_with_an_escaped_quote_inside_embedded_json_is_masked_whole() {
+        let line = r#"{"message":"{\"token\":\"abc\\\"suffix\"}"}"#;
+        let out = redact(line);
+        assert!(!out.contains("abc") && !out.contains("suffix"), "{out}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&out).is_ok(),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_tab_separated_credential_is_masked_whole() {
+        assert_eq!(
+            redact("Authorization:\tBearer\tabc.def"),
+            "Authorization:\t[redacted]"
+        );
+    }
+
+    #[test]
+    fn only_a_value_equal_to_the_mask_is_kept() {
+        let out = redact("token=[redacted]actual-secret");
+        assert!(!out.contains("actual-secret"), "{out}");
+        assert_eq!(redact("token=[redacted]"), "token=[redacted]");
+    }
+
+    #[test]
+    fn a_non_string_secret_keeps_the_json_valid() {
+        let out = redact(r#"{"token":123456,"ok":true,"password":null}"#);
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
+            panic!("not valid JSON after masking: {out}");
+        };
+        assert_eq!(v["token"], "[redacted]");
+        assert_eq!(v["password"], "[redacted]");
+        assert_eq!(v["ok"], true);
+        assert_eq!(redact("token=123456"), "token=[redacted]");
     }
 
     #[test]

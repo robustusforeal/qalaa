@@ -114,7 +114,13 @@ pub async fn deploy_post(
             return refused(&cx, StatusCode::CONFLICT, "gate.other_pending");
         }
         Ok(Verdict::Frozen) => return refused(&cx, StatusCode::CONFLICT, "gate.frozen"),
-        Ok(Verdict::Pending(_)) => return redirect(&format!("/apps/{id}")),
+        Ok(Verdict::Pending(request)) => {
+            // The Owner who asked for the override keeps it for the approved deploy.
+            if scan_override {
+                scan::arm_override(request, a.info.user_id);
+            }
+            return redirect(&format!("/apps/{id}"));
+        }
         Err(e) => {
             tracing::error!("deploy rules check failed: {e}");
             return internal(cx.locale);
@@ -133,7 +139,7 @@ pub async fn deploy_post(
             )
             .await;
             if scan_override {
-                scan::arm_override(dep);
+                scan::arm_override(dep, a.info.user_id);
             }
             let job = Job {
                 app,
@@ -174,6 +180,8 @@ pub(super) struct Recorded {
     logs: Option<String>,
     /// What the scan of the image found, when the app has a scan rule.
     scan: Option<Scanned>,
+    /// The Owner who authorized an override of a refusing scan rule.
+    override_by: Option<Uuid>,
 }
 
 impl Recorded {
@@ -183,6 +191,7 @@ impl Recorded {
             error: Some(error.to_owned()),
             logs: None,
             scan: None,
+            override_by: None,
         }
     }
 }
@@ -232,7 +241,7 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
         apps::finish_deployment(&st.pool, &finish, ok).await
     };
     if let Some(s) = &res.scan {
-        record_scan(&st, &job, s).await;
+        record_scan(&st, &job, s, res.override_by).await;
     }
     let landed = matches!(recorded, Ok(true));
     match recorded {
@@ -270,7 +279,7 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
 }
 
 /// Saves what the scan found, and audits the Owner's override when it let the deploy through.
-async fn record_scan(st: &AppState, job: &Job, s: &Scanned) {
+async fn record_scan(st: &AppState, job: &Job, s: &Scanned, authorized_by: Option<Uuid>) {
     if let Err(e) = scan_store::save_result(&st.pool, job.dep, job.app.id, s).await {
         tracing::error!(app = %job.app.id, deployment = %job.dep, error = %e, "scan result not saved");
     }
@@ -283,6 +292,7 @@ async fn record_scan(st: &AppState, job: &Job, s: &Scanned) {
             Outcome::Success,
             serde_json::json!({
                 "deployment": job.dep,
+                "authorized_by": authorized_by,
                 "status": s.status.as_str(),
                 "threshold": s.threshold.as_str(),
                 "critical": s.report.count(Severity::Critical),
@@ -295,20 +305,25 @@ async fn record_scan(st: &AppState, job: &Job, s: &Scanned) {
 
 /// The scan the deploy runs, or `None` for an app without a rule. A rollback or a recovery
 /// puts back a version that ran before, so it is scanned and recorded but never refused.
-async fn scan_plan(st: &AppState, job: &Job, hold: bool) -> Result<Option<ScanPlan>, sqlx::Error> {
-    let owner_override = scan::take_override(job.dep);
+async fn scan_plan(
+    st: &AppState,
+    job: &Job,
+    hold: bool,
+) -> Result<(Option<ScanPlan>, Option<Uuid>), sqlx::Error> {
+    let override_by = scan::take_override(job.dep);
     let mut policy = scan_store::get_policy(&st.pool, job.app.id).await?;
     if policy.mode == Mode::Off {
-        return Ok(None);
+        return Ok((None, override_by));
     }
     if (hold || job.rollback_of.is_some()) && policy.mode == Mode::Block {
         policy.mode = Mode::Warn;
     }
-    Ok(Some(ScanPlan {
+    let plan = ScanPlan {
         policy,
         scanner: st.cfg.scanner_image.clone(),
-        owner_override,
-    }))
+        owner_override: override_by.is_some(),
+    };
+    Ok((Some(plan), override_by))
 }
 
 /// Queues the one failure mail. Runs after the outcome is recorded, in its own task, so
@@ -502,7 +517,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
             );
         }
     };
-    let scan = match scan_plan(st, job, hold).await {
+    let (scan, override_by) = match scan_plan(st, job, hold).await {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(app = %app.id, deployment = %job.dep, error = %e, "scan rule unreadable");
@@ -552,6 +567,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
                 error: out.detail,
                 logs: None,
                 scan: out.scan,
+                override_by,
             },
         ),
         Err(f) => (
@@ -561,6 +577,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
                 error: out.detail,
                 logs: out.logs,
                 scan: out.scan,
+                override_by,
             },
         ),
     }

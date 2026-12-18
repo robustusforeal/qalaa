@@ -247,8 +247,16 @@ pub struct PanelApp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     CreateApp(DesiredApp),
-    SetHealth { app: String, health: HealthSettings },
-    AddDomain { app: String, host: String },
+    /// `from` is what the panel holds now: the apply step writes only if it still does.
+    SetHealth {
+        app: String,
+        from: HealthSettings,
+        health: HealthSettings,
+    },
+    AddDomain {
+        app: String,
+        host: String,
+    },
 }
 
 /// A difference that applying will not touch, shown so nothing is hidden.
@@ -261,6 +269,7 @@ pub enum NoteKind {
     EnvMissing,
     EnvExtra,
     DomainExtra,
+    DomainTaken,
     NotInFile,
 }
 
@@ -274,6 +283,7 @@ impl NoteKind {
             Self::EnvMissing => "workspace.note.env_missing",
             Self::EnvExtra => "workspace.note.env_extra",
             Self::DomainExtra => "workspace.note.domain_extra",
+            Self::DomainTaken => "workspace.note.domain_taken",
             Self::NotInFile => "workspace.note.not_in_file",
         }
     }
@@ -304,11 +314,22 @@ fn note(app: &str, kind: NoteKind, detail: impl Into<String>) -> Note {
 /// Compares the file with the panel. `servers` are the names of the servers that exist.
 pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
     let by_name: BTreeMap<&str, &PanelApp> = panel.iter().map(|a| (a.name.as_str(), a)).collect();
+    let owners: BTreeMap<&str, &str> = panel
+        .iter()
+        .flat_map(|a| a.domains.iter().map(move |d| (d.as_str(), a.name.as_str())))
+        .collect();
     let mut out = Plan::default();
     for want in &file.apps {
+        // A hostname that belongs to another app is reported, never planned.
+        let taken = |d: &String| owners.get(d.as_str()).is_some_and(|o| *o != want.name);
+        for d in want.domains.iter().filter(|d| taken(d)) {
+            out.notes.push(note(&want.name, NoteKind::DomainTaken, d));
+        }
         let Some(have) = by_name.get(want.name.as_str()) else {
             if servers.contains(&want.server) {
-                out.changes.push(Change::CreateApp(want.clone()));
+                let mut create = want.clone();
+                create.domains.retain(|d| !taken(d));
+                out.changes.push(Change::CreateApp(create));
             } else {
                 out.notes
                     .push(note(&want.name, NoteKind::UnknownServer, &want.server));
@@ -338,10 +359,15 @@ pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
         {
             out.changes.push(Change::SetHealth {
                 app: want.name.clone(),
+                from: have.health.clone(),
                 health: h.clone(),
             });
         }
-        for host in want.domains.iter().filter(|d| !have.domains.contains(d)) {
+        for host in want
+            .domains
+            .iter()
+            .filter(|d| !have.domains.contains(d) && !taken(d))
+        {
             out.changes.push(Change::AddDomain {
                 app: want.name.clone(),
                 host: host.clone(),
@@ -365,6 +391,17 @@ pub fn plan(file: &Workspace, servers: &[String], panel: &[PanelApp]) -> Plan {
     out
 }
 
+/// The health settings as one line, for the fingerprint and the preview.
+pub fn health_text(h: &HealthSettings) -> String {
+    format!(
+        "{} {} {} {}",
+        h.enabled,
+        h.path,
+        h.expect.as_str(),
+        h.timeout_secs
+    )
+}
+
 impl Plan {
     /// A fingerprint of the changes. The apply step compares it with the plan the person saw,
     /// so a state that moved in between is refused, not applied blind.
@@ -373,19 +410,20 @@ impl Plan {
         for c in &self.changes {
             match c {
                 Change::CreateApp(a) => text.push_str(&format!(
-                    "create|{}|{}|{}|{}|{}\n",
+                    "create|{}|{}|{}|{}|{}|{}\n",
                     a.name,
                     a.server,
                     a.image,
                     a.port,
-                    a.domains.join(",")
+                    a.domains.join(","),
+                    a.health
+                        .as_ref()
+                        .map_or_else(|| "-".to_owned(), health_text)
                 )),
-                Change::SetHealth { app, health } => text.push_str(&format!(
-                    "health|{app}|{}|{}|{}|{}\n",
-                    health.enabled,
-                    health.path,
-                    health.expect.as_str(),
-                    health.timeout_secs
+                Change::SetHealth { app, from, health } => text.push_str(&format!(
+                    "health|{app}|{}|{}\n",
+                    health_text(from),
+                    health_text(health)
                 )),
                 Change::AddDomain { app, host } => text.push_str(&format!("domain|{app}|{host}\n")),
             }
@@ -408,9 +446,12 @@ pub enum WorkspaceError {
 }
 
 /// The panel's apps as the plan compares them, and the names of its servers.
+/// `wanted` are the names of the apps in the file: only their env names are read (opened), so an
+/// unrelated app that cannot be opened never blocks a plan.
 pub async fn current(
     pool: &sqlx::PgPool,
     vault: &SecretBox,
+    wanted: &[String],
 ) -> Result<(Vec<PanelApp>, Vec<String>), WorkspaceError> {
     let servers = store::list_server_records(pool)
         .await?
@@ -422,11 +463,15 @@ pub async fn current(
         let Some(health) = health_store::get(pool, a.id).await? else {
             continue;
         };
-        let env_names = apps::open_env(vault, a.id, &a.env_enc)
-            .map_err(|_| WorkspaceError::Stored)?
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
+        let env_names = if wanted.contains(&a.name) {
+            apps::open_env(vault, a.id, &a.env_enc)
+                .map_err(|_| WorkspaceError::Stored)?
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let domains = proxy_store::list_domains(pool, a.id)
             .await?
             .into_iter()
@@ -443,6 +488,34 @@ pub async fn current(
         });
     }
     Ok((out, servers))
+}
+
+/// Writes the new health settings only while the stored ones are still `from`, in one statement,
+/// so a change made after the plan was shown is never overwritten.
+async fn set_health_if_unchanged(
+    pool: &sqlx::PgPool,
+    app: Uuid,
+    from: &HealthSettings,
+    to: &HealthSettings,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE apps SET health_enabled = $6, health_path = $7, health_expect = $8, \
+         health_timeout_secs = $9 \
+         WHERE id = $1 AND health_enabled = $2 AND health_path = $3 AND health_expect = $4 \
+         AND health_timeout_secs = $5",
+    )
+    .bind(app)
+    .bind(from.enabled)
+    .bind(&from.path)
+    .bind(from.expect.as_str())
+    .bind(i32::try_from(from.timeout_secs).unwrap_or(60))
+    .bind(to.enabled)
+    .bind(&to.path)
+    .bind(to.expect.as_str())
+    .bind(i32::try_from(to.timeout_secs).unwrap_or(60))
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -509,12 +582,12 @@ pub async fn apply(
                     }
                 }
             }
-            Change::SetHealth { app, health } => {
+            Change::SetHealth { app, from, health } => {
                 let Some(id) = ids.get(app) else {
                     out.skipped += 1;
                     continue;
                 };
-                if health_store::save(pool, *id, health).await? {
+                if set_health_if_unchanged(pool, *id, from, health).await? {
                     out.health_set += 1;
                 } else {
                     out.skipped += 1;
@@ -704,6 +777,7 @@ mod tests {
     fn panel_of_name(name: &str) -> PanelApp {
         let mut a = panel_of(&first(GOOD));
         a.name = name.into();
+        a.domains = Vec::new();
         a
     }
 
@@ -745,6 +819,48 @@ mod tests {
     }
 
     #[test]
+    fn a_hostname_owned_by_another_app_is_reported_and_not_planned() {
+        let want = first(GOOD);
+        let file = Workspace {
+            apps: vec![want.clone()],
+        };
+        let mut owner = panel_of_name("other");
+        owner.domains = want.domains.clone();
+        // The app exists: no domain change, one note.
+        let have = PanelApp {
+            domains: Vec::new(),
+            ..panel_of(&want)
+        };
+        let p = plan(&file, &["prod".into()], &[have, owner.clone()]);
+        assert!(p.changes.is_empty(), "{:?}", p.changes);
+        assert!(p.notes.iter().any(|n| n.kind == NoteKind::DomainTaken));
+        // The app is new: it is created without that domain.
+        let p = plan(&file, &["prod".into()], &[owner]);
+        assert!(matches!(p.changes.as_slice(), [Change::CreateApp(a)] if a.domains.is_empty()));
+        assert!(p.notes.iter().any(|n| n.kind == NoteKind::DomainTaken));
+    }
+
+    #[test]
+    fn the_digest_covers_the_health_of_a_new_app_and_the_stored_health_it_replaces() {
+        let file = Workspace {
+            apps: vec![first(GOOD)],
+        };
+        let before = plan(&file, &["prod".into()], &[]).digest();
+        let mut off = file.clone();
+        if let Some(h) = off.apps[0].health.as_mut() {
+            h.enabled = false;
+        }
+        assert_ne!(plan(&off, &["prod".into()], &[]).digest(), before);
+
+        let want = first(GOOD);
+        let mut have = panel_of(&want);
+        have.health.timeout_secs = 5;
+        let one = plan(&file, &["prod".into()], &[have.clone()]).digest();
+        have.health.timeout_secs = 6;
+        assert_ne!(plan(&file, &["prod".into()], &[have]).digest(), one);
+    }
+
+    #[test]
     fn parsing_never_panics_on_odd_input() {
         for text in [
             "",
@@ -773,6 +889,7 @@ mod tests {
             NoteKind::EnvMissing,
             NoteKind::EnvExtra,
             NoteKind::DomainExtra,
+            NoteKind::DomainTaken,
             NoteKind::NotInFile,
         ]
         .map(NoteKind::label_key);
