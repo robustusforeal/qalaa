@@ -265,7 +265,7 @@ const PASTE_FORM_BYTES: usize = qalaa_core::app_env::MAX_PASTE_BYTES * 3 + 4096;
 
 /// Wire bytes a workspace file may take on its two routes: every byte can become `%XX`, plus
 /// the CSRF token and the plan fingerprint of the apply step.
-const WORKSPACE_FORM_BYTES: usize = qalaa_core::workspace::MAX_BYTES * 3 + 4096;
+pub(super) const WORKSPACE_FORM_BYTES: usize = qalaa_core::workspace::MAX_BYTES * 3 + 4096;
 
 /// The body limit of a form post: the usual one, and a larger one for the two paste routes and
 /// the two workspace routes.

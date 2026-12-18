@@ -1681,6 +1681,7 @@
   "workspace.err.too_many_names": "Too many entries.",
   "workspace.err.duplicate_env": "The env variable name appears twice.",
   "workspace.note.domain_taken": "Domain is already used by another app",
+  "workspace.note.component_taken": "The component name is already held in the default environment by another app, so the app is not created. The holding app:",
   "nav.projects": "Projects",
   "nav.update": "Panel update",
   "projects.title": "Projects",

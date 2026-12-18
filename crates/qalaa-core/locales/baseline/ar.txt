@@ -1709,3 +1709,4 @@ workspace.err.server
 workspace.err.too_many_names
 workspace.err.duplicate_env
 workspace.note.domain_taken
+workspace.note.component_taken

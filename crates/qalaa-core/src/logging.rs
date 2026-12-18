@@ -192,13 +192,31 @@ fn value_span(line: &str, vs: usize) -> (usize, usize) {
         }
         return (from, k.min(b.len()));
     }
+    // A bare run ends at whitespace or `, ; & " }`. An escaped quote means the run sits inside a
+    // JSON string: it then goes on to that string's unescaped closing quote, so no tail is left.
     let run_end = |from: usize| {
-        from + b[from..]
-            .iter()
-            .take_while(|&&c| {
-                !c.is_ascii_whitespace() && !matches!(c, b',' | b';' | b'&' | b'"' | b'}')
-            })
-            .count()
+        let mut k = from;
+        let mut in_string = false;
+        while k < b.len() {
+            let c = b[k];
+            if c == b'\\' {
+                let run = b[k..].iter().take_while(|&&x| x == b'\\').count();
+                let escaped_quote = run % 2 == 1 && b.get(k + run) == Some(&b'"');
+                in_string |= escaped_quote;
+                k += run + usize::from(escaped_quote);
+                continue;
+            }
+            let stop = if in_string {
+                c == b'"'
+            } else {
+                c.is_ascii_whitespace() || matches!(c, b',' | b';' | b'&' | b'"' | b'}')
+            };
+            if stop {
+                break;
+            }
+            k += 1;
+        }
+        k
     };
     let mut end = run_end(vs);
     let word = &line[vs..end];
@@ -551,6 +569,17 @@ mod tests {
         assert_eq!(redact("token:/s3cr3t"), "token:[redacted]");
         assert_eq!(redact("token: /s3cr3t"), "token: [redacted]");
         assert_eq!(redact("token://host"), "token://host");
+    }
+
+    #[test]
+    fn a_bare_value_with_an_escaped_quote_is_masked_to_the_end_of_its_json_string() {
+        let line = r#"{"message":"token:/first\"tail, more"}"#;
+        let out = redact(line);
+        assert!(!out.contains("tail") && !out.contains("more"), "{out}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&out).is_ok(),
+            "{out}"
+        );
     }
 
     #[test]

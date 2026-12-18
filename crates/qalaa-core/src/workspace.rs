@@ -46,6 +46,9 @@ pub const ERROR_KEYS: &[&str] = &[
     "workspace.err.duplicate_env",
 ];
 
+/// The environment a new app lands in (the column default of migration 0047).
+const DEFAULT_ENVIRONMENT: Uuid = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002);
+
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1 << 20;
 pub const MAX_APPS: usize = 200;
@@ -302,6 +305,9 @@ pub fn parse(text: &str) -> Result<Workspace, Vec<Issue>> {
 pub struct PanelApp {
     pub id: Uuid,
     pub name: String,
+    /// The component name this app holds in the default environment (the one a new app goes
+    /// to), `None` when it sits in another environment.
+    pub slot: Option<String>,
     pub server: String,
     pub image: String,
     pub port: u16,
@@ -351,6 +357,9 @@ pub enum NoteKind {
     EnvExtra,
     DomainExtra,
     DomainTaken,
+    /// A new app would take a component name that another app already holds in the default
+    /// environment, so it is not planned. The detail is that app's name.
+    ComponentTaken,
     NotInFile,
 }
 
@@ -365,6 +374,7 @@ impl NoteKind {
             Self::EnvExtra => "workspace.note.env_extra",
             Self::DomainExtra => "workspace.note.domain_extra",
             Self::DomainTaken => "workspace.note.domain_taken",
+            Self::ComponentTaken => "workspace.note.component_taken",
             Self::NotInFile => "workspace.note.not_in_file",
         }
     }
@@ -407,7 +417,13 @@ pub fn plan(file: &Workspace, servers: &[PanelServer], panel: &[PanelApp]) -> Pl
             out.notes.push(note(&want.name, NoteKind::DomainTaken, d));
         }
         let Some(have) = by_name.get(want.name.as_str()) else {
-            if let Some(server) = servers.iter().find(|s| s.name == want.server) {
+            let holder = panel
+                .iter()
+                .find(|a| a.slot.as_deref() == Some(want.name.as_str()));
+            if let Some(holder) = holder {
+                out.notes
+                    .push(note(&want.name, NoteKind::ComponentTaken, &holder.name));
+            } else if let Some(server) = servers.iter().find(|s| s.name == want.server) {
                 let mut create = want.clone();
                 create.domains.retain(|d| !taken(d));
                 out.changes.push(Change::CreateApp {
@@ -554,6 +570,14 @@ pub async fn current(
             name: s.name,
         })
         .collect();
+    let slots: BTreeMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, COALESCE(component, name) FROM apps WHERE environment_id = $1",
+    )
+    .bind(DEFAULT_ENVIRONMENT)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
     let mut out = Vec::new();
     for a in apps::list_apps(pool).await? {
         let Some(health) = health_store::get(pool, a.id).await? else {
@@ -575,6 +599,7 @@ pub async fn current(
             .collect();
         out.push(PanelApp {
             id: a.id,
+            slot: slots.get(&a.id).cloned(),
             name: a.name,
             server: a.server_name,
             image: a.image_repo,
@@ -796,6 +821,7 @@ mod tests {
     fn panel_of(a: &DesiredApp) -> PanelApp {
         PanelApp {
             id: Uuid::from_u128(100),
+            slot: Some(a.name.clone()),
             name: a.name.clone(),
             server: a.server.clone(),
             image: a.image.clone(),
@@ -948,6 +974,7 @@ mod tests {
     fn panel_of_name(name: &str) -> PanelApp {
         let mut a = panel_of(&first(GOOD));
         a.name = name.into();
+        a.slot = Some(name.into());
         a.domains = Vec::new();
         a
     }
@@ -1034,6 +1061,26 @@ mod tests {
     }
 
     #[test]
+    fn a_component_held_by_another_app_is_reported_and_not_planned() {
+        let file = Workspace {
+            apps: vec![first(GOOD)],
+        };
+        let mut holder = panel_of_name("web-prod");
+        holder.slot = Some("web".into());
+        let p = plan(&file, &srv(&["prod"]), &[holder]);
+        assert!(p.changes.is_empty(), "{:?}", p.changes);
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.kind == NoteKind::ComponentTaken && n.detail == "web-prod")
+        );
+        // An app in another environment holds no slot of the default one.
+        let mut other = panel_of_name("web-staging");
+        other.slot = None;
+        assert_eq!(plan(&file, &srv(&["prod"]), &[other]).changes.len(), 1);
+    }
+
+    #[test]
     fn a_replaced_app_or_server_changes_the_fingerprint() {
         let file = Workspace {
             apps: vec![first(GOOD)],
@@ -1089,6 +1136,7 @@ mod tests {
             NoteKind::EnvExtra,
             NoteKind::DomainExtra,
             NoteKind::DomainTaken,
+            NoteKind::ComponentTaken,
             NoteKind::NotInFile,
         ]
         .map(NoteKind::label_key);

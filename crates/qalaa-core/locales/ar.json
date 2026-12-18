@@ -1681,6 +1681,7 @@
   "workspace.err.too_many_names": "عدد المدخلات كبير جدا.",
   "workspace.err.duplicate_env": "اسم متغير البيئة مكرر.",
   "workspace.note.domain_taken": "النطاق مستخدم في تطبيق آخر",
+  "workspace.note.component_taken": "اسم المكوّن محجوز في البيئة الافتراضية لتطبيق آخر، فلن يُنشأ التطبيق. اسم التطبيق الحاجز:",
   "nav.projects": "المشاريع",
   "nav.update": "تحديث اللوحة",
   "projects.title": "المشاريع",

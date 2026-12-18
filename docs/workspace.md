@@ -48,7 +48,7 @@ What it never does: deploy, delete, change an image, port or server of an existi
 or touch proxy settings. Those differences are listed as notes. Applying a plan twice is safe: the second
 run finds nothing to do.
 
-A hostname that belongs to another app is not planned: the plan lists it as a note. A health change
+A hostname that belongs to another app is not planned: the plan lists it as a note. The same holds for a new app whose name is already the component name of another app in the default environment: it is not planned and the note names the app that holds it. A health change
 is written only if the stored settings are still the ones the plan showed, so a change made meanwhile is
 never overwritten. The plan is bound to the ids of the apps and servers it was made for, so one that was
 replaced meanwhile makes the plan stale. All writes of one apply happen in a single transaction: if one

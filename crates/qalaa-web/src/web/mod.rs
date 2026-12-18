@@ -198,8 +198,19 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/import", get(import::get).post(import::preview_post))
         .route("/apps/import/apply", post(import::apply_post))
         .route("/workspace", get(workspace::get))
-        .route("/workspace/plan", post(workspace::plan_post))
-        .route("/workspace/apply", post(workspace::apply_post))
+        // The Form extractor has its own 2 MB default: raise it to the limit the middleware uses.
+        .route(
+            "/workspace/plan",
+            post(workspace::plan_post).layer(axum::extract::DefaultBodyLimit::max(
+                ctx::WORKSPACE_FORM_BYTES,
+            )),
+        )
+        .route(
+            "/workspace/apply",
+            post(workspace::apply_post).layer(axum::extract::DefaultBodyLimit::max(
+                ctx::WORKSPACE_FORM_BYTES,
+            )),
+        )
         .route("/apps/templates", get(templates::list_get))
         .route("/apps/templates/{id}", get(templates::detail_get))
         .route("/apps/{id}", get(apps::detail_get))
