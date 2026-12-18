@@ -11,6 +11,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::build::{Branch, CommitSha, LogBuf, RepoUrl};
+use crate::build_source::{self, Resolved, SourceBuild, SourcePlan};
 use crate::deploy::{AppName, Digest, ImageRepo};
 use crate::secret::Secret;
 
@@ -55,6 +56,9 @@ pub struct BuildPlan {
     pub dockerfile_path: String,
     /// Fetch git submodules after the commit is checked out.
     pub fetch_submodules: bool,
+    /// The user's commands for a build without a Dockerfile, and the Dockerfile the flow
+    /// generated from them. Only used when the repository has no Dockerfile.
+    pub source: SourceBuild,
 }
 
 impl BuildPlan {
@@ -114,6 +118,17 @@ pub trait BuildHost: Send + Sync {
         plan: &BuildPlan,
     ) -> impl Future<Output = Result<String, StepError>> + Send;
 
+    /// Looks at the checked-out source. Empty output, or the Dockerfile mark, means the
+    /// repository has a Dockerfile and it is used as before; otherwise the output lists the
+    /// files and the small files `build_source::READ_FILES`. A builder that cannot inspect
+    /// keeps the default.
+    fn inspect_source(
+        &self,
+        _plan: &BuildPlan,
+    ) -> impl Future<Output = Result<String, StepError>> + Send {
+        async { Ok(String::new()) }
+    }
+
     /// Builds the image, pushes `repo:sha` and reports the digest the registry gave.
     fn build_push(
         &self,
@@ -169,6 +184,8 @@ pub enum Failure {
     Migration,
     MigrationTimeout,
     Promote,
+    /// No Dockerfile, and no usable build plan could be made from the source.
+    Plan,
 }
 
 impl Failure {
@@ -181,6 +198,7 @@ impl Failure {
             Failure::Migration => "migration_failed",
             Failure::MigrationTimeout => "migration_timeout",
             Failure::Promote => "promote_failed",
+            Failure::Plan => "plan_failed",
         }
     }
 }
@@ -241,12 +259,18 @@ pub struct BuildOutcome {
     pub pushed: Option<Digest>,
     pub migration: MigrationState,
     pub deploy: DeployState,
+    /// The plan detected for a repository without a Dockerfile, before the user's overrides.
+    pub detected: Option<SourcePlan>,
+    /// The repository's own Dockerfile was used, after the inspect step looked for one.
+    pub used_dockerfile: bool,
     pub log: String,
 }
 
 struct Progress {
     pushed: Option<Digest>,
     migration: MigrationState,
+    detected: Option<SourcePlan>,
+    used_dockerfile: bool,
 }
 
 pub async fn run<H: BuildHost, D: Deployer>(
@@ -261,6 +285,8 @@ pub async fn run<H: BuildHost, D: Deployer>(
     let mut progress = Progress {
         pushed: None,
         migration: MigrationState::Skipped,
+        detected: None,
+        used_dockerfile: false,
     };
     let result = steps(host, plan, &mut log, &mut progress).await;
     host.cleanup(plan).await;
@@ -281,6 +307,8 @@ pub async fn run<H: BuildHost, D: Deployer>(
         pushed: progress.pushed,
         migration: progress.migration,
         deploy,
+        detected: progress.detected,
+        used_dockerfile: progress.used_dockerfile,
         log: log.into_string(),
     }
 }
@@ -298,6 +326,45 @@ async fn steps<H: BuildHost>(
             return Err(Failure::Source);
         }
     }
+
+    // Without a Dockerfile the plan is detected from the source and a Dockerfile is made.
+    let mut generated = None;
+    match host.inspect_source(plan).await {
+        Ok(out) if out.trim().is_empty() => {}
+        Ok(out) => match build_source::resolve(&out, &plan.source.overrides) {
+            Ok(Resolved::Dockerfile) => {
+                progress.used_dockerfile = true;
+                log.section("build plan", "using the Dockerfile of the repository");
+            }
+            Ok(Resolved::Generated {
+                detected,
+                effective,
+                dockerfile,
+            }) => {
+                log.section(
+                    "build plan (no Dockerfile in the repository)",
+                    &effective.describe(&plan.source.overrides),
+                );
+                progress.detected = Some(detected);
+                generated = Some(BuildPlan {
+                    source: SourceBuild {
+                        overrides: plan.source.overrides.clone(),
+                        dockerfile: Some(dockerfile),
+                    },
+                    ..plan.clone()
+                });
+            }
+            Err(why) => {
+                log.section("build plan failed", &why);
+                return Err(Failure::Plan);
+            }
+        },
+        Err(e) => {
+            log.section("build plan failed", &e.output);
+            return Err(Failure::Plan);
+        }
+    }
+    let plan = generated.as_ref().unwrap_or(plan);
 
     let pushed = match host.build_push(plan).await {
         Ok(p) => p,
@@ -373,6 +440,10 @@ mod tests {
         fail_at: Option<&'static str>,
         timeout: bool,
         source: MigrationSource,
+        /// What `inspect_source` answers. `None`: empty, as a builder that cannot inspect.
+        inspect: Option<String>,
+        /// The generated Dockerfile `build_push` was given.
+        built_with: Mutex<Option<String>>,
     }
 
     impl Fake {
@@ -382,6 +453,8 @@ mod tests {
                 fail_at: None,
                 timeout: false,
                 source: MigrationSource::Empty,
+                inspect: None,
+                built_with: Mutex::new(None),
             }
         }
         fn failing(step: &'static str) -> Self {
@@ -417,7 +490,12 @@ mod tests {
         async fn fetch_source(&self, _: &BuildPlan) -> Result<String, StepError> {
             self.step("fetch")
         }
-        async fn build_push(&self, _: &BuildPlan) -> Result<Pushed, StepError> {
+        async fn inspect_source(&self, _: &BuildPlan) -> Result<String, StepError> {
+            self.log("inspect");
+            Ok(self.inspect.clone().unwrap_or_default())
+        }
+        async fn build_push(&self, p: &BuildPlan) -> Result<Pushed, StepError> {
+            *self.built_with.lock().unwrap() = p.source.dockerfile.clone();
             self.step("build")?;
             Ok(Pushed {
                 digest: d('1'),
@@ -506,11 +584,45 @@ mod tests {
             context_dir: String::new(),
             dockerfile_path: String::new(),
             fetch_submodules: false,
+            source: SourceBuild::default(),
         }
     }
 
     fn pos(calls: &[String], what: &str) -> usize {
         calls.iter().position(|c| c.starts_with(what)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_a_dockerfile_is_built_from_a_detected_plan() {
+        let mut host = Fake::ok();
+        host.inspect =
+            Some("P package.json\nF package.json:{\"scripts\":{\"start\":\"x\"}}\n".into());
+        let mut p = plan(&[], false, false);
+        p.source.overrides.install = "npm ci --ignore-scripts".into();
+        let out = run(&host, &Dep::new(false), &p).await;
+        assert!(out.result.is_ok());
+        let df = host.built_with.lock().unwrap().clone().unwrap();
+        assert!(df.contains("npm ci --ignore-scripts") && df.contains("npm start"));
+        assert!(
+            out.log
+                .contains("== build plan (no Dockerfile in the repository) ==")
+        );
+        assert!(out.log.contains("overridden by the app settings: install"));
+        assert_eq!(out.detected.unwrap().install, "npm install");
+
+        // A Dockerfile in the repository is used as before: nothing generated, nothing saved.
+        let mut host = Fake::ok();
+        host.inspect = Some(format!("{}\n", build_source::MARK_DOCKERFILE));
+        let out = run(&host, &Dep::new(false), &plan(&[], false, false)).await;
+        assert!(out.result.is_ok() && out.detected.is_none() && out.used_dockerfile);
+        assert!(host.built_with.lock().unwrap().is_none());
+
+        // Nothing detectable stops the build before it builds.
+        let mut host = Fake::ok();
+        host.inspect = Some("P README.md\n".into());
+        let out = run(&host, &Dep::new(false), &plan(&[], false, false)).await;
+        assert_eq!(out.result, Err(Failure::Plan));
+        assert!(!host.did("build"));
     }
 
     #[tokio::test]
@@ -663,6 +775,7 @@ mod tests {
             Failure::Migration,
             Failure::MigrationTimeout,
             Failure::Promote,
+            Failure::Plan,
         ];
         let codes = failures
             .iter()

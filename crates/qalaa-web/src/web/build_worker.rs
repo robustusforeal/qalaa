@@ -10,6 +10,7 @@ use qalaa_core::apps::{self, AppRecord, Begin};
 use qalaa_core::audit::Outcome;
 use qalaa_core::build::{Branch, CommitSha, RepoUrl, parse_repo_path, registry_host_of};
 use qalaa_core::build_flow::{self, BuildPlan, Deployer, Launch, MigrationPlan, RegistryLogin};
+use qalaa_core::build_source::{Overrides, SourceBuild};
 use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow};
 use qalaa_core::deploy::{AppName, Digest, ImageRepo};
 use qalaa_core::secret::Secret;
@@ -66,7 +67,7 @@ async fn worker(st: AppState) {
 }
 
 /// A build that could not even start. The code is one of `build_flow::OTHER_CODES`.
-struct Refused(&'static str, String);
+pub(super) struct Refused(pub(super) &'static str, pub(super) String);
 
 fn refuse(code: &'static str, why: impl Into<String>) -> Refused {
     Refused(code, why.into())
@@ -84,6 +85,18 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow) {
                 requested_by: row.requested_by,
             };
             let out = build_flow::run(&docker, &deployer, &plan).await;
+            // The plan detected for a repository without a Dockerfile is kept for the app,
+            // so the build page shows what the next build will use.
+            let kept = match (&out.detected, out.used_dockerfile) {
+                (Some(d), _) => serde_json::to_value(d).ok(),
+                (None, true) => Some(serde_json::json!({ "dockerfile": true })),
+                (None, false) => None,
+            };
+            if let Some(json) = kept
+                && let Err(e) = builds::set_detected_plan(&st.pool, app.id, &json).await
+            {
+                tracing::error!("build {}: the detected plan was not saved: {e}", row.id);
+            }
             (None, Ok(out))
         }
         Err(Refused(code, why)) => (Some(code), Err(why)),
@@ -160,20 +173,22 @@ async fn prepare(
         .map_err(|e| db("the builder server", e))?
         .filter(|_| is_builder)
         .ok_or_else(|| refuse("no_builder", "the chosen server is not a builder"))?;
-    let plan = plan_of(st, row, &app, &cfg).await?;
+    let plan = plan_of(st, row.id, &row.commit_sha, &app, &cfg).await?;
     Ok((plan, app, server))
 }
 
-async fn plan_of(
+/// The plan of a build of `commit`. `id` names its temporary files on the builder.
+pub(super) async fn plan_of(
     st: &AppState,
-    row: &BuildRow,
+    id: Uuid,
+    commit: &str,
     app: &AppRecord,
     cfg: &BuildConfig,
 ) -> Result<BuildPlan, Refused> {
     let bad = |what: &str| refuse("invalid_config", format!("the stored {what} is not valid"));
     let image_repo = ImageRepo::parse(&app.image_repo).map_err(|_| bad("image repository"))?;
     let secret_err = |e: &dyn std::fmt::Display| {
-        tracing::error!("build {}: cannot open a stored secret: {e}", row.id);
+        tracing::error!("build {id}: cannot open a stored secret: {e}");
         refuse("env_unreadable", "a stored secret cannot be decrypted")
     };
     let deploy_key: Option<Secret> = match &cfg.deploy_key_enc {
@@ -199,11 +214,11 @@ async fn plan_of(
         timeout: Duration::from_secs(u64::from(cfg.check_timeout_secs)),
     });
     Ok(BuildPlan {
-        build_id: row.id,
+        build_id: id,
         app: AppName::parse(&app.name).map_err(|_| bad("app name"))?,
         repo_url: RepoUrl::parse(&cfg.repo_url).map_err(|_| bad("repository address"))?,
         branch: Branch::parse(&cfg.branch).map_err(|_| bad("branch"))?,
-        sha: CommitSha::parse(&row.commit_sha).ok_or_else(|| bad("commit"))?,
+        sha: CommitSha::parse(commit).ok_or_else(|| bad("commit"))?,
         deploy_key,
         image_repo,
         registry,
@@ -215,7 +230,20 @@ async fn plan_of(
         dockerfile_path: parse_repo_path(&cfg.dockerfile_path)
             .map_err(|_| bad("Dockerfile path"))?,
         fetch_submodules: cfg.fetch_submodules,
+        source: SourceBuild {
+            overrides: overrides_of(cfg),
+            dockerfile: None,
+        },
     })
+}
+
+/// The commands the user chose for a build without a Dockerfile.
+pub(super) fn overrides_of(cfg: &BuildConfig) -> Overrides {
+    Overrides {
+        install: cfg.plan_install.clone(),
+        build: cfg.plan_build.clone(),
+        start: cfg.plan_start.clone(),
+    }
 }
 
 /// Hands a digest that passed everything to the normal deploy flow: the same per-app

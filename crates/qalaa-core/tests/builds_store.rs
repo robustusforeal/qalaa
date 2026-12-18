@@ -37,6 +37,9 @@ fn input<'a>(
         context_dir: "services/web",
         dockerfile_path: "docker/Dockerfile.prod",
         fetch_submodules: true,
+        plan_install: "npm ci",
+        plan_build: "",
+        plan_start: "node server.js",
     }
 }
 
@@ -67,6 +70,21 @@ async fn settings_keep_clear_and_replace_the_sealed_secret_and_key() {
     assert_eq!(c.context_dir, "services/web");
     assert_eq!(c.dockerfile_path, "docker/Dockerfile.prod");
     assert!(c.fetch_submodules);
+    assert_eq!(
+        (
+            c.plan_install.as_str(),
+            c.plan_build.as_str(),
+            c.plan_start.as_str()
+        ),
+        ("npm ci", "", "node server.js")
+    );
+    assert!(c.detected_plan.is_none());
+    let detected = serde_json::json!({ "language": "node" });
+    builds::set_detected_plan(&pool, app, &detected)
+        .await
+        .unwrap();
+    let c = builds::get_config(&pool, app).await.unwrap().unwrap();
+    assert_eq!(c.detected_plan, Some(detected));
     assert_eq!(
         builds::open_hook_secret(&vault(), app, &c.hook_secret_enc)
             .unwrap()

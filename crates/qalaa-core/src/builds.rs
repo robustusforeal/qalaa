@@ -201,6 +201,12 @@ pub struct BuildConfig {
     /// Dockerfile path inside the repository. Empty: `Dockerfile` in the context.
     pub dockerfile_path: String,
     pub fetch_submodules: bool,
+    /// Commands for a build without a Dockerfile. Empty: the detected one.
+    pub plan_install: String,
+    pub plan_build: String,
+    pub plan_start: String,
+    /// The last plan detected for this app (`build_source::SourcePlan` as JSON), if any.
+    pub detected_plan: Option<serde_json::Value>,
 }
 
 fn config_of(r: &PgRow) -> Result<BuildConfig, sqlx::Error> {
@@ -221,6 +227,10 @@ fn config_of(r: &PgRow) -> Result<BuildConfig, sqlx::Error> {
         context_dir: r.try_get("context_dir")?,
         dockerfile_path: r.try_get("dockerfile_path")?,
         fetch_submodules: r.try_get("fetch_submodules")?,
+        plan_install: r.try_get("plan_install")?,
+        plan_build: r.try_get("plan_build")?,
+        plan_start: r.try_get("plan_start")?,
+        detected_plan: r.try_get("detected_plan")?,
     })
 }
 
@@ -228,7 +238,8 @@ macro_rules! config_cols {
     () => {
         "app_id, repo_url, branch, builder_server_id, hook_secret_enc, deploy_key_enc, checks, \
          check_timeout_secs, migration_cmd, migration_db_image, auto_deploy, \
-         context_dir, dockerfile_path, fetch_submodules"
+         context_dir, dockerfile_path, fetch_submodules, \
+         plan_install, plan_build, plan_start, detected_plan"
     };
 }
 
@@ -287,6 +298,9 @@ pub struct ConfigInput<'a> {
     pub context_dir: &'a str,
     pub dockerfile_path: &'a str,
     pub fetch_submodules: bool,
+    pub plan_install: &'a str,
+    pub plan_build: &'a str,
+    pub plan_start: &'a str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -306,8 +320,9 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
     let r = sqlx::query(
         "INSERT INTO app_build_config AS t (app_id, repo_url, branch, builder_server_id, hook_secret_enc,
              deploy_key_enc, checks, check_timeout_secs, migration_cmd, migration_db_image, auto_deploy,
-             context_dir, dockerfile_path, fetch_submodules)
-         SELECT a.id, $2, $3, $4, COALESCE($5, ''::bytea), $6, $7, $8, $9, $10, $11, $13, $14, $15
+             context_dir, dockerfile_path, fetch_submodules, plan_install, plan_build, plan_start)
+         SELECT a.id, $2, $3, $4, COALESCE($5, ''::bytea), $6, $7, $8, $9, $10, $11, $13, $14, $15,
+             $16, $17, $18
          FROM apps a WHERE a.id = $1
          ON CONFLICT (app_id) DO UPDATE SET
              repo_url = EXCLUDED.repo_url, branch = EXCLUDED.branch,
@@ -318,7 +333,9 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
              migration_cmd = EXCLUDED.migration_cmd, migration_db_image = EXCLUDED.migration_db_image,
              auto_deploy = EXCLUDED.auto_deploy, context_dir = EXCLUDED.context_dir,
              dockerfile_path = EXCLUDED.dockerfile_path,
-             fetch_submodules = EXCLUDED.fetch_submodules, updated_at = now()",
+             fetch_submodules = EXCLUDED.fetch_submodules,
+             plan_install = EXCLUDED.plan_install, plan_build = EXCLUDED.plan_build,
+             plan_start = EXCLUDED.plan_start, updated_at = now()",
     )
     .bind(c.app)
     .bind(c.repo_url)
@@ -335,6 +352,9 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
     .bind(c.context_dir)
     .bind(c.dockerfile_path)
     .bind(c.fetch_submodules)
+    .bind(c.plan_install)
+    .bind(c.plan_build)
+    .bind(c.plan_start)
     .execute(pool)
     .await;
     match r {
@@ -348,6 +368,21 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
         }
         Err(e) => Err(e),
     }
+}
+
+/// Saves the plan detected for an app (a `build_source::SourcePlan` as JSON), so the page can
+/// show it. Nothing happens when the app has no build settings.
+pub async fn set_detected_plan(
+    pool: &PgPool,
+    app: Uuid,
+    plan: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE app_build_config SET detected_plan = $2 WHERE app_id = $1")
+        .bind(app)
+        .bind(plan)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 // ---- builds ----------------------------------------------------------------

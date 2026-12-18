@@ -9,6 +9,7 @@ use qalaa_core::build::{
     validate_registry_user,
 };
 use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
+use qalaa_core::build_source::{MARK_DOCKERFILE, READ_FILES};
 use qalaa_core::deploy::Digest;
 
 use crate::cmd::{Start, quote};
@@ -64,16 +65,9 @@ fn src_dir(plan: &BuildPlan) -> String {
     format!("\"$HOME/.qalaa/src/\"{}", quote(plan.app.as_str()))
 }
 
-/// Clones or fetches the repository and checks out exactly the commit. A private
-/// repository needs `ssh` and a deploy key; the git host's key must already be in the
-/// builder's `known_hosts` (host keys are checked, never trusted on first use).
-pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
-    let branch = quote(plan.branch.as_str());
-    let refspec = quote(&format!(
-        "+refs/heads/{b}:refs/remotes/origin/{b}",
-        b = plan.branch.as_str()
-    ));
-    let sha = quote(plan.sha.as_str());
+/// The temporary directory and the git environment: no prompts, the deploy key if there is
+/// one (read from stdin), and host keys that are checked, never trusted on first use.
+fn git_env(plan: &BuildPlan) -> (String, Vec<u8>) {
     let mut s = tmp_prelude(plan, "");
     s.push_str("export GIT_TERMINAL_PROMPT=0\n");
     let mut stdin = Vec::new();
@@ -88,6 +82,20 @@ pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
             "export GIT_SSH_COMMAND=\"ssh -o StrictHostKeyChecking=yes -o BatchMode=yes\"\n",
         );
     }
+    (s, stdin)
+}
+
+/// Clones or fetches the repository and checks out exactly the commit. A private
+/// repository needs `ssh` and a deploy key; the git host's key must already be in the
+/// builder's `known_hosts` (host keys are checked, never trusted on first use).
+pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
+    let branch = quote(plan.branch.as_str());
+    let refspec = quote(&format!(
+        "+refs/heads/{b}:refs/remotes/origin/{b}",
+        b = plan.branch.as_str()
+    ));
+    let sha = quote(plan.sha.as_str());
+    let (mut s, stdin) = git_env(plan);
     // With submodules off, a folder reused from a build that had them on must not keep
     // their files: they are emptied (while the old commit still lists them) and their
     // cached clones removed. Both are allowed to find nothing.
@@ -151,19 +159,85 @@ fn submodule_step(sha: &str) -> String {
     )
 }
 
+/// Looks at the source of a build without a Dockerfile. Prints `MARK_DOCKERFILE` when the
+/// repository has the Dockerfile the build would use. Otherwise it prints `P <path>` for each
+/// file (two levels deep, at most 500) and `F <name>:<line>` for each line of the small
+/// files `READ_FILES` that are regular files (never links, at most 64 KiB each), all from the
+/// build folder. The output is only parsed by the panel, never run.
+fn inspect_body(plan: &BuildPlan, dir: &str) -> Result<String, String> {
+    let (ctx, file) = build_paths(plan)?;
+    let dockerfile = match (file.is_empty(), ctx.is_empty()) {
+        (false, _) => file.clone(),
+        (true, true) => "Dockerfile".to_owned(),
+        (true, false) => format!("{ctx}/Dockerfile"),
+    };
+    let mut s = format!("cd {dir}\n");
+    s.push_str(&stay_inside(&[ctx.as_str(), file.as_str()]));
+    s.push_str(&format!(
+        "if [ -f {} ]; then echo {MARK_DOCKERFILE}; exit 0; fi\n",
+        quote(&dockerfile)
+    ));
+    if !ctx.is_empty() {
+        s.push_str(&format!("cd {}\n", quote(&ctx)));
+    }
+    s.push_str(
+        "find . -maxdepth 2 -type f -not -path './.git/*' -not -path '*/node_modules/*' \
+         | head -n 500 | sed 's|^\\./||; s/^/P /'\n",
+    );
+    s.push_str(&format!("for f in {}; do ", READ_FILES.join(" ")));
+    s.push_str(
+        "if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then head -c 65536 \"$f\" | sed \"s/^/F $f:/\"; echo; fi; done\n",
+    );
+    Ok(s)
+}
+
+/// The inspect step of a build, run on the checked-out commit.
+pub fn inspect(plan: &BuildPlan) -> Result<Start, String> {
+    let mut s = tmp_prelude(plan, "");
+    s.push_str(&inspect_body(plan, &src_dir(plan))?);
+    Ok(Start {
+        script: s,
+        stdin: Vec::new(),
+    })
+}
+
+/// The same look, for the "detect now" button: a shallow clone of the branch into the
+/// temporary directory, so no commit id is needed and no source folder is touched.
+pub fn detect(plan: &BuildPlan) -> Result<Start, String> {
+    let (mut s, stdin) = git_env(plan);
+    s.push_str(&format!(
+        "git clone -q --depth 1 --no-tags --no-recurse-submodules --branch {} -- {} \"$t/src\"\n",
+        quote(plan.branch.as_str()),
+        quote(plan.repo_url.as_str()),
+    ));
+    s.push_str(&inspect_body(plan, "\"$t/src\"")?);
+    Ok(Start { script: s, stdin })
+}
+
 /// Builds the image from the repository root, tags it `repo:sha`, pushes it. The last
 /// lines of the push output hold the digest.
 pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
     let (mut s, stdin) = docker_prelude(plan, "")?;
     let tag = quote(&plan.sha_tag());
     let (ctx, file) = build_paths(plan)?;
+    // A Dockerfile the panel generated (no Dockerfile in the repository) is written next to
+    // the other temporary files, outside the build context, and used with `-f`.
+    let generated = plan.source.dockerfile.is_some();
+    if let Some(text) = &plan.source.dockerfile {
+        s.push_str(&format!(
+            "printf '%s' {} > \"$t/Dockerfile.qalaa\"\n",
+            quote(text)
+        ));
+    }
     s.push_str(&format!(
         "cd {dir}\n{inside}\
          docker build --pull -t {tag} {file_arg}{ctx_arg} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n\
          docker push {tag} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 8000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n",
         dir = src_dir(plan),
         inside = stay_inside(&[ctx.as_str(), file.as_str()]),
-        file_arg = if file.is_empty() {
+        file_arg = if generated {
+            "-f \"$t/Dockerfile.qalaa\" ".to_owned()
+        } else if file.is_empty() {
             String::new()
         } else {
             format!("-f {} ", quote(&file))
@@ -376,6 +450,7 @@ mod tests {
             context_dir: String::new(),
             dockerfile_path: String::new(),
             fetch_submodules: false,
+            source: Default::default(),
         }
     }
 
@@ -406,7 +481,70 @@ mod tests {
             check(&p, &digest(), 0).unwrap(),
             migration(&p, &digest()).unwrap(),
             promote(&p, &digest()).unwrap(),
+            inspect(&p).unwrap(),
+            detect(&p).unwrap(),
         ]
+    }
+
+    #[test]
+    fn a_generated_dockerfile_is_written_as_one_quoted_word_and_used_with_f() {
+        let mut p = plan();
+        let text = "FROM node:22-slim\nRUN [\"sh\",\"-c\",\"echo 'hi' && $(id)\"]\n";
+        p.source.dockerfile = Some(text.into());
+        let b = build_push(&p).unwrap().script;
+        let head = b.lines().find(|l| l.starts_with("printf '%s' ")).unwrap();
+        assert_eq!(b.matches("printf '%s' ").count(), 1);
+        // The text is several lines, so read the word from the whole script, not the line.
+        let start = b.find("printf '%s' ").unwrap() + "printf '%s' ".len();
+        let end = b.find(" > \"$t/Dockerfile.qalaa\"").unwrap();
+        assert_eq!(unquote(&b[start..end]).as_deref(), Some(text));
+        assert!(head.starts_with("printf"));
+        assert!(b.contains("-f \"$t/Dockerfile.qalaa\" . >"));
+        assert!(b.find("Dockerfile.qalaa").unwrap() < b.find("docker build").unwrap());
+        // Without one, nothing about it is in the script.
+        assert!(
+            !build_push(&plan())
+                .unwrap()
+                .script
+                .contains("Dockerfile.qalaa")
+        );
+    }
+
+    #[test]
+    fn inspect_prints_the_dockerfile_mark_or_a_listing_and_runs_nothing_from_the_repository() {
+        let s = inspect(&plan()).unwrap().script;
+        assert!(s.contains("if [ -f 'Dockerfile' ]; then echo QALAA-DOCKERFILE; exit 0; fi"));
+        assert!(s.contains("find . -maxdepth 2 -type f"));
+        assert!(s.contains("[ ! -L \"$f\" ]") && s.contains("head -c 65536"));
+        for f in qalaa_core::build_source::READ_FILES {
+            assert!(s.contains(f), "{f}");
+        }
+        let mut p = plan();
+        p.context_dir = "svc".into();
+        let s = inspect(&p).unwrap().script;
+        assert!(s.contains("if [ -f 'svc/Dockerfile' ]"));
+        assert!(s.contains("cd 'svc'\nfind"));
+        assert!(s.find("realpath").unwrap() < s.find("find .").unwrap());
+        p.dockerfile_path = "docker/Dockerfile.prod".into();
+        assert!(
+            inspect(&p)
+                .unwrap()
+                .script
+                .contains("if [ -f 'docker/Dockerfile.prod' ]")
+        );
+        p.context_dir = "../x".into();
+        assert!(inspect(&p).is_err());
+    }
+
+    #[test]
+    fn detect_clones_the_branch_shallow_with_the_same_checked_host_keys() {
+        let d = detect(&plan()).unwrap();
+        assert_eq!(String::from_utf8(d.stdin).unwrap(), KEY);
+        assert!(d.script.contains(
+            "git clone -q --depth 1 --no-tags --no-recurse-submodules --branch 'main' -- 'git@github.com:acme/web.git' \"$t/src\""
+        ));
+        assert!(d.script.contains("StrictHostKeyChecking=yes"));
+        assert!(!d.script.contains("BEGIN OPENSSH"));
     }
 
     #[test]

@@ -16,6 +16,7 @@ use qalaa_core::build::{
     parse_checks, parse_db_image, parse_repo_path, parse_timeout, validate_command,
     validate_hook_secret,
 };
+use qalaa_core::build_source::{self, Resolved, SourcePlan};
 use qalaa_core::builds::{self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, Saved};
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord};
@@ -23,12 +24,15 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::build_worker::{overrides_of, plan_of};
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, empty_section, esc, field, form_l, hidden, page, redirect, submit, textarea,
+    alert, anchored, empty_section, esc, field, form_l, hidden, page, redirect, submit,
+    submit_quiet, textarea,
 };
+use super::servers::docker_of;
 use super::state::AppState;
 
 const LIST: i64 = 20;
@@ -59,6 +63,13 @@ pub struct SettingsForm {
     dockerfile: String,
     /// A checkbox: present only when ticked.
     submodules: Option<String>,
+    /// The commands of a build without a Dockerfile. Empty: the detected one.
+    #[serde(default)]
+    plan_install: String,
+    #[serde(default)]
+    plan_build: String,
+    #[serde(default)]
+    plan_start: String,
 }
 
 #[derive(Deserialize)]
@@ -81,12 +92,23 @@ struct Valid {
     context_dir: String,
     dockerfile: String,
     submodules: bool,
+    plan_install: String,
+    plan_build: String,
+    plan_start: String,
 }
 
 enum Key {
     Keep,
     Set(String),
     Clear,
+}
+
+/// One command of the build plan: empty keeps the detected one, otherwise one printable line.
+fn plan_command(c: &str) -> Result<String, &'static str> {
+    match c.trim() {
+        "" => Ok(String::new()),
+        c => validate_command(c, "builds.invalid.plan"),
+    }
 }
 
 /// Validated settings. `has_config` says whether a first save, which needs a secret.
@@ -137,6 +159,9 @@ fn validate(f: &SettingsForm, has_config: bool, builders: &[Uuid]) -> Result<Val
         context_dir: parse_repo_path(&f.context_dir)?,
         dockerfile: parse_repo_path(&f.dockerfile)?,
         submodules: f.submodules.is_some(),
+        plan_install: plan_command(&f.plan_install)?,
+        plan_build: plan_command(&f.plan_build)?,
+        plan_start: plan_command(&f.plan_start)?,
     })
 }
 
@@ -228,6 +253,9 @@ struct Shown {
     context_dir: String,
     dockerfile: String,
     submodules: bool,
+    plan_install: String,
+    plan_build: String,
+    plan_start: String,
 }
 
 impl Shown {
@@ -248,6 +276,9 @@ impl Shown {
                 context_dir: c.context_dir.clone(),
                 dockerfile: c.dockerfile_path.clone(),
                 submodules: c.fetch_submodules,
+                plan_install: c.plan_install.clone(),
+                plan_build: c.plan_build.clone(),
+                plan_start: c.plan_start.clone(),
             },
             None => Self {
                 repo: String::new(),
@@ -261,6 +292,9 @@ impl Shown {
                 context_dir: String::new(),
                 dockerfile: String::new(),
                 submodules: false,
+                plan_install: String::new(),
+                plan_build: String::new(),
+                plan_start: String::new(),
             },
         }
     }
@@ -278,6 +312,9 @@ impl Shown {
             context_dir: f.context_dir.clone(),
             dockerfile: f.dockerfile.clone(),
             submodules: f.submodules.is_some(),
+            plan_install: f.plan_install.clone(),
+            plan_build: f.plan_build.clone(),
+            plan_start: f.plan_start.clone(),
         }
     }
 }
@@ -325,8 +362,47 @@ fn settings_form(
         esc(&t(l, "builds.field.deploy_key")),
         set(cfg.is_some_and(|c| c.deploy_key_enc.is_some()))
     );
+    // The detected command is shown as the hint of its field, so an empty field reads as
+    // "this one".
+    let detected = cfg.and_then(source_plan_of);
+    let hint = |pick: fn(&SourcePlan) -> String| {
+        detected
+            .as_ref()
+            .map(|p| format!(" placeholder=\"{}\"", esc(&pick(p))))
+            .unwrap_or_default()
+    };
+    let plan_fields = format!(
+        "{}{}{}",
+        field(
+            l,
+            "builds.field.plan_install",
+            "plan_install",
+            "text",
+            &v.plan_install,
+            &format!(
+                "maxlength=\"500\" dir=\"ltr\"{}",
+                hint(|p| p.install.clone())
+            )
+        ),
+        field(
+            l,
+            "builds.field.plan_build",
+            "plan_build",
+            "text",
+            &v.plan_build,
+            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.build.clone()))
+        ),
+        field(
+            l,
+            "builds.field.plan_start",
+            "plan_start",
+            "text",
+            &v.plan_start,
+            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.start.clone()))
+        ),
+    );
     let extra = format!(
-        "{}{}<p><label><input type=\"checkbox\" name=\"submodules\" value=\"1\"{}> {}</label></p>",
+        "{}{}<p><label><input type=\"checkbox\" name=\"submodules\" value=\"1\"{}> {}</label></p>{plan_fields}",
         field(
             l,
             "builds.field.context_dir",
@@ -427,6 +503,75 @@ fn settings_form(
     )
 }
 
+/// The plan stored for the app, when the last look found one to build from source.
+fn source_plan_of(c: &BuildConfig) -> Option<SourcePlan> {
+    serde_json::from_value(c.detected_plan.clone()?).ok()
+}
+
+/// What the build plan of the app is: the detected one next to what the next build uses,
+/// and the button that looks at the branch now, before any build.
+fn plan_section(cx: &Ctx, app: &AppRecord, cfg: &BuildConfig, can_manage: bool) -> String {
+    let l = cx.locale;
+    let mut out = format!(
+        "<h2>{}</h2><p>{}</p>",
+        esc(&t(l, "builds.plan.title")),
+        esc(&t(l, "builds.plan.intro"))
+    );
+    let none = esc(&t(l, "builds.plan.no_command"));
+    let cmd = |c: &str| {
+        if c.is_empty() {
+            none.clone()
+        } else {
+            format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(c))
+        }
+    };
+    match (&cfg.detected_plan, source_plan_of(cfg)) {
+        (_, Some(p)) => {
+            let used = p.with_overrides(&overrides_of(cfg));
+            let language = if p.framework.is_empty() {
+                p.language.label().to_owned()
+            } else {
+                format!("{} ({})", p.language.label(), p.framework)
+            };
+            let row = |label: &str, a: String, b: String| {
+                format!(
+                    "<tr><th scope=\"row\">{}</th><td>{a}</td><td>{b}</td></tr>",
+                    esc(&t(l, label))
+                )
+            };
+            out.push_str(&format!(
+                "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{}{}{}{}{}{}</tbody></table>",
+                esc(&t(l, "builds.plan.item")),
+                esc(&t(l, "builds.plan.detected")),
+                esc(&t(l, "builds.plan.used")),
+                row("builds.plan.language", esc(&language), esc(&language)),
+                row("builds.plan.version", esc(&p.version), esc(&used.version)),
+                row("builds.plan.install", cmd(&p.install), cmd(&used.install)),
+                row("builds.plan.build", cmd(&p.build), cmd(&used.build)),
+                row("builds.plan.start", cmd(&p.start), cmd(&used.start)),
+                row(
+                    "builds.plan.port",
+                    p.port.to_string(),
+                    used.port.to_string()
+                ),
+            ));
+        }
+        (Some(v), None) if v["dockerfile"].as_bool() == Some(true) => {
+            out.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.plan.dockerfile"))));
+        }
+        _ => out.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.plan.none")))),
+    }
+    if can_manage {
+        out.push_str(&form_l(
+            l,
+            &format!("/apps/{}/builds/detect", app.id),
+            &cx.csrf,
+            &submit_quiet(l, "builds.plan.detect"),
+        ));
+    }
+    out
+}
+
 fn run_form(cx: &Ctx, app: &AppRecord, last: Option<&BuildRow>) -> String {
     let l = cx.locale;
     // A fresh key per page view: a double click replays it and queues one build only.
@@ -494,7 +639,8 @@ async fn render(
             let v = shown.map_or_else(|| Shown::stored(cfg.as_ref()), Shown::from_form);
             body.push_str(&settings_form(cx, app, cfg.as_ref(), &builders, &v));
         }
-        if cfg.is_some() {
+        if let Some(c) = &cfg {
+            body.push_str(&plan_section(cx, app, c, true));
             body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.run_title"))));
             body.push_str(&run_form(cx, app, rows.first()));
         }
@@ -506,6 +652,7 @@ async fn render(
             esc(&t(l, "builds.field.branch")),
             esc(&c.branch),
         ));
+        body.push_str(&plan_section(cx, app, c, false));
     }
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.title"))));
     let next = if !can_manage {
@@ -625,6 +772,9 @@ pub async fn settings_post(
         context_dir: &v.context_dir,
         dockerfile_path: &v.dockerfile,
         fetch_submodules: v.submodules,
+        plan_install: &v.plan_install,
+        plan_build: &v.plan_build,
+        plan_start: &v.plan_start,
     };
     match builds::save_config(&st.pool, &input).await {
         Ok(Saved::Saved) => {
@@ -640,6 +790,11 @@ pub async fn settings_post(
                     "auto_deploy": v.auto_deploy,
                     "context_dir": v.context_dir, "dockerfile": v.dockerfile,
                     "submodules": v.submodules,
+                    "plan_overrides": {
+                        "install": !v.plan_install.is_empty(),
+                        "build": !v.plan_build.is_empty(),
+                        "start": !v.plan_start.is_empty(),
+                    },
                     "secret_changed": v.hook_secret.is_some(),
                     "key": match v.key { Key::Keep => "kept", Key::Set(_) => "set", Key::Clear => "cleared" },
                 }),
@@ -653,6 +808,106 @@ pub async fn settings_post(
             internal(cx.locale)
         }
     }
+}
+
+/// Looks at the branch on the builder now (a shallow clone, no build), saves what was
+/// detected, and shows it on the page. Nothing is built or pushed.
+pub async fn detect_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let app = match load_app(&st, &cx, id).await {
+        Ok(app) => app,
+        Err(r) => return r,
+    };
+    let cfg = match builds::get_config(&st.pool, id).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("load build settings failed: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let no_builder = || {
+        refused(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "builds.plan.no_builder",
+        )
+    };
+    let Some(server_id) = cfg.builder_server_id else {
+        return no_builder();
+    };
+    match builds::is_builder(&st.pool, server_id).await {
+        Ok(true) => {}
+        Ok(false) => return no_builder(),
+        Err(e) => {
+            tracing::error!("builder mark not read: {e}");
+            return internal(cx.locale);
+        }
+    }
+    let server = match store::get_server(&st.pool, server_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return no_builder(),
+        Err(e) => {
+            tracing::error!("builder server not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    // No commit is built, so the plan carries a placeholder id that is never fetched.
+    let plan = match plan_of(&st, Uuid::new_v4(), &"0".repeat(40), &app, &cfg).await {
+        Ok(p) => p,
+        Err(r) => {
+            tracing::warn!("detect for app {id}: {}", r.1);
+            return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "builds.plan.failed");
+        }
+    };
+    let out = match docker_of(&server).detect_source(&plan).await {
+        Ok(out) => out,
+        Err(e) => {
+            tracing::warn!("detect for app {id} failed: {}", e.output);
+            return refused(&cx, StatusCode::BAD_GATEWAY, "builds.plan.failed");
+        }
+    };
+    let (kept, summary) = match build_source::resolve(&out, &overrides_of(&cfg)) {
+        Ok(Resolved::Generated { detected, .. }) => (
+            serde_json::to_value(&detected).ok(),
+            detected.language.label(),
+        ),
+        Ok(Resolved::Dockerfile) => (
+            Some(serde_json::json!({ "dockerfile": true })),
+            "dockerfile",
+        ),
+        Err(_) => {
+            return refused(
+                &cx,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "builds.plan.undetected",
+            );
+        }
+    };
+    if let Some(json) = kept
+        && let Err(e) = builds::set_detected_plan(&st.pool, id, &json).await
+    {
+        tracing::error!("the detected plan was not saved: {e}");
+        return internal(cx.locale);
+    }
+    audit(
+        &st,
+        who(a),
+        actions::BUILD_DETECT,
+        &resource,
+        Outcome::Success,
+        serde_json::json!({ "result": summary }),
+    )
+    .await;
+    redirect(&format!("/apps/{id}/builds"))
 }
 
 pub async fn run_post(
@@ -734,6 +989,9 @@ mod tests {
             context_dir: String::new(),
             dockerfile: String::new(),
             submodules: None,
+            plan_install: String::new(),
+            plan_build: String::new(),
+            plan_start: String::new(),
         }
     }
 
@@ -764,6 +1022,19 @@ mod tests {
     }
 
     #[test]
+    fn plan_commands_are_trimmed_and_may_be_left_empty() {
+        let mut f = input();
+        f.plan_install = "  npm ci --ignore-scripts ".into();
+        f.plan_start = "node dist/main.js".into();
+        let v = ok(&f, false).ok().unwrap();
+        assert_eq!(v.plan_install, "npm ci --ignore-scripts");
+        assert_eq!(
+            (v.plan_build.as_str(), v.plan_start.as_str()),
+            ("", "node dist/main.js")
+        );
+    }
+
+    #[test]
     fn the_first_save_needs_a_secret_later_ones_may_keep_it() {
         let mut f = input();
         f.hook_secret = String::new();
@@ -785,7 +1056,12 @@ mod tests {
     #[test]
     fn bad_fields_name_their_error() {
         type Edit = fn(&mut SettingsForm);
-        let cases: [(Edit, &str); 9] = [
+        let cases: [(Edit, &str); 11] = [
+            (
+                |f| f.plan_start = "node a.js\nUSER root".into(),
+                "builds.invalid.plan",
+            ),
+            (|f| f.plan_install = "x".repeat(501), "builds.invalid.plan"),
             (|f| f.context_dir = "../x".into(), "builds.invalid.path"),
             (
                 |f| f.dockerfile = "/etc/passwd".into(),
