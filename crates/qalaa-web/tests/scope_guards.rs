@@ -93,6 +93,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         // actions
         p("/deploy"),
         p("/rollback"),
+        p("/promote"),
         p("/secrets"),
         p("/secrets/delete"),
         p("/domains"),
@@ -191,6 +192,9 @@ async fn every_page_that_is_not_named_safe_is_closed_to_a_limited_user() {
         "/users".to_owned(),
         format!("/users/{id}/apps"),
         "/registries".to_owned(),
+        "/projects".to_owned(),
+        format!("/projects/{id}"),
+        "/settings/update".to_owned(),
         "/integrations/webhooks".to_owned(),
         "/status".to_owned(),
         "/home".to_owned(),
@@ -203,8 +207,23 @@ async fn every_page_that_is_not_named_safe_is_closed_to_a_limited_user() {
         let s = status(Role::Admin, AppScope::Only(vec![id]), get(&p)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
     }
-    for p in ["/apps/new", "/servers/new", "/alerts/test", "/users/invite"] {
+    for p in [
+        "/apps/new",
+        "/servers/new",
+        "/alerts/test",
+        "/users/invite",
+        "/projects",
+        "/settings/update",
+        "/settings/update/apply",
+    ] {
         let s = status(Role::Admin, AppScope::Only(vec![id]), post(p)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
+    }
+    for p in [
+        format!("/projects/{id}/environments"),
+        format!("/projects/{id}/assign"),
+    ] {
+        let s = status(Role::Admin, AppScope::Only(vec![id]), post(&p)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
     }
 }

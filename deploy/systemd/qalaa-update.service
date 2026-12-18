@@ -1,0 +1,11 @@
+[Unit]
+Description=Qalaa panel update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Optional: QALAA_UPDATE_DIR, QALAA_UPDATE_RESULT_DIR, QALAA_ENV_FILE, QALAA_BIN_DIR, QALAA_SERVICE.
+EnvironmentFile=-/etc/qalaa/update.env
+ExecStart=/usr/local/sbin/qalaa-self-update
+TimeoutStartSec=20min

@@ -111,6 +111,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/projects",
+                key: "nav.projects",
+                icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2",
+                needs: Some(Action::ViewApps),
+                also: &[],
+            },
+            Link {
                 href: "/registries",
                 key: "nav.registries",
                 icon: "M12 2l9 5v10l-9 5-9-5V7zM12 12l9-5M12 12v10M12 12L3 7",
@@ -190,6 +197,13 @@ static GROUPS: [Group; 4] = [
                 key: "nav.oidc",
                 icon: "M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6zM9 12l2 2 4-4",
                 needs: Some(Action::ManageOidc),
+                also: &[],
+            },
+            Link {
+                href: "/settings/update",
+                key: "nav.update",
+                icon: "M12 3v12M7 8l5-5 5 5M4 20h16",
+                needs: Some(Action::ManageUpdates),
                 also: &[],
             },
             Link {
