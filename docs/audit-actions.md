@@ -12,7 +12,7 @@ Every row in the audit log has an `action` name. This page lists each name that 
 | `actor_id` | The user id, or `anonymous` when no user is signed in. |
 | `actor_role` | `owner`, `admin` or `viewer`, or empty. |
 | `action` | One of the names below. |
-| `resource` | What the action touched. Most rows use a prefix and an id, for example `app:<id>`, `server:<id>`, `user:<id>`, `database:<id>`, `webhook:<id>`, `token:<id>`, `container:<id>`, `backup:<id>`, `alert:<id>`, `registry:<id>`, `session:<id>`. Some rows use a plain word such as `login`. |
+| `resource` | What the action touched. Most rows use a prefix and an id, for example `app:<id>`, `server:<id>`, `user:<id>`, `database:<id>`, `stack:<id>`, `webhook:<id>`, `token:<id>`, `container:<id>`, `backup:<id>`, `alert:<id>`, `registry:<id>`, `session:<id>`. Some rows use a plain word such as `login`. |
 | `outcome` | `success`, `denied` or `failure`. |
 | `detail` | A JSON object with facts about the event. It never holds secrets. |
 
@@ -146,6 +146,18 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `database.create` | Creating a database started. See [databases.md](databases.md). |
 | `database.create_finish` | Creating a database ended. |
 | `database.delete` | A database was deleted. |
+
+### Stacks
+
+| Action | When it is written |
+|--------|--------------------|
+| `stack.create` | A stack was created from a compose file. See [stacks.md](stacks.md). |
+| `stack.update` | The compose file of a stack was changed. |
+| `stack.deploy` | A deploy of a stack started. |
+| `stack.deploy_finish` | A deploy of a stack ended. |
+| `stack.stop` | A stack was stopped. |
+| `stack.restart` | A stack was restarted. |
+| `stack.remove` | A stack was removed. |
 
 ### Backups, recovery and audit export
 

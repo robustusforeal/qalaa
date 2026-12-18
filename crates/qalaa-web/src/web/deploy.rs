@@ -79,6 +79,9 @@ pub async fn deploy_post(
             return internal(cx.locale);
         }
     }
+    if let Some(r) = super::stacks::redirect_stack(&st, cx.locale, id).await {
+        return r;
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return not_found(cx.locale),

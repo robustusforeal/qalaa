@@ -155,7 +155,7 @@ cargo test --workspace -- --include-ignored   # needs QALAA_TEST_DATABASE_URL
 
 The full list is the [documentation index](docs/README.md). The main pages:
 
-[Install](docs/install.md), [configuration](docs/configuration.md), [troubleshooting](docs/troubleshooting.md), [hardening](docs/hardening.md), [roles](docs/roles.md), [domains](docs/domains.md), [databases](docs/databases.md), [adopting containers](docs/adopt.md), [builds](docs/builds.md), [backups](docs/backups.md), [monitoring](docs/monitoring.md), [outgoing webhooks](docs/webhooks.md), [API](docs/api.md), [CLI](docs/cli.md), [demo mode](docs/demo.md), [architecture](docs/architecture.md), [ports](docs/ports.md), [what runs on your servers](docs/what-runs-on-your-servers.md), [audit actions](docs/audit-actions.md), [threat model](docs/threat-model.md).
+[Install](docs/install.md), [configuration](docs/configuration.md), [troubleshooting](docs/troubleshooting.md), [hardening](docs/hardening.md), [roles](docs/roles.md), [domains](docs/domains.md), [databases](docs/databases.md), [stacks](docs/stacks.md), [adopting containers](docs/adopt.md), [builds](docs/builds.md), [backups](docs/backups.md), [monitoring](docs/monitoring.md), [outgoing webhooks](docs/webhooks.md), [API](docs/api.md), [CLI](docs/cli.md), [demo mode](docs/demo.md), [architecture](docs/architecture.md), [ports](docs/ports.md), [what runs on your servers](docs/what-runs-on-your-servers.md), [audit actions](docs/audit-actions.md), [threat model](docs/threat-model.md).
 
 ## Contributing
 

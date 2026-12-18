@@ -65,6 +65,7 @@ mod servers;
 mod sessions;
 mod sidebar;
 mod sparkline;
+mod stacks;
 mod state;
 mod status;
 mod templates;
@@ -190,6 +191,21 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/databases/{id}/delete",
             get(databases::delete_get).post(databases::delete_post),
+        )
+        .route("/stacks", get(stacks::list_get))
+        .route("/stacks/new", get(stacks::new_get).post(stacks::new_post))
+        .route("/stacks/{id}", get(stacks::detail_get))
+        .route(
+            "/stacks/{id}/edit",
+            get(stacks::edit_get).post(stacks::edit_post),
+        )
+        .route("/stacks/{id}/deploy", post(stacks::deploy_post))
+        .route("/stacks/{id}/stop", post(stacks::stop_post))
+        .route("/stacks/{id}/restart", post(stacks::restart_post))
+        .route("/stacks/{id}/logs/{service}", get(stacks::logs_get))
+        .route(
+            "/stacks/{id}/delete",
+            get(stacks::delete_get).post(stacks::delete_post),
         )
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))

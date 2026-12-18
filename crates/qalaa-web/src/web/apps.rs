@@ -44,10 +44,16 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         Err(r) => return r,
     };
     let l = cx.locale;
-    let hidden = match qalaa_core::database_store::ids(&st.pool).await {
-        Ok(v) => v,
+    let hidden = match tokio::try_join!(
+        qalaa_core::database_store::ids(&st.pool),
+        qalaa_core::stack_store::ids(&st.pool)
+    ) {
+        Ok((mut v, s)) => {
+            v.extend(s);
+            v
+        }
         Err(e) => {
-            tracing::error!("list databases failed: {e}");
+            tracing::error!("list databases and stacks failed: {e}");
             return internal(l);
         }
     };
@@ -79,8 +85,9 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         String::new()
     };
     let add = format!(
-        "{add}<p><a href=\"/databases\">{}</a></p>",
-        esc(&t(l, "databases.link"))
+        "{add}<p><a href=\"/databases\">{}</a> | <a href=\"/stacks\">{}</a></p>",
+        esc(&t(l, "databases.link")),
+        esc(&t(l, "stacks.link"))
     );
     let rows: String = list
         .iter()
@@ -521,6 +528,9 @@ pub async fn detail_get(
             tracing::error!("database check failed: {e}");
             return internal(l);
         }
+    }
+    if let Some(r) = super::stacks::redirect_stack(&st, l, id).await {
+        return r;
     }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
