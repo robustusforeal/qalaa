@@ -158,6 +158,9 @@ async fn inputs(
             return Err(internal(l));
         }
     }
+    if let Some(r) = super::stacks::redirect_stack(st, l, id).await {
+        return Err(r);
+    }
     let servers = store::list_server_records(&st.pool).await.map_err(|e| {
         tracing::error!("move: servers not listed: {e}");
         internal(l)

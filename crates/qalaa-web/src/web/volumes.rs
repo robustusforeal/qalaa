@@ -323,6 +323,9 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(AppRecord, Vec<Volum
             return Err(internal(cx.locale));
         }
     }
+    if let Some(r) = super::stacks::redirect_stack(st, cx.locale, id).await {
+        return Err(r);
+    }
     match volumes_store::list(&st.pool, id).await {
         Ok(rows) => Ok((app, rows)),
         Err(e) => {

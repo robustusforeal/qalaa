@@ -85,6 +85,9 @@ pub async fn restart_post(
             return internal(l);
         }
     }
+    if let Some(r) = super::stacks::redirect_stack(&st, l, id).await {
+        return r;
+    }
     let health = match health_store::get(&st.pool, id).await {
         Ok(Some(h)) => h,
         other => {
