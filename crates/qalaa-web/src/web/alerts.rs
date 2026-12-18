@@ -139,7 +139,9 @@ pub fn compose(
             format!("{base}/apps/{}", a.app_id)
         }
     };
-    let safe_error = one_line(&redact(&a.error, env), MAX_ERROR_CHARS);
+    // Env values first, then the known secret shapes (API tokens, signatures, URL passwords).
+    let masked = redact(&a.error, env);
+    let safe_error = one_line(&qalaa_core::logging::redact(&masked), MAX_ERROR_CHARS);
     Mail {
         subject: format!("[Qalaa] {}", t(l, a.kind.subject_key())),
         body: section(l, a, &link, &safe_error),
@@ -737,8 +739,9 @@ mod tests {
 
     #[test]
     fn a_mail_is_in_one_language_that_follows_the_setting() {
-        let en = compose(&alert(), Locale::En, None, &[]);
-        let ar = compose(&alert(), Locale::Ar, None, &[]);
+        let a = alert();
+        let en = compose(&a, Locale::En, None, &[]);
+        let ar = compose(&a, Locale::Ar, None, &[]);
         assert_ne!(en.subject, ar.subject);
         assert!(!en.subject.contains(" / ") && !ar.body.contains("-----"));
         let on = Alerts::configure(
@@ -748,9 +751,22 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(on.prepare_test(&alert()), Some(ar));
+        assert_eq!(on.prepare_test(&a), Some(ar));
         let on = on.in_language(Locale::En);
-        assert_eq!(on.prepare_test(&alert()), Some(en));
+        assert_eq!(on.prepare_test(&a), Some(en));
+    }
+
+    #[test]
+    fn known_secret_shapes_are_masked_in_the_mail_even_when_not_in_the_env() {
+        let mut a = alert();
+        a.error =
+            "pull failed: https://bob:s3cretpw@registry.example.com/x token qlk_abcdefgh12345678 \
+                   DB_PASSWORD=hunter2hunter2"
+                .into();
+        let m = compose(&a, Locale::En, None, &env());
+        for leak in ["s3cretpw", "qlk_abcdefgh12345678", "hunter2"] {
+            assert!(!m.body.contains(leak), "{leak}: {}", m.body);
+        }
     }
 
     #[test]
