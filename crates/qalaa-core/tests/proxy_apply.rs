@@ -56,6 +56,9 @@ impl Runtime for FileServer {
     async fn stop(&self, _: &str) -> Result<(), RuntimeError> {
         Ok(())
     }
+    async fn scan(&self, _: &str, _: &str) -> Result<String, RuntimeError> {
+        Err(RuntimeError::Command("unsupported".into()))
+    }
     async fn restart(&self, _: &str) -> Result<(), RuntimeError> {
         Ok(())
     }

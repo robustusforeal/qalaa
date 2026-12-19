@@ -34,6 +34,9 @@ pub struct Config {
     pub ssh_key_passphrase_file: Option<PathBuf>,
     /// `QALAA_DEMO`: public read-only demo. See docs/demo.md.
     pub demo: bool,
+    /// `QALAA_SCANNER_IMAGE`: the pinned image (`repo@sha256:...`) that scans images for
+    /// known vulnerabilities on the target server. Unset means no scan can run.
+    pub scanner_image: Option<String>,
 }
 
 impl Default for Config {
@@ -49,6 +52,38 @@ impl Default for Config {
             ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
             ssh_key_passphrase_file: None,
             demo: false,
+            scanner_image: None,
+        }
+    }
+}
+
+const SCANNER_IMAGE_VAR: &str = "QALAA_SCANNER_IMAGE";
+
+/// Unset or blank means no scanner. Anything else must be a digest-pinned image reference,
+/// so a moving tag can never decide what scans an image. The error never repeats the value.
+fn scanner_from(name: &str, value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let pinned = raw.split_once('@').is_some_and(|(repo, digest)| {
+        qalaa_core::deploy::ImageRepo::parse(repo).is_ok()
+            && qalaa_core::deploy::Digest::parse(digest).is_ok()
+    });
+    if pinned {
+        Ok(Some(raw.to_owned()))
+    } else {
+        Err(format!(
+            "{name} must be an image pinned by digest (repo@sha256:...)"
+        ))
+    }
+}
+
+fn scanner_from_env() -> Result<Option<String>, String> {
+    match std::env::var(SCANNER_IMAGE_VAR) {
+        Ok(v) => scanner_from(SCANNER_IMAGE_VAR, Some(&v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{SCANNER_IMAGE_VAR} is not valid text"))
         }
     }
 }
@@ -196,6 +231,7 @@ impl Config {
                     PathBuf::from,
                 ),
             ssh_key_passphrase_file: passphrase_file_from_env()?,
+            scanner_image: scanner_from_env()?,
             ..Self::default()
         })
     }
@@ -328,6 +364,23 @@ mod tests {
         assert_eq!(parse_concurrency(Some("8")), 8);
         assert_eq!(parse_concurrency(Some("9")), 8);
         assert_eq!(parse_concurrency(Some(" 3 ")), 3);
+    }
+
+    #[test]
+    fn the_scanner_image_must_be_pinned_by_digest() {
+        let good = format!("ghcr.io/acme/scanner@sha256:{}", "a".repeat(64));
+        assert_eq!(scanner_from("X", None), Ok(None));
+        assert_eq!(scanner_from("X", Some("  ")), Ok(None));
+        assert_eq!(scanner_from("X", Some(&good)), Ok(Some(good.clone())));
+        for bad in [
+            "ghcr.io/acme/scanner:latest",
+            "ghcr.io/acme/scanner",
+            "x@sha256:12",
+        ] {
+            let e = scanner_from("X", Some(bad)).unwrap_err();
+            assert!(e.starts_with("X "), "{e}");
+            assert!(!e.contains(bad), "{e}");
+        }
     }
 
     #[test]

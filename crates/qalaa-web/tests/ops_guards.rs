@@ -194,18 +194,35 @@ async fn only_the_owner_changes_deploy_rules_and_moves_apps() {
     let app = Uuid::new_v4();
     let rules = format!("/apps/{app}/deploy-policy");
     let moves = format!("/apps/{app}/move");
+    let scan = format!("/apps/{app}/scan-policy");
     let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
     for role in [Role::Admin, Role::Viewer] {
         for req in [
             post(&rules, "hours=24"),
             post(&moves, "to=x&confirm=x"),
             get(moves.clone()),
+            post(&scan, "mode=warn&threshold=high"),
         ] {
             assert_eq!(status(role, req).await, StatusCode::FORBIDDEN, "{role:?}");
         }
     }
-    for req in [post(&rules, "hours=24"), post(&moves, "to=x&confirm=x")] {
+    for req in [
+        post(&rules, "hours=24"),
+        post(&moves, "to=x&confirm=x"),
+        post(&scan, "mode=warn&threshold=high"),
+    ] {
         assert_ne!(status(Role::Owner, req).await, StatusCode::FORBIDDEN);
+    }
+    for body in [
+        "mode=on&threshold=high",
+        "mode=block&threshold=unknown",
+        "mode=warn",
+    ] {
+        assert_eq!(
+            status(Role::Owner, post(&scan, body)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
     }
     for body in ["hours=0", "hours=24&d4=on&start=18:00&end=17:00"] {
         assert_eq!(
