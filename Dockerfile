@@ -7,7 +7,7 @@
 # plain variables) at run time. See docs/configuration.md.
 
 # Base images are pinned by digest (the multi-arch index) and Dependabot moves the pins.
-FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 # OpenSSL is needed by the proxy (Pingora). The panel uses rustls.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libssl-dev pkg-config cmake \
