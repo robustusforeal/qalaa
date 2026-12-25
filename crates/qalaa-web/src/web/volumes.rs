@@ -17,7 +17,7 @@ use qalaa_core::i18n::{Locale, t};
 use qalaa_core::runtime::Runtime;
 use qalaa_core::volumes::{parse_mount_path, parse_volume_name};
 use qalaa_core::volumes_store::{self, AddOutcome, VolumeRow};
-use qalaa_core::{proxy_store, store};
+use qalaa_core::{previews, proxy_store, store};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -364,6 +364,10 @@ async fn blocked(st: &AppState, app: &AppRecord) -> Result<Option<&'static str>,
     {
         return Ok(Some("volumes.delete.has_domains"));
     }
+    // A preview is an app of its own: it would keep running, with its copy of the secrets.
+    if !previews::list(&st.pool, app.id).await?.is_empty() {
+        return Ok(Some("volumes.delete.has_previews"));
+    }
     Ok(None)
 }
 
@@ -386,6 +390,14 @@ pub async fn delete_post(
     if f.confirm.trim() != app.name {
         return page_with(StatusCode::UNPROCESSABLE_ENTITY, "volumes.delete.mismatch");
     }
+    // Taken before the checks and held to the end, so they stay true while the server is cleaned.
+    let _lock = match volumes_store::lock_for_delete(&st.pool, id).await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::error!("delete app: lock failed: {e}");
+            return internal(cx.locale);
+        }
+    };
     match blocked(&st, &app).await {
         Ok(Some(k)) => return page_with(StatusCode::CONFLICT, k),
         Ok(None) => {}

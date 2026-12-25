@@ -138,6 +138,21 @@ pub async fn remove(pool: &PgPool, app: Uuid, name: &str) -> Result<bool, sqlx::
     )
 }
 
+/// Held while an app is removed from its server and then from the panel, so no preview of
+/// it can be created in between (`previews::create` takes the shared side). Released when
+/// the returned transaction is dropped.
+pub async fn lock_for_delete(
+    pool: &PgPool,
+    app: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(app)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// Deletes the app row (its volume rows and everything else follow by cascade). False when
 /// the app is gone, a deploy is pending or running, or the serving container is not
 /// `container` any more (a deploy finished while the server was being cleaned): the caller
@@ -150,6 +165,7 @@ pub async fn delete_app(
     Ok(sqlx::query(
         "DELETE FROM apps WHERE id = $1 AND current_container IS NOT DISTINCT FROM $2
          AND NOT EXISTS (SELECT 1 FROM managed_databases WHERE app_id = $1)
+         AND NOT EXISTS (SELECT 1 FROM app_previews WHERE parent_app_id = $1)
          AND NOT EXISTS (SELECT 1 FROM deployments
                          WHERE app_id = $1 AND status IN ('pending', 'running'))",
     )

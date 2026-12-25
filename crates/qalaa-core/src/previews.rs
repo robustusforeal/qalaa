@@ -476,6 +476,8 @@ pub enum Created {
     Taken,
     /// The parent has no build settings.
     NoBuildSettings,
+    /// The parent is being deleted.
+    Deleting,
 }
 
 /// Creates the preview app, its build settings (a copy of the parent's, fetching the pull
@@ -483,6 +485,16 @@ pub enum Created {
 /// locked first, so two pull requests opened together cannot both take the last slot.
 pub async fn create(pool: &PgPool, n: &NewPreview<'_>) -> Result<Created, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // Never waits: a parent being deleted holds the other side (volumes_store).
+    let free: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1::text, 0))",
+    )
+    .bind(n.parent)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !free {
+        return Ok(Created::Deleting);
+    }
     let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {CONFIG_COLS} FROM app_preview_config WHERE app_id = $1 FOR UPDATE"
     )))

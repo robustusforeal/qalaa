@@ -1087,6 +1087,7 @@
   "volumes.delete.confirm_label": "Type the app name to confirm",
   "volumes.delete.failed": "The app could not be removed from the server, so it was not deleted from the panel.",
   "volumes.delete.has_domains": "Remove the domains of this app first.",
+  "volumes.delete.has_previews": "This app has pull request previews. Delete them first, or close their pull requests.",
   "volumes.delete.keep": "By default the data stays on the server in these volumes:",
   "volumes.delete.mismatch": "The name does not match.",
   "volumes.delete.no_data": "This app has no volumes, so no data is kept.",
