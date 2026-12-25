@@ -328,7 +328,12 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
         Kind::BackupFailed => "backup_failed",
         Kind::DrillFailed => "drill_failed",
         Kind::AuditExportFailed => "audit_export_failed",
-        Kind::Deploy | Kind::Rollback | Kind::AutoRollback | Kind::Test => return,
+        Kind::Deploy
+        | Kind::Rollback
+        | Kind::Build
+        | Kind::StackDeploy
+        | Kind::AutoRollback
+        | Kind::Test => return,
     };
     let st = st.clone();
     let (target, label, code) = (

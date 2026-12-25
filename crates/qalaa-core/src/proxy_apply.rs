@@ -102,6 +102,33 @@ async fn restore<R: Runtime>(rt: &R, prev: &ConfigRow, mode: ReverseProxy, entry
     }
 }
 
+/// Puts the last applied routes back after an apply that failed or was cut off by a
+/// timeout, and confirms it. `Ok` means the server does not route to anything newer, so
+/// the container that was being switched to may be removed.
+pub async fn restore_applied<R: Runtime>(
+    pool: &PgPool,
+    rt: &R,
+    server: Uuid,
+) -> Result<(), ApplyError> {
+    let Some(p) = store::latest_applied(pool, server).await? else {
+        // Nothing to go back to: only a server without a route file is known to be clean.
+        return match rt.read_file(CONFIG_PATH).await? {
+            None => Ok(()),
+            Some(_) => Err(ApplyError::Mismatch),
+        };
+    };
+    let on_server = rt.read_file(CONFIG_PATH).await?;
+    if drift(&p.sha256, on_server.as_deref()) != Drift::InSync {
+        write_verified(rt, CONFIG_PATH, &p.json).await?;
+    }
+    let (mode, entrypoint) = store::server_proxy_mode(pool, server).await?;
+    // As in `restore`: never an unprotected copy in front of an external proxy.
+    if first_unsupported(&RouteConfig::parse(&p.json)?).is_none() {
+        sync_derived(rt, mode, &entrypoint, &p.json).await?;
+    }
+    Ok(())
+}
+
 /// Whether the running proxy took over the route file with this hash. A file on the server
 /// is not proof: a proxy that cannot read it keeps its old routes and says so only in its
 /// own log. A proxy from before rollouts never writes the answer at all.

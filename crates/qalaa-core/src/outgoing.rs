@@ -21,6 +21,7 @@ pub const DEPLOY_STARTED: &str = "deploy.started";
 pub const DEPLOY_FINISHED: &str = "deploy.finished";
 pub const DEPLOY_FAILED: &str = "deploy.failed";
 pub const BACKUP_FAILED: &str = "backup.failed";
+pub const BUILD_FAILED: &str = "build.failed";
 pub const MONITOR_DOWN: &str = "monitor.down";
 pub const MONITOR_UP: &str = "monitor.up";
 
@@ -29,6 +30,7 @@ pub const EVENTS: &[&str] = &[
     DEPLOY_FINISHED,
     DEPLOY_FAILED,
     BACKUP_FAILED,
+    BUILD_FAILED,
     MONITOR_DOWN,
     MONITOR_UP,
 ];

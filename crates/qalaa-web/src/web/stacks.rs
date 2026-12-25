@@ -30,11 +30,12 @@ use qalaa_core::runtime::Runtime;
 use qalaa_core::stack::{self, Refusal};
 use qalaa_core::stack_store::{self, NewStack, StackRow, Status};
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_ssh::{ServiceState, StackError, StackUp};
+use qalaa_ssh::{ReadyWait, ServiceState, SshDocker, StackError, StackUp, wait_ready};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::alerts::{self, FailureAlert, Kind};
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
@@ -47,6 +48,8 @@ use super::servers::docker_of;
 use super::state::AppState;
 
 const LOG_TAIL: u32 = 200;
+/// Log lines kept with a failed deploy.
+const FAILURE_TAIL: u32 = 40;
 const PS_TIMEOUT: Duration = Duration::from_secs(20);
 const LOGS_TIMEOUT: Duration = Duration::from_secs(30);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -552,6 +555,7 @@ pub async fn detail_get(
         let key = match code {
             "no_compose" => "stacks.code.no_compose",
             "interrupted" => "stacks.code.interrupted",
+            "unhealthy" => "stacks.code.unhealthy",
             _ => "stacks.code.failed",
         };
         status.push_str(&format!("<br>{}", esc(&t(l, key))));
@@ -747,6 +751,15 @@ async fn apply_proxy(
     .await;
 }
 
+/// The name of a service that did not come up, with the end of its log, secrets removed.
+async fn service_failure(docker: &SshDocker, job: &Job, service: &str) -> String {
+    let container = stack::container_name(&job.name, service);
+    match tokio::time::timeout(LOGS_TIMEOUT, docker.logs(&container, FAILURE_TAIL)).await {
+        Ok(Ok(log)) => format!("{service}\n{}", redact(&log, &job.env)),
+        _ => service.to_owned(),
+    }
+}
+
 async fn run_deploy(st: AppState, job: Job) {
     let docker = docker_of(&job.server);
     let project = stack::project_name(&job.name);
@@ -758,7 +771,17 @@ async fn run_deploy(st: AppState, job: Job) {
         })
         .await;
     let (status, code, detail) = match res {
-        Ok(()) => (Status::Running, None, None),
+        // `up` returns once the containers exist: see that they stay up.
+        Ok(()) => match wait_ready(ReadyWait::default(), || docker.stack_ps(&project)).await {
+            Ok(()) => (Status::Running, None, None),
+            Err(service) => {
+                let detail = match service {
+                    Some(s) => Some(service_failure(&docker, &job, &s).await),
+                    None => None,
+                };
+                (Status::Failed, Some("unhealthy"), detail)
+            }
+        },
         Err(StackError::NoCompose) => (Status::Failed, Some("no_compose"), None),
         Err(StackError::Failed(e)) => (
             Status::Failed,
@@ -784,6 +807,26 @@ async fn run_deploy(st: AppState, job: Job) {
         serde_json::json!({ "code": code }),
     )
     .await;
+    if status == Status::Failed {
+        alerts::spawn_failure(
+            &st,
+            FailureAlert {
+                kind: Kind::StackDeploy,
+                app_id: job.id,
+                app: job.name.clone(),
+                server: job.server.name.clone(),
+                digest: "-".to_owned(),
+                code: code.unwrap_or("unknown").to_owned(),
+                // The first line only: a kept log tail stays on the stack page.
+                error: detail
+                    .as_deref()
+                    .and_then(|d| d.lines().next())
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            job.env.clone(),
+        );
+    }
 }
 
 pub async fn deploy_post(
