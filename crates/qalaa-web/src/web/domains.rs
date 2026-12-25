@@ -36,7 +36,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::dns;
 use super::html::{
-    alert, anchored, empty_section, esc, field, field_err, form, form_l, page, redirect, submit,
+    alert, anchored, app_done, empty_section, esc, field, field_err, form, form_l, page, submit,
     submit_danger, textarea,
 };
 use super::proxy_mode;
@@ -250,7 +250,7 @@ pub async fn mode_post(
     )
     .await;
     match reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
+        Ok(()) => app_done(id, "domain_saved"),
         Err(r) => r,
     }
 }
@@ -464,7 +464,7 @@ pub async fn add_post(
     }
     match notice {
         Some(n) => dns::result_page(&cx, id, &n),
-        None => redirect(&format!("/apps/{id}")),
+        None => app_done(id, "domain_added"),
     }
 }
 
@@ -506,7 +506,7 @@ pub async fn verify_post(
     .await;
     match ok {
         Some(true) => match reapply(&st, &cx, who(a), &resource, &server).await {
-            Ok(()) => redirect(&format!("/apps/{id}")),
+            Ok(()) => app_done(id, "domain_verified"),
             Err(r) => r,
         },
         Some(false) => refused(
@@ -624,7 +624,7 @@ pub async fn remove_post(
     }
     match notice {
         Some(n) => dns::result_page(&cx, id, &n),
-        None => redirect(&format!("/apps/{id}")),
+        None => app_done(id, "domain_removed"),
     }
 }
 
@@ -643,7 +643,7 @@ pub async fn apply_post(
         Err(r) => return r,
     };
     match reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
+        Ok(()) => app_done(id, "routes_applied"),
         Err(r) => r,
     }
 }
@@ -753,7 +753,7 @@ pub async fn access_post(
     )
     .await;
     match reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
+        Ok(()) => app_done(id, "domain_saved"),
         Err(r) => r,
     }
 }
@@ -822,7 +822,7 @@ pub async fn limits_post(
     )
     .await;
     match reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
+        Ok(()) => app_done(id, "domain_saved"),
         Err(r) => r,
     }
 }
@@ -896,7 +896,7 @@ pub async fn edge_post(
     )
     .await;
     match reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
+        Ok(()) => app_done(id, "domain_saved"),
         Err(r) => r,
     }
 }

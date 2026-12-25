@@ -24,7 +24,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, empty_section, esc, field_err, form, form_l, hidden, page, redirect, submit,
+    alert, anchored, app_done, empty_section, esc, field_err, form, form_l, hidden, page, submit,
     submit_danger, submit_quiet, textarea_err, time,
 };
 use super::monitoring::utc_text;
@@ -316,7 +316,7 @@ pub async fn add_post(
                 }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "job_added")
         }
         Ok(AddOutcome::NoApp) => not_found(cx.locale),
         Ok(AddOutcome::Duplicate) => {
@@ -369,7 +369,7 @@ pub async fn run_post(
             )
             .await;
             st.ops_wake.notify_one();
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "job_queued")
         }
         Ok(false) => refused(&cx, StatusCode::CONFLICT, "jobs.error.busy"),
         Err(e) => {
@@ -410,7 +410,7 @@ pub async fn toggle_post(
                 serde_json::json!({ "job": job, "enabled": on }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "job_saved")
         }
         Ok(false) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "jobs.invalid.cron"),
         Err(e) => {
@@ -455,7 +455,7 @@ pub async fn delete_post(
                 serde_json::json!({ "job": job }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "job_deleted")
         }
         Ok(false) => not_found(cx.locale),
         Err(e) => {

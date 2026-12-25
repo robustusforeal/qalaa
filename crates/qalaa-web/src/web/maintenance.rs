@@ -20,7 +20,7 @@ use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::domains;
-use super::html::{alert, esc, form, redirect, submit, textarea};
+use super::html::{alert, app_done, esc, form, submit, textarea};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -143,7 +143,7 @@ pub async fn set_post(
     )
     .await;
     match domains::reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
+        Ok(()) => app_done(id, "maintenance_saved"),
         Err(r) => r,
     }
 }

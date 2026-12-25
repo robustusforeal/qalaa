@@ -32,7 +32,7 @@ use super::approvals::{self, Verdict};
 use super::autorollback;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
-use super::html::{alert, page, redirect};
+use super::html::{alert, app_done, page, redirect};
 use super::rollout::{self, Share};
 use super::scan;
 use super::servers::docker_of;
@@ -159,7 +159,7 @@ pub async fn deploy_post(
             if scan_override {
                 scan::arm_override(request, a.info.user_id);
             }
-            return redirect(&format!("/apps/{id}"));
+            return app_done(id, "approval_requested");
         }
         Err(e) => {
             tracing::error!("deploy rules check failed: {e}");
@@ -191,10 +191,10 @@ pub async fn deploy_post(
             };
             let task = st.clone();
             tokio::spawn(async move { run_job_with(task, job, false, share).await });
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "deploy_queued")
         }
         // A repeated submit: show the deployment that already exists.
-        Ok(Begin::Replay(_)) => redirect(&format!("/apps/{id}")),
+        Ok(Begin::Replay(_)) => app_done(id, "deploy_queued"),
         Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
         Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
         Err(e) => {

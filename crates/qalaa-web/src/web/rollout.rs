@@ -26,7 +26,7 @@ use super::autorollback;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::deploy::{Job, apply_routes, reapply, reapply_confirmed, refused};
-use super::html::{esc, form, redirect, submit, submit_danger};
+use super::html::{app_done, esc, form, submit, submit_danger};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -295,7 +295,7 @@ pub async fn share_post(
         };
         return refused(&cx, StatusCode::BAD_GATEWAY, key);
     }
-    redirect(&format!("/apps/{id}"))
+    app_done(id, "share_saved")
 }
 
 /// Takes the rollout for a promote or an abort.
@@ -383,7 +383,7 @@ pub async fn promote_post(
     if let Ok(digest) = Digest::parse(&r.digest) {
         autorollback::watch_after_deploy(&st, id, r.deployment, &digest, &r.container);
     }
-    redirect(&format!("/apps/{id}"))
+    app_done(id, "promoted")
 }
 
 pub async fn abort_post(
@@ -411,7 +411,7 @@ pub async fn abort_post(
     finish(&st, &r, false).await;
     record(&st, a, actions::ROLLOUT_ABORT, id, true, detail).await;
     retire(&docker, id, &r.container).await;
-    redirect(&format!("/apps/{id}"))
+    app_done(id, "aborted")
 }
 
 #[cfg(test)]
