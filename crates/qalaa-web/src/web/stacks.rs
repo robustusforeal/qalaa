@@ -1134,6 +1134,8 @@ pub struct DeleteForm {
     remove_volumes: Option<String>,
     #[serde(default)]
     remove_records: Option<String>,
+    #[serde(default)]
+    drop_backups: Option<String>,
 }
 
 type DnsRecords = Result<Vec<(Uuid, String, dns_store::Created)>, sqlx::Error>;
@@ -1163,11 +1165,10 @@ async fn delete_page(
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
-        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>{}<p>{}</p>",
+        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p><p>{}</p>",
         esc(&t(l, "stacks.delete.title")),
         esc(&row.name),
         esc(&t(l, "stacks.delete.warning")),
-        super::backups::lost_backups(&st.pool, l, row.id).await,
         esc(&t(l, "stacks.delete.keep_volumes")),
     ));
     let records = match dns_records(st, cx, row.id).await {
@@ -1186,7 +1187,7 @@ async fn delete_page(
         Err(_) => alert(l, "error.internal"),
     };
     let inner = format!(
-        "{}<p><label><input type=\"checkbox\" name=\"remove_volumes\" value=\"yes\"> {}</label></p>{records}{}",
+        "{}<p><label><input type=\"checkbox\" name=\"remove_volumes\" value=\"yes\"> {}</label></p>{records}{}{}",
         field(
             l,
             "stacks.delete.confirm_label",
@@ -1196,6 +1197,7 @@ async fn delete_page(
             "required maxlength=\"40\" autocomplete=\"off\" dir=\"ltr\""
         ),
         esc(&t(l, "stacks.delete.remove_volumes")),
+        super::backups::lost_backups(&st.pool, l, row.id).await,
         submit_danger(l, "stacks.delete.submit"),
     );
     body.push_str(&form_l(
@@ -1299,6 +1301,12 @@ pub async fn delete_post(
             return internal(cx.locale);
         }
     };
+    if f.drop_backups.is_none()
+        && let Err(e) = qalaa_core::backups::keep_records(&mut *ending.tx, id).await
+    {
+        tracing::error!("backup records not kept, so the stack was not deleted: {e}");
+        return internal(cx.locale);
+    }
     match stack_store::delete(&mut *ending.tx, id).await {
         Ok(_) => {
             if let Err(e) = ending.commit(&st).await {

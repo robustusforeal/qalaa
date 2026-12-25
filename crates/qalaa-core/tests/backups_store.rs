@@ -18,6 +18,10 @@ static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 /// Starts from an empty set of targets, which removes their backups and drills too.
 async fn clean_pool() -> PgPool {
     let pool = pool().await;
+    sqlx::query("DELETE FROM kept_backups")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM backup_targets")
         .execute(&pool)
         .await
@@ -831,4 +835,56 @@ async fn a_target_is_edited_paused_and_resumed_without_losing_its_history() {
             .next_run_at,
         next
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_deleted_apps_finished_backups_stay_downloadable_only_when_kept() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    for keep in [true, false] {
+        let target = new_target(&pool, 1_800_000_000).await;
+        let app = backups::get_target(&pool, target)
+            .await
+            .unwrap()
+            .unwrap()
+            .app_id;
+        assert!(
+            backups::enqueue_backup_now(&pool, target, Uuid::new_v4())
+                .await
+                .unwrap()
+        );
+        let row = backups::claim_next_backup(&pool).await.unwrap().unwrap();
+        let done = BackupDone {
+            key: "backups/x/1.qbk",
+            size: 10,
+            sha256: &"a".repeat(64),
+        };
+        assert!(
+            backups::finish_backup(&pool, row.id, Ok(done))
+                .await
+                .unwrap()
+        );
+
+        if keep {
+            backups::keep_records(&pool, app).await.unwrap();
+        }
+        sqlx::query("DELETE FROM apps WHERE id = $1")
+            .bind(app)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let found = backups::downloadable(&pool, row.id).await.unwrap();
+        assert_eq!(found.is_some(), keep);
+        if let Some(d) = found {
+            assert_eq!(
+                (d.target_id, d.object_key.as_str()),
+                (None, "backups/x/1.qbk")
+            );
+        }
+    }
+    // only the kept one is listed, and it still counts when the storage is changed
+    assert_eq!(backups::list_kept(&pool).await.unwrap().len(), 1);
+    assert_eq!(backups::stored_backups(&pool).await.unwrap(), 1);
 }

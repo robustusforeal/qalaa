@@ -165,9 +165,12 @@ pub async fn save_storage(
 
 /// Backups that have an object in some store.
 pub async fn stored_backups(pool: &PgPool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT count(*) FROM backups WHERE object_key IS NOT NULL")
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM backups WHERE object_key IS NOT NULL)
+              + (SELECT count(*) FROM kept_backups)",
+    )
+    .fetch_one(pool)
+    .await
 }
 
 // ---- targets ---------------------------------------------------------------
@@ -734,7 +737,68 @@ pub async fn list_backups(
     .collect()
 }
 
-/// Finished backups that deleting this app (or stack, or database) drops from the panel.
+/// Copies the app's finished backups aside before the delete that cascades them. Run it in
+/// the delete's transaction.
+pub async fn keep_records(db: impl sqlx::PgExecutor<'_>, app: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kept_backups
+             (id, app_name, target_name, kind, object_key, size_bytes, sha256, created_at)
+         SELECT b.id, a.name, t.name, t.kind, b.object_key, b.size_bytes, b.sha256, b.created_at
+           FROM backups b JOIN backup_targets t ON t.id = b.target_id
+           JOIN apps a ON a.id = t.app_id
+          WHERE t.app_id = $1 AND b.status = 'succeeded' AND b.object_key IS NOT NULL
+            AND b.size_bytes IS NOT NULL AND b.sha256 IS NOT NULL",
+    )
+    .bind(app)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct KeptBackup {
+    pub id: Uuid,
+    pub app_name: String,
+    pub target_name: String,
+    pub size_bytes: i64,
+    pub created_at: i64,
+}
+
+pub async fn list_kept(pool: &PgPool) -> Result<Vec<KeptBackup>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, app_name, target_name, size_bytes,
+                extract(epoch from created_at)::bigint AS created_at
+           FROM kept_backups ORDER BY kept_backups.created_at DESC, id",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// What a download needs, for a backup of a live target or one kept after a delete.
+#[derive(Debug, sqlx::FromRow)]
+pub struct Downloadable {
+    pub target_id: Option<Uuid>,
+    pub kind: String,
+    pub object_key: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+}
+
+pub async fn downloadable(pool: &PgPool, id: Uuid) -> Result<Option<Downloadable>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT t.id AS target_id, t.kind, b.object_key, b.size_bytes, b.sha256
+           FROM backups b JOIN backup_targets t ON t.id = b.target_id
+          WHERE b.id = $1 AND b.status = 'succeeded' AND b.object_key IS NOT NULL
+            AND b.size_bytes IS NOT NULL AND b.sha256 IS NOT NULL
+         UNION ALL
+         SELECT NULL, kind, object_key, size_bytes, sha256 FROM kept_backups WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Finished backups that deleting this app (or stack, or database) takes off its targets.
 pub async fn backup_count(pool: &PgPool, app: Uuid) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT count(*) FROM backups b JOIN backup_targets t ON t.id = b.target_id

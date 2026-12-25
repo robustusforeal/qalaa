@@ -31,6 +31,7 @@ use super::html::{
 };
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::backups::keep_records;
 
 /// How long the app page waits for the sizes before showing "unknown".
 const SIZE_WAIT: Duration = Duration::from_secs(5);
@@ -51,6 +52,8 @@ pub struct DeleteForm {
     confirm: String,
     #[serde(default)]
     delete_data: Option<String>,
+    #[serde(default)]
+    drop_backups: Option<String>,
 }
 
 fn rows_html(
@@ -292,7 +295,7 @@ fn delete_page(
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
-        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>{lost}",
+        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>",
         esc(&t(l, "volumes.delete.title")),
         esc(&app.name),
         esc(&t(l, "volumes.delete.warning")),
@@ -321,6 +324,7 @@ fn delete_page(
             esc(&t(l, "volumes.delete.remove_data"))
         ));
     }
+    inner.push_str(lost);
     inner.push_str(&submit_danger(l, "volumes.delete.submit"));
     body.push_str(&form(&format!("/apps/{}/delete", app.id), &cx.csrf, &inner));
     body.push_str(&format!("<p><a href=\"/apps/{}\">&larr;</a></p>", app.id));
@@ -442,8 +446,10 @@ pub async fn delete_post(
     };
     let delete_data = f.delete_data.is_some();
     let names: Vec<&str> = rows.iter().map(|v| v.volume.as_str()).collect();
-    let detail =
-        serde_json::json!({ "name": app.name, "data_deleted": delete_data, "volumes": names });
+    let detail = serde_json::json!({
+        "name": app.name, "data_deleted": delete_data, "volumes": names,
+        "backup_records_dropped": f.drop_backups.is_some(),
+    });
     let docker = docker_of(&server);
     if let Err(e) = remove_from_server(&docker, &app, &rows, delete_data).await {
         tracing::error!("app {id} not removed from its server: {e}");
@@ -467,6 +473,12 @@ pub async fn delete_post(
             return internal(cx.locale);
         }
     };
+    if f.drop_backups.is_none()
+        && let Err(e) = keep_records(&mut *ending.tx, id).await
+    {
+        tracing::error!("backup records not kept, so the app was not deleted: {e}");
+        return internal(cx.locale);
+    }
     match volumes_store::delete_app(&mut *ending.tx, id, app.current_container.as_deref()).await {
         Ok(false) => {
             audit(
