@@ -108,6 +108,9 @@ impl Client {
         if !cookie.is_empty() {
             b = b.header(header::COOKIE, cookie);
         }
+        if method == Method::GET {
+            b = b.header(header::ACCEPT, "text/html");
+        }
         let req = if method == Method::POST {
             let mut pairs: Vec<(&str, &str)> = form.to_vec();
             if !form.iter().any(|(k, _)| *k == "csrf") {
@@ -1433,4 +1436,21 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
     }
     assert!(enrolled(boss).await);
     assert!(enrolled(ada).await);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn signing_in_returns_to_the_page_that_was_asked_for() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "alice", Role::Admin).await;
+
+    let mut c = Client::new(&e.state);
+    assert_eq!(c.get("/users?x=1").await.location(), "/login");
+    c.get("/login").await;
+    assert_eq!(c.login("alice", pw()).await.location(), "/2fa/verify");
+    c.get("/2fa/verify").await;
+    let code = totp::code_now(&secret).unwrap();
+    let done = c.post("/2fa/verify", &[("code", &code)]).await;
+    assert_eq!(done.location(), "/");
+    assert_eq!(c.get("/").await.location(), "/users?x=1");
 }
