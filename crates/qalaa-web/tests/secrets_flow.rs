@@ -310,3 +310,44 @@ async fn a_refused_app_page_form_comes_back_with_what_was_typed() {
         assert!(html.contains(field), "{path}: {html}");
     }
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_progress_page_refreshes_only_while_a_deploy_is_unfinished() {
+    let (st, app) = setup().await;
+    let digest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let key = Uuid::new_v4().simple().to_string();
+    let apps::Begin::Started(dep) =
+        apps::begin_deployment(&st.pool, app, digest, &key, Uuid::new_v4())
+            .await
+            .unwrap()
+    else {
+        panic!("deploy starts");
+    };
+    let refresh = async |path: String| {
+        let router = routes()
+            .layer(Extension(ctx(Role::Viewer)))
+            .with_state(st.clone());
+        let req = Request::get(path).body(Body::empty()).unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let header = resp.headers().contains_key("refresh");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (header, String::from_utf8_lossy(&body).into_owned())
+    };
+    let link = format!("/apps/{app}/progress");
+    let (header, html) = refresh(format!("/apps/{app}")).await;
+    assert!(
+        !header && html.contains(&link),
+        "the app page itself never reloads"
+    );
+    assert!(refresh(link.clone()).await.0);
+
+    sqlx::query("UPDATE deployments SET status = 'succeeded' WHERE id = $1")
+        .bind(dep)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert!(!refresh(link.clone()).await.0);
+    assert!(!refresh(format!("/apps/{app}")).await.1.contains(&link));
+}

@@ -85,6 +85,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         g(""),
         g("/builds"),
         g("/previews"),
+        g("/progress"),
         g("/move"),
         // logs and the log socket
         g("/logs"),
