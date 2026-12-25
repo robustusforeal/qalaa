@@ -25,6 +25,7 @@ mod demo;
 mod deploy;
 mod dns;
 mod dns_http;
+mod domain_recheck;
 mod domains;
 mod health;
 mod healthz;
@@ -77,6 +78,7 @@ mod status;
 mod templates;
 mod terminal;
 mod tokens;
+mod two_factor;
 mod update;
 mod usage;
 mod users;
@@ -404,6 +406,8 @@ pub fn routes() -> Router<AppState> {
             get(tokens::get).post(tokens::create_post),
         )
         .route("/settings/tokens/{id}/revoke", post(tokens::revoke_post))
+        .route("/settings/2fa", get(two_factor::get).post(two_factor::post))
+        .route("/settings/2fa/confirm", post(two_factor::confirm_post))
         .route("/settings/sessions", get(sessions::get))
         .route(
             "/settings/sessions/end-others",
@@ -467,6 +471,8 @@ pub fn app(state: AppState) -> Router {
     router
 }
 
+pub use domain_recheck::Recheck as DomainRecheck;
+
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
     build_worker::start(state).await
@@ -489,6 +495,12 @@ pub async fn start_recovery_worker(state: AppState) -> Result<(), sqlx::Error> {
     recovery_worker::start(state).await
 }
 
+/// Sends the outgoing webhook deliveries the last stop left unsent. Call once, after
+/// migrations and before any worker can create a new one.
+pub async fn resume_deliveries(state: AppState) -> Result<(), sqlx::Error> {
+    outgoing::resume(&state).await
+}
+
 /// Starts the monitor: collection every minute, alert rules, retention. Call once, after
 /// migrations. Also closes terminal sessions that a stopped panel left open.
 pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
@@ -498,6 +510,7 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
             "{stale} terminal session(s) were interrupted by the last stop and are closed"
         );
     }
+    tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);
     Ok(())
 }

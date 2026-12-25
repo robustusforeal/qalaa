@@ -3,6 +3,7 @@
 #[cfg(feature = "ssr")]
 mod server {
     use std::net::SocketAddr;
+    use std::time::Duration;
 
     use leptos::prelude::*;
     use qalaa_core::auth::crypto::SecretBox;
@@ -101,8 +102,11 @@ mod server {
         }
         let url = Secret::load("QALAA_DATABASE_URL")?;
         let pool = qalaa_core::db::connect(&url).await?;
-        // A check must write nothing, so only a real rotation brings the schema up to date.
+        // A check must write nothing, so only a real rotation brings the schema up to date
+        // (and needs the panel stopped).
+        let mut lock = None;
         if !check {
+            lock = Some(only_instance(&url).await?);
             qalaa_core::db::migrate(&pool).await?;
         }
         let mode = if check {
@@ -113,6 +117,7 @@ mod server {
         let counts = rotate::rotate(&pool, &old, &new, mode, rotate::Scope::All)
             .await
             .map_err(|e| e.to_string())?;
+        drop(lock);
         for c in &counts {
             println!(
                 "{:<40} old key: {:<6} new key already: {}",
@@ -132,6 +137,45 @@ mod server {
             );
         }
         Ok(())
+    }
+
+    /// How long open requests may finish after a stop signal. Log streams and terminals never
+    /// end by themselves; Docker kills after 10 seconds.
+    const DRAIN: Duration = Duration::from_secs(5);
+
+    /// Resolves on SIGTERM (systemd, Docker) or Ctrl-C.
+    async fn stop_signal() {
+        let interrupt = async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            use tokio::signal::unix::{SignalKind, signal};
+            match signal(SignalKind::terminate()) {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(e) => {
+                    tracing::warn!("cannot listen for SIGTERM: {e}");
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            () = interrupt => {}
+            () = terminate => {}
+        }
+    }
+
+    /// Fails unless this process is now the only one that may change the database.
+    async fn only_instance(url: &Secret) -> Result<sqlx::PgConnection, Box<dyn std::error::Error>> {
+        qalaa_core::db::lock_instance(url).await?.ok_or_else(|| {
+            "another Qalaa panel (or rotate-key) is using this database; stop it first".into()
+        })
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -260,10 +304,18 @@ See docs/configuration.md for everything else.";
         let url = Secret::load("QALAA_DATABASE_URL")?;
         let vault = load_vault()?;
         let pool = qalaa_core::db::connect(&url).await?;
+        // Before any write. demo-seed is meant to run beside the demo panel. The connection
+        // holds the lock for as long as this function runs.
+        let seeding = std::env::args().nth(1).as_deref() == Some("demo-seed");
+        let _lock = if seeding {
+            None
+        } else {
+            Some(only_instance(&url).await?)
+        };
         qalaa_core::db::migrate(&pool).await?;
         web::load_appearance(&pool).await?;
 
-        if std::env::args().nth(1).as_deref() == Some("demo-seed") {
+        if seeding {
             return demo_seed(&pool, &vault).await;
         }
 
@@ -272,6 +324,9 @@ See docs/configuration.md for everything else.";
         let addr: SocketAddr = bind.parse()?;
         let cfg = Config::from_env()?;
         cfg.validate(addr)?;
+        // Bound before the work of the last run is closed and the workers start: a taken
+        // port must not leave anything changed. Requests wait until serve() below.
+        let listener = tokio::net::TcpListener::bind(addr).await?;
 
         if cfg.demo {
             // Before anything else can dial out. The one way back is a restart without the flag.
@@ -322,10 +377,11 @@ See docs/configuration.md for everything else.";
         } else {
             web::Alerts::from_env()
         };
-        let state = AppState::new(pool, vault, cfg).with_alerts(alerts);
+        let state = AppState::new(pool.clone(), vault, cfg).with_alerts(alerts);
         // The workers reach servers, S3 and webhooks: none of them starts in the demo.
         if !demo {
             tokio::spawn(web::reconcile_interrupted(state.clone()));
+            web::resume_deliveries(state.clone()).await?;
             web::start_build_worker(state.clone()).await?;
             web::start_backup_worker(state.clone()).await?;
             web::start_monitor_worker(state.clone()).await?;
@@ -338,12 +394,34 @@ See docs/configuration.md for everything else.";
         let app = web::app(state).fallback_service(not_found);
 
         tracing::info!("listening on {addr}");
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        axum::serve(
+        let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serve = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-        .await?;
+        .with_graceful_shutdown(async move {
+            stop_signal().await;
+            tracing::info!("stopping: no new requests are accepted");
+            // The receiver is gone only when serving has already ended.
+            let _ = stopping.send(());
+        });
+        tokio::select! {
+            served = serve => served?,
+            () = async {
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(DRAIN).await;
+            } => tracing::warn!("requests were still open after {DRAIN:?}: closing them"),
+        }
+        // A worker may hold a connection for a long job; that job is marked interrupted at
+        // the next start, so do not wait for it.
+        if tokio::time::timeout(Duration::from_secs(2), pool.close())
+            .await
+            .is_err()
+        {
+            tracing::warn!("database connections were still in use at exit");
+        }
         Ok(())
     }
 }
@@ -441,6 +519,8 @@ async fn main() {
         eprintln!("fatal: {e}");
         std::process::exit(1);
     }
+    // Dropping the runtime would wait for blocking tasks of a half-done job.
+    std::process::exit(0);
 }
 
 #[cfg(not(feature = "ssr"))]

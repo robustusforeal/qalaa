@@ -63,6 +63,18 @@ async fn the_public_page_shows_only_chosen_apps_and_none_of_their_internals() {
     assert_eq!(m.incidents.len(), 1);
     assert!(m.incidents[0].end.is_some());
 
+    // A server that cannot be read shows its app as down.
+    sqlx::query("INSERT INTO metrics (target, metric, value) VALUES ($1, 'app_unreachable', 1)")
+        .bind(format!("app:{shown}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let page = status_store::public_page(&pool, "test-status")
+        .await
+        .unwrap()
+        .expect("page is on");
+    assert_eq!(page.monitors[0].state, State::Down);
+
     // Nothing about either app, its server or its image can be in what a visitor gets.
     let dump = format!("{page:?}");
     for needle in [

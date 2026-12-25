@@ -291,6 +291,38 @@ pub async fn record_attempt(
     Ok(())
 }
 
+/// The deliveries a stop of the panel cut short, each with the tries it already had. Call
+/// once, before anything can create a delivery, so none is run twice. One older than a day
+/// is ended as failed instead: news that old is for the Owner to send again, or not.
+pub async fn claim_pending(pool: &PgPool) -> Result<Vec<(Job, u32)>, sqlx::Error> {
+    sqlx::query(
+        "UPDATE webhook_deliveries
+         SET status = 'failed', last_error = 'not sent before the panel stopped',
+             updated_at = now()
+         WHERE status = 'pending' AND created_at < now() - interval '1 day'",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE webhook_deliveries SET updated_at = now() WHERE status = 'pending'
+         RETURNING id, webhook_id, event, body, attempts",
+    )
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        let job = Job {
+            id: r.try_get("id")?,
+            webhook: r.try_get("webhook_id")?,
+            event: r.try_get("event")?,
+            body: r.try_get("body")?,
+        };
+        let attempts: i32 = r.try_get("attempts")?;
+        Ok((job, u32::try_from(attempts).unwrap_or(0)))
+    })
+    .collect()
+}
+
 /// Takes a failed delivery back to pending and returns it, or `None` when it is not failed
 /// (already ok, already running, or gone). One statement, so two clicks start one run.
 pub async fn begin_resend(pool: &PgPool, id: Uuid) -> Result<Option<Job>, sqlx::Error> {

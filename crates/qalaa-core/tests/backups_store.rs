@@ -712,3 +712,61 @@ async fn a_restore_and_a_deploy_or_restart_of_one_app_never_overlap() {
         apps::Begin::Started(_)
     ));
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn retention_leaves_the_backups_of_another_store_alone() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    sqlx::query("DELETE FROM backup_storage")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let vault = random_vault();
+    let key = random_text();
+    let store = |bucket: &'static str| NewStorage {
+        endpoint: "https://s3.example.com",
+        region: "us-east-1",
+        bucket,
+        path_style: true,
+        object_lock_days: None,
+        access_key: &key,
+        secret_key: &key,
+    };
+    backups::save_storage(&pool, &vault, &store("first"))
+        .await
+        .unwrap();
+    let target = new_target(&pool, 1_800_000_000).await;
+    for i in 0..3 {
+        sqlx::query(
+            "INSERT INTO backups (id, target_id, status, trigger, object_key, finished_at)
+             VALUES ($1, $2, 'succeeded', 'manual', $3, now() - make_interval(hours => $4))",
+        )
+        .bind(Uuid::new_v4())
+        .bind(target)
+        .bind(format!("backups/k/{i}.qbk"))
+        .bind(10 - i)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let victims = || async {
+        backups::retention_candidates(&pool, target, 1)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(victims().await, 2);
+    backups::save_storage(&pool, &vault, &store("second"))
+        .await
+        .unwrap();
+    assert_eq!(victims().await, 0);
+    backups::save_storage(&pool, &vault, &store("first"))
+        .await
+        .unwrap();
+    assert_eq!(victims().await, 2);
+    sqlx::query("DELETE FROM backup_storage")
+        .execute(&pool)
+        .await
+        .unwrap();
+}

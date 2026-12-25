@@ -548,6 +548,16 @@ pub async fn backup_outcome(
     .transpose()
 }
 
+/// True while a backup of `target` is waiting for the worker or running.
+pub async fn backup_active(pool: &PgPool, target: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM backups WHERE target_id = $1 AND status IN ('due', 'running'))",
+    )
+    .bind(target)
+    .fetch_one(pool)
+    .await
+}
+
 /// True while a running recovery still has steps to run for the app. A deploy or rollback
 /// started by anyone else waits until then, so none can switch the app under the recovery.
 pub async fn app_reserved<'e>(

@@ -20,7 +20,7 @@ The log is append-only. A database trigger rejects `UPDATE`, `DELETE` and `TRUNC
 
 ## Where you can see and export it
 
-- The **Activity** page lists the rows with filters (outcome, dates, action prefix, actor). Its CSV download has the columns `id`, `at`, `actor_kind`, `actor_id`, `actor_role`, `action`, `resource`, `outcome`. **The `detail` column is never in the CSV.** Downloading the CSV writes an `activity.export` row.
+- The **Activity** page lists the rows with filters (outcome, dates, action prefix, actor). Its CSV download has the columns `id`, `at`, `actor_kind`, `actor_id`, `actor_role`, `action`, `resource`, `outcome`. **The `detail` column is never in the CSV.** The download holds every row that matches the filters, however many. Downloading the CSV writes an `activity.export` row.
 - The daily audit export to the S3 store holds the whole row, including `detail`, as JSON lines in a gzip file that is encrypted before upload. See [backups.md](backups.md#audit-export-and-retention).
 
 ## The actions
@@ -50,6 +50,8 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `2fa.enrol` | A user enrolled a second factor. |
 | `user.invite` | An invitation was created. |
 | `user.invite_accept` | An invitation was accepted. |
+| `2fa.replace` | A user moved to a new authenticator, or was refused. |
+| `2fa.recovery_codes` | A user made new recovery codes, or was refused. |
 | `user.invite_revoke` | The Owner cancelled an unused invitation. |
 | `invite.mail_sent` | The invitation mail was sent. |
 | `invite.mail_failed` | The invitation mail could not be sent. |
