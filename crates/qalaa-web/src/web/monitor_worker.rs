@@ -338,12 +338,13 @@ async fn watch_server(
         .await
         .unwrap_or_else(|_| vec![mstore::server_up(false)]);
     // A deploy may have switched containers while the server was being read.
-    let mut samples = match apps::list_apps(&st.pool).await {
-        Ok(current) => drop_replaced_probes(samples, &apps, &current),
-        Err(e) => {
-            tracing::error!("monitoring: apps not read again: {e}");
-            samples
-        }
+    let current = apps::list_apps(&st.pool)
+        .await
+        .map_err(|e| tracing::error!("monitoring: apps not read again: {e}"))
+        .ok();
+    let mut samples = match &current {
+        Some(current) => drop_replaced_probes(samples, &apps, current),
+        None => samples,
     };
     let lost = lost_apps(&st, server.id, &samples, &apps)
         .await
@@ -379,7 +380,9 @@ async fn watch_server(
         tracing::error!("monitoring: restart counts not read: {e}");
         HashMap::new()
     });
-    let obs = observations(&server, &samples, &lowest, &apps);
+    // The current records, so that a container a deploy just retired is not alerted on.
+    let watched = current.as_deref().unwrap_or(&apps);
+    let obs = observations(&server, &samples, &lowest, watched);
     if let Err(e) = check_rules(&st, &obs, now).await {
         tracing::error!("monitoring: rules not checked, the next sample tries again: {e}");
     }
