@@ -28,8 +28,8 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{
-    alert, empty_state, err_if, esc, field, field_err, form, hidden, page, redirect, submit,
-    textarea, time,
+    alert, empty_state, err_if, esc, field, field_err, form, hidden, latest_note, page, redirect,
+    submit, textarea, time,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -790,6 +790,7 @@ pub async fn detail_get(
             esc(&t(l, "apps.col.result")),
         )
     };
+    let hist = hist + &latest_note(l, history.len(), HISTORY);
     let domains = super::domains::section(&st, &cx, &app, can_manage).await;
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
     let restart = super::restart::section(&cx, &app, can_manage);

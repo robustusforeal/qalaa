@@ -202,6 +202,15 @@ pub fn hidden(name: &str, value: &str) -> String {
     )
 }
 
+/// The line under a list that is cut at `limit` rows; empty when the list holds all there is.
+pub fn latest_note(locale: Locale, shown: usize, limit: i64) -> String {
+    if i64::try_from(shown).unwrap_or(i64::MAX) < limit {
+        return String::new();
+    }
+    let text = t(locale, "list.latest").replace("{n}", &limit.to_string());
+    format!("<p class=\"muted\">{}</p>", esc(&text))
+}
+
 /// A panel timestamp: UTC, labelled, and kept left to right so an Arabic page does not swap
 /// the date and the time. Takes `YYYY-MM-DD HH:MM...` with a space or a `T`; anything else,
 /// such as the `-` of an empty cell, is only escaped.
@@ -678,6 +687,12 @@ mod tests {
     #[test]
     fn hidden_field_is_escaped() {
         assert!(hidden("a", "\"><script>").contains("&quot;&gt;&lt;script&gt;"));
+    }
+
+    #[test]
+    fn a_cut_list_says_how_many_it_shows() {
+        assert_eq!(latest_note(Locale::En, 9, 10), "");
+        assert!(latest_note(Locale::En, 10, 10).contains("latest 10"));
     }
 
     #[test]

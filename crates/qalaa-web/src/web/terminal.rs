@@ -701,12 +701,23 @@ fn duration_text(started: i64, ended: Option<i64>) -> String {
     ended.map_or_else(|| "-".to_owned(), |e| format!("{}s", (e - started).max(0)))
 }
 
-pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+const SESSIONS_PAGE: i64 = 200;
+
+#[derive(Deserialize, Default)]
+pub struct SessionsQuery {
+    before: Option<Uuid>,
+}
+
+pub async fn sessions_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<SessionsQuery>,
+) -> Response {
     if let Err(r) = gate(&st, &cx, "/terminal-sessions").await {
         return r;
     }
     let l = cx.locale;
-    let rows = match terminal::list(&st.pool, 200).await {
+    let rows = match terminal::list(&st.pool, SESSIONS_PAGE, q.before).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!("terminal sessions not listed: {e}");
@@ -766,6 +777,15 @@ pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<C
             ));
         }
         body.push_str("</table>");
+        if let Some(last) = rows.last()
+            && i64::try_from(rows.len()).is_ok_and(|n| n == SESSIONS_PAGE)
+        {
+            body.push_str(&format!(
+                "<p><a href=\"/terminal-sessions?before={}\">{}</a></p>",
+                last.id,
+                esc(&t(l, "list.older"))
+            ));
+        }
     }
     page(l, StatusCode::OK, "terminal.sessions", &nav(&cx), &body)
 }

@@ -31,8 +31,8 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, empty_section, esc, field, form_l, hidden, page, redirect, submit,
-    submit_quiet, textarea, time,
+    alert, anchored, empty_section, esc, field, form_l, hidden, latest_note, page, redirect,
+    submit, submit_quiet, textarea, time,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -691,6 +691,7 @@ async fn render(
         None
     };
     body.push_str(&builds_table(cx, &rows, can_manage, next));
+    body.push_str(&latest_note(l, rows.len(), LIST));
     page(l, status, "builds.title", &nav(cx), &body)
 }
 

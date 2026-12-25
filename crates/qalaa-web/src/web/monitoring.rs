@@ -23,7 +23,8 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, err_attrs, err_msg, esc, form, hidden, page, redirect, submit, submit_danger, time,
+    alert, err_attrs, err_msg, esc, form, hidden, latest_note, page, redirect, submit,
+    submit_danger, time,
 };
 use super::sparkline::sparkline;
 use super::state::AppState;
@@ -745,6 +746,8 @@ pub async fn rule_delete_post(
 
 // ---- history ---------------------------------------------------------------
 
+const HISTORY_ROWS: i64 = 200;
+
 /// `2026-12-09 14:03 UTC` from unix seconds, without a date library.
 pub fn utc_text(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
@@ -771,7 +774,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
         return r;
     }
     let l = cx.locale;
-    let rows = match mstore::list_history(&st.pool, 200).await {
+    let rows = match mstore::list_history(&st.pool, HISTORY_ROWS).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!("history failed: {e}");
@@ -825,6 +828,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
             ]));
         }
         body.push_str("</table>");
+        body.push_str(&latest_note(l, rows.len(), HISTORY_ROWS));
     }
     page(l, StatusCode::OK, "monitoring.history", &nav(&cx), &body)
 }

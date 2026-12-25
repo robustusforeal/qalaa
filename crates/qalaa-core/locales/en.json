@@ -1986,5 +1986,7 @@
   "confirm.token": "Anything that uses this token stops working at once. This cannot be undone.",
   "confirm.stack": "Its containers stop and stop serving. Data volumes are kept.",
   "confirm.disable_user": "This user is signed out and cannot sign in until enabled again.",
-  "confirm.reset_2fa": "The current second factor and recovery codes stop working, and the user has to set them up again."
+  "confirm.reset_2fa": "The current second factor and recovery codes stop working, and the user has to set them up again.",
+  "list.latest": "Only the latest {n} are shown.",
+  "list.older": "Older"
 }
