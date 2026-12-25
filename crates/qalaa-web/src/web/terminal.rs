@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::i18n::Locale;
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord, Stage};
 use qalaa_core::terminal::{self, Deny, NewSession, Progress, Recorder, Stream};
@@ -486,6 +487,17 @@ impl Why {
     }
 }
 
+/// The catalog text of a stored end reason; a code this panel does not know is shown as is.
+fn reason_text(l: Locale, code: &str) -> String {
+    match code {
+        "ended" | "ssh_failed" | "client_closed" | "idle_timeout" | "max_duration"
+        | "session_ended" | "interrupted" => {
+            qalaa_core::i18n::t(l, &format!("terminal.reason.{code}"))
+        }
+        _ => code.to_owned(),
+    }
+}
+
 /// Whether the browser session behind the terminal is still a full Owner session. A
 /// failed check counts as no: a terminal is never kept open on a guess.
 async fn still_owner(st: &AppState, id_hash: &[u8; 32]) -> bool {
@@ -773,7 +785,7 @@ pub async fn sessions_get(
                 esc(&r.container),
                 esc(&r.ip),
                 esc(&duration_text(r.started_at, r.ended_at)),
-                esc(r.end_reason.as_deref().unwrap_or("-")),
+                esc(&r.end_reason.as_deref().map_or_else(|| "-".to_owned(), |c| reason_text(l, c))),
             ));
         }
         body.push_str("</table>");
@@ -1053,5 +1065,12 @@ mod tests {
         ];
         let set: std::collections::BTreeSet<_> = all.iter().map(|w| w.code()).collect();
         assert_eq!(set.len(), all.len());
+        for code in all.iter().map(|w| w.code()).chain(["interrupted"]) {
+            for l in Locale::ALL {
+                let text = reason_text(l, code);
+                assert!(text != code && !text.contains('.'), "{code}: {text}");
+            }
+        }
+        assert_eq!(reason_text(Locale::En, "new_code"), "new_code");
     }
 }

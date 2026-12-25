@@ -1988,5 +1988,18 @@
   "confirm.disable_user": "This user is signed out and cannot sign in until enabled again.",
   "confirm.reset_2fa": "The current second factor and recovery codes stop working, and the user has to set them up again.",
   "list.latest": "Only the latest {n} are shown.",
-  "list.older": "Older"
+  "list.older": "Older",
+  "terminal.reason.ended": "The shell exited",
+  "terminal.reason.ssh_failed": "The server connection failed",
+  "terminal.reason.client_closed": "The page was closed",
+  "terminal.reason.idle_timeout": "Left idle too long",
+  "terminal.reason.max_duration": "Reached the time limit",
+  "terminal.reason.session_ended": "The sign-in ended",
+  "terminal.reason.interrupted": "The panel restarted",
+  "delivery.via.email": "Email",
+  "delivery.via.webhook": "Webhook",
+  "delivery.via.channels": "Alert channels",
+  "delivery.result.ok": "sent",
+  "delivery.result.failed": "failed",
+  "delivery.separator": ", "
 }

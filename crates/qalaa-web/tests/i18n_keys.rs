@@ -69,6 +69,9 @@ fn all_used_keys_exist_in_both_languages() {
 /// holds them as one literal. Each entry is a prefix; `ops_guards.rs` checks that the
 /// run-time keys exist. Add a prefix here only when code really builds keys from it.
 const DYNAMIC_PREFIXES: &[&str] = &[
+    "delivery.result.",
+    "delivery.via.",
+    "terminal.reason.",
     "backups.code.",
     "backups.drill.",
     "backups.kind.",

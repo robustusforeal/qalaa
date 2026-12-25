@@ -1988,5 +1988,18 @@
   "confirm.disable_user": "يُسجَّل خروج هذا المستخدم ولا يمكنه الدخول حتى يُفعَّل من جديد.",
   "confirm.reset_2fa": "يتوقف عامل التحقق الثاني الحالي ورموز الاسترداد، وعلى المستخدم إعدادها من جديد.",
   "list.latest": "تظهر أحدث {n} فقط.",
-  "list.older": "الأقدم"
+  "list.older": "الأقدم",
+  "terminal.reason.ended": "انتهى سطر الأوامر",
+  "terminal.reason.ssh_failed": "فشل الاتصال بالخادم",
+  "terminal.reason.client_closed": "أُغلقت الصفحة",
+  "terminal.reason.idle_timeout": "طال الخمول",
+  "terminal.reason.max_duration": "بلغت الحد الزمني",
+  "terminal.reason.session_ended": "انتهت جلسة الدخول",
+  "terminal.reason.interrupted": "أُعيد تشغيل اللوحة",
+  "delivery.via.email": "البريد",
+  "delivery.via.webhook": "الخطاف (Webhook)",
+  "delivery.via.channels": "قنوات التنبيه",
+  "delivery.result.ok": "أُرسل",
+  "delivery.result.failed": "فشل",
+  "delivery.separator": "، "
 }

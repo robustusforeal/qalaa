@@ -748,6 +748,27 @@ pub async fn rule_delete_post(
 
 const HISTORY_ROWS: i64 = 200;
 
+/// The stored words, for example `email:ok slack:failed`, as catalog text; a word this panel
+/// does not know is shown as is.
+fn delivery_text(l: Locale, delivery: &str) -> String {
+    let word = |p: &str| {
+        let Some((channel, result @ ("ok" | "failed"))) = p.split_once(':') else {
+            return p.to_owned();
+        };
+        let name = match channel {
+            "email" | "webhook" | "channels" => t(l, &format!("delivery.via.{channel}")),
+            "slack" | "discord" | "telegram" | "ntfy" => t(l, &format!("channel.kind.{channel}")),
+            _ => return p.to_owned(),
+        };
+        format!("{name}: {}", t(l, &format!("delivery.result.{result}")))
+    };
+    if delivery.is_empty() {
+        return "-".to_owned();
+    }
+    let words: Vec<String> = delivery.split(' ').map(word).collect();
+    words.join(&t(l, "delivery.separator"))
+}
+
 /// `2026-12-09 14:03 UTC` from unix seconds, without a date library.
 pub fn utc_text(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
@@ -820,11 +841,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
                     |v| format!("{v:.1} / {:.1}", r.threshold),
                 ),
                 esc(&t(l, &format!("severity.{}", r.severity))),
-                if r.delivery.is_empty() {
-                    "-".to_owned()
-                } else {
-                    esc(&r.delivery)
-                },
+                esc(&delivery_text(l, &r.delivery)),
             ]));
         }
         body.push_str("</table>");
@@ -948,5 +965,15 @@ mod tests {
         assert_eq!(names_in_latest_round(&m, "container:1/"), ["new"]);
         assert_eq!(names_in_latest_round(&m, "container:2/"), ["other"]);
         assert!(names_in_latest_round(&m, "container:3/").is_empty());
+    }
+
+    #[test]
+    fn delivery_results_are_words_and_unknown_ones_stay() {
+        assert_eq!(
+            delivery_text(Locale::En, "email:ok webhook:failed"),
+            "Email: sent, Webhook: failed"
+        );
+        assert_eq!(delivery_text(Locale::En, "sms:ok odd"), "sms:ok, odd");
+        assert_eq!(delivery_text(Locale::En, ""), "-");
     }
 }
