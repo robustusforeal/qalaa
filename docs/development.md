@@ -51,6 +51,24 @@ Run the full workspace test suite (excluding `qalaa-proxy`, which builds on Linu
 cargo test --workspace --exclude qalaa-proxy -- --include-ignored
 ```
 
+## End to end deploy
+
+`scripts/e2e/deploy.sh` runs a real deploy: it builds the panel, starts Postgres and a throwaway server (`docker:dind` with `sshd`, privileged), signs in, adds the server, creates the `whoami` app, attaches a domain and deploys. It passes only if the deployment succeeded with the pinned digest, the container answers its health path from another container on the `qalaa` network, and `routes.json` on the server points the domain at it. On failure it prints the panel log and the logs of both containers.
+
+```bash
+sh scripts/e2e/deploy.sh
+```
+
+It needs Linux with Docker, cargo, curl, python3 and openssl, and root or passwordless sudo (it adds one line to `/etc/hosts` and removes it again). Run it on a machine you can throw away.
+
+To see it fail, point the health check at a path that `whoami` refuses (it answers `/echo` with 400):
+
+```bash
+E2E_HEALTH_PATH=/echo sh scripts/e2e/deploy.sh
+```
+
+The `End to end` workflow runs it on every pull request, on `main` and nightly. The proxy itself is not started, so this checks the route file, not traffic through the proxy.
+
 ## Migrations
 
 Migrations are plain SQL files in `crates/qalaa-core/migrations`, named `NNNN_name.sql`, and applied with `sqlx::migrate!` when the panel starts. See [decisions/0001-i18n-and-migrations.md](decisions/0001-i18n-and-migrations.md).
