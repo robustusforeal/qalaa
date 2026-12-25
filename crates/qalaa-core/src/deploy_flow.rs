@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 use crate::deploy::{ContainerSpec, HealthTarget};
 use crate::runtime::{Health, Runtime};
+use crate::scan::{self, Policy, Scanned, Status};
 
 const MAX_LOG_BYTES: usize = 64 * 1024;
 
@@ -44,11 +45,27 @@ pub struct Plan {
     pub check_health: bool,
     /// The container serving traffic now, if any. Stopped only after the new one is healthy.
     pub old_container: Option<String>,
+    /// The vulnerability scan to run after the pull, or `None` for an app that has none.
+    pub scan: Option<ScanPlan>,
+}
+
+/// What the deploy needs to scan the pulled image.
+#[derive(Debug, Clone)]
+pub struct ScanPlan {
+    pub policy: Policy,
+    /// The pinned scanner image. `None` when the panel has none configured.
+    pub scanner: Option<String>,
+    /// An Owner chose to deploy even if the rule refuses.
+    pub owner_override: bool,
 }
 
 /// Why a deploy failed. The code is stable and stored with the deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
+    /// The scan found something at or above the threshold of a blocking rule.
+    ScanBlocked,
+    /// A blocking rule needs a scan and the scan could not run.
+    ScanUnavailable,
     Pull,
     Start,
     /// The new container stopped before it became healthy.
@@ -61,6 +78,8 @@ pub enum Failure {
 impl Failure {
     pub fn code(self) -> &'static str {
         match self {
+            Failure::ScanBlocked => "scan_blocked",
+            Failure::ScanUnavailable => "scan_unavailable",
             Failure::Pull => "pull_failed",
             Failure::Start => "start_failed",
             Failure::Exited => "container_exited",
@@ -93,6 +112,8 @@ pub struct Outcome {
     pub detail: Option<String>,
     /// Container output saved when the new container failed.
     pub logs: Option<String>,
+    /// What the scan found, when the app has a scan rule and the image was pulled.
+    pub scan: Option<Scanned>,
 }
 
 /// Replaces every env value of three or more characters. Shorter values are left alone
@@ -119,7 +140,20 @@ fn failed(f: Failure, detail: impl Into<String>, logs: Option<String>) -> Outcom
         result: Err(f),
         detail: Some(detail.into()),
         logs,
+        scan: None,
     }
+}
+
+async fn scan_step<R: Runtime>(rt: &R, image: &str, sp: &ScanPlan) -> Scanned {
+    let found = match &sp.scanner {
+        None => Err("no scanner image is configured".to_owned()),
+        Some(scanner) => rt
+            .scan(image, scanner)
+            .await
+            .map(|out| scan::parse_report(&out))
+            .map_err(|e| e.to_string()),
+    };
+    scan::judge(&sp.policy, found, sp.owner_override)
 }
 
 /// Captures logs, removes the new container and reports the failure. The old container
@@ -158,6 +192,34 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
     if let Err(e) = rt.pull(&plan.spec.image).await {
         return failed(Failure::Pull, e.to_string(), None);
     }
+    let scanned = match &plan.scan {
+        Some(sp) => Some(scan_step(rt, &plan.spec.image, sp).await),
+        None => None,
+    };
+    if let Some(s) = &scanned
+        && s.refuse
+    {
+        let f = if s.status == Status::Unavailable {
+            Failure::ScanUnavailable
+        } else {
+            Failure::ScanBlocked
+        };
+        let mut out = failed(f, s.summary(), None);
+        out.scan = scanned;
+        return out;
+    }
+    let mut out = deploy_pulled(rt, plan, timing, switch).await;
+    out.scan = scanned;
+    out
+}
+
+/// Everything after the pull and the scan: start, health, switch, stop the old one.
+async fn deploy_pulled<R: Runtime, S: Switch>(
+    rt: &R,
+    plan: &Plan,
+    timing: &Timing,
+    switch: &S,
+) -> Outcome {
     if let Err(e) = rt.start(&plan.spec).await {
         // A half-created container may exist: clear it so the name is free.
         let _ = rt.remove(&plan.spec.name).await;
@@ -213,6 +275,7 @@ pub async fn run_with_switch<R: Runtime, S: Switch>(
         result: Ok(()),
         detail: note,
         logs: None,
+        scan: None,
     }
 }
 
@@ -284,6 +347,7 @@ mod tests {
     use super::*;
     use crate::deploy::Expect;
     use crate::runtime::RuntimeError;
+    use crate::scan::{Mode, Severity};
 
     /// Records every call and answers health from a script.
     struct Fake {
@@ -294,11 +358,14 @@ mod tests {
         fail_stop: bool,
         fail_switch: bool,
         fail_restart: bool,
+        /// What the scanner prints, or `None` for a scan that cannot run.
+        scan_out: Option<String>,
     }
 
     impl Fake {
         fn new(health: Vec<Health>) -> Self {
             Self {
+                scan_out: Some(String::new()),
                 calls: Mutex::new(Vec::new()),
                 health: Mutex::new(health),
                 fail_pull: false,
@@ -357,6 +424,12 @@ mod tests {
             }
             Ok(())
         }
+        async fn scan(&self, image: &str, scanner: &str) -> Result<String, RuntimeError> {
+            self.log(format!("scan {image} with {scanner}"));
+            self.scan_out
+                .clone()
+                .ok_or_else(|| RuntimeError::Command("scanner failed".into()))
+        }
         async fn restart(&self, c: &str) -> Result<(), RuntimeError> {
             self.log(format!("restart {c}"));
             if self.fail_restart {
@@ -404,7 +477,109 @@ mod tests {
             },
             check_health: true,
             old_container: Some("old".into()),
+            scan: None,
         }
+    }
+
+    fn scanning(mode: Mode, owner_override: bool) -> Option<ScanPlan> {
+        Some(ScanPlan {
+            policy: Policy {
+                mode,
+                threshold: Severity::High,
+            },
+            scanner: Some("s@sha256:y".into()),
+            owner_override,
+        })
+    }
+
+    const CRITICAL: &str = "CVE-2024-1\tCRITICAL\topenssl\t3.0.1\t3.0.2\n";
+
+    #[tokio::test]
+    async fn a_blocking_rule_stops_the_deploy_after_the_pull_and_before_any_start() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.scan_out = Some(CRITICAL.into());
+        let mut p = plan();
+        p.scan = scanning(Mode::Block, false);
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert_eq!(out.result, Err(Failure::ScanBlocked));
+        assert_eq!(
+            rt.calls(),
+            ["pull r@sha256:x", "scan r@sha256:x with s@sha256:y"]
+        );
+        let Some(s) = out.scan else {
+            panic!("the result must carry the scan");
+        };
+        assert_eq!(s.status, Status::Blocked);
+        assert_eq!(s.report.count(Severity::Critical), 1);
+    }
+
+    #[tokio::test]
+    async fn a_warning_rule_records_the_findings_and_deploys() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.scan_out = Some(CRITICAL.into());
+        let mut p = plan();
+        p.scan = scanning(Mode::Warn, false);
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        assert!(rt.did("start new") && rt.did("stop old"));
+        let Some(s) = out.scan else {
+            panic!("the result must carry the scan");
+        };
+        assert_eq!((s.status, s.overridden), (Status::Findings, false));
+    }
+
+    #[tokio::test]
+    async fn an_owner_override_deploys_through_a_block_and_is_recorded() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.scan_out = Some(CRITICAL.into());
+        let mut p = plan();
+        p.scan = scanning(Mode::Block, true);
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        let Some(s) = out.scan else {
+            panic!("the result must carry the scan");
+        };
+        assert!(s.overridden && !s.refuse);
+    }
+
+    #[tokio::test]
+    async fn a_blocking_rule_fails_closed_when_the_scan_cannot_run_or_has_no_scanner() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.scan_out = None;
+        let mut p = plan();
+        p.scan = scanning(Mode::Block, false);
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert_eq!(out.result, Err(Failure::ScanUnavailable));
+        assert!(!rt.did("start new"));
+
+        let rt = Fake::new(vec![Health::Healthy]);
+        let mut p = plan();
+        p.scan = scanning(Mode::Block, false);
+        if let Some(sp) = p.scan.as_mut() {
+            sp.scanner = None;
+        }
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert_eq!(out.result, Err(Failure::ScanUnavailable));
+        assert!(!rt.calls().iter().any(|c| c.starts_with("scan")));
+    }
+
+    #[tokio::test]
+    async fn a_warning_rule_deploys_when_the_scan_cannot_run() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.scan_out = None;
+        let mut p = plan();
+        p.scan = scanning(Mode::Warn, false);
+        let out = run_with_switch(&rt, &p, &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        assert_eq!(out.scan.map(|s| s.status), Some(Status::Unavailable));
+    }
+
+    #[tokio::test]
+    async fn an_app_without_a_rule_is_not_scanned() {
+        let rt = Fake::new(vec![Health::Healthy]);
+        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
+        assert!(out.scan.is_none());
+        assert!(!rt.calls().iter().any(|c| c.starts_with("scan")));
     }
 
     fn fast() -> Timing {
@@ -654,6 +829,8 @@ mod tests {
     fn every_stored_code_and_status_is_translated() {
         use crate::i18n::{AR_JSON, EN_JSON, parse};
         let failures = [
+            Failure::ScanBlocked,
+            Failure::ScanUnavailable,
             Failure::Pull,
             Failure::Start,
             Failure::Exited,
