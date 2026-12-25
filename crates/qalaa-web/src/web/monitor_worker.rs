@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
+use qalaa_core::deploy::{Expect, HealthTarget};
+use qalaa_core::health_store;
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::usage::app_samples;
@@ -103,15 +105,24 @@ async fn expire_recordings(st: &AppState) {
     .await;
 }
 
-fn probes_for(apps: &[AppRecord], server: Uuid) -> Vec<HealthProbe> {
+fn probes_for(
+    apps: &[AppRecord],
+    server: Uuid,
+    expectations: &HashMap<Uuid, Option<Expect>>,
+) -> Vec<HealthProbe> {
     apps.iter()
         .filter(|a| a.server_id == server)
         .filter_map(|a| {
+            // An app added since the settings were read is probed the next round.
+            let expect = *expectations.get(&a.id)?;
             Some(HealthProbe {
                 app: a.id,
                 container: a.current_container.clone()?,
-                port: a.internal_port,
-                path: a.health_path.clone(),
+                http: expect.map(|expect| HealthTarget {
+                    port: a.internal_port,
+                    path: a.health_path.clone(),
+                    expect,
+                }),
             })
         })
         .collect()
@@ -170,11 +181,15 @@ async fn round(st: &AppState) {
         Ok(a) => a,
         Err(e) => return tracing::error!("monitoring: apps not read: {e}"),
     };
+    let expectations = match health_store::probe_expectations(&st.pool).await {
+        Ok(e) => e,
+        Err(e) => return tracing::error!("monitoring: health settings not read: {e}"),
+    };
     let now = now_secs();
     let tasks: Vec<_> = servers
         .iter()
         .map(|s| {
-            let probes = probes_for(&apps, s.id);
+            let probes = probes_for(&apps, s.id, &expectations);
             (s, tokio::spawn(collect(s.clone(), probes, now)))
         })
         .collect();
@@ -408,12 +423,25 @@ mod tests {
         let mut other = app(3, Some("c3"));
         other.server_id = Uuid::from_u128(2);
         let apps = [app(1, Some("c1")), app(2, None), other];
-        let p = probes_for(&apps, Uuid::from_u128(1));
+        let expectations = apps
+            .iter()
+            .map(|a| (a.id, Some(Expect::Ok2xx3xx)))
+            .collect();
+        let p = probes_for(&apps, Uuid::from_u128(1), &expectations);
         assert_eq!(p.len(), 1);
-        assert_eq!(
-            (p[0].container.as_str(), p[0].port, p[0].path.as_str()),
-            ("c1", 8080, "/healthz")
-        );
+        assert_eq!(p[0].container, "c1");
+        let http = p[0].http.as_ref().unwrap();
+        assert_eq!((http.port, http.path.as_str()), (8080, "/healthz"));
+    }
+
+    #[test]
+    fn databases_and_apps_without_health_checks_are_not_asked_over_http() {
+        let apps = [app(1, Some("web")), app(2, Some("db-or-worker"))];
+        let expectations = HashMap::from([(apps[0].id, Some(Expect::Ok2xx)), (apps[1].id, None)]);
+        let p = probes_for(&apps, Uuid::from_u128(1), &expectations);
+        assert_eq!(p[0].http.as_ref().unwrap().expect, Expect::Ok2xx);
+        assert_eq!(p[1].container, "db-or-worker");
+        assert!(p[1].http.is_none());
     }
 
     #[test]

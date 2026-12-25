@@ -14,6 +14,8 @@ pub mod webhook;
 
 use uuid::Uuid;
 
+use crate::deploy::HealthTarget;
+
 /// What a sample describes. It decides the `target` text stored with the sample.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entity {
@@ -49,8 +51,9 @@ pub struct Sample {
 pub struct HealthProbe {
     pub app: Uuid,
     pub container: String,
-    pub port: u16,
-    pub path: String,
+    /// The HTTP request to make. None for an app with nothing to ask over HTTP (a managed
+    /// database, or health checks switched off): it is healthy while its container runs.
+    pub http: Option<HealthTarget>,
 }
 
 /// The metrics a rule may watch. The name is also the translation key suffix
