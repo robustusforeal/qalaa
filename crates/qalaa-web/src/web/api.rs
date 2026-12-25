@@ -268,9 +268,8 @@ async fn authenticate(
     headers: &HeaderMap,
     peer: Peer,
 ) -> Result<Principal, ApiError> {
-    let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
     let ip = pick_ip(
-        xff,
+        headers,
         peer.map(|Extension(ConnectInfo(a))| a.ip()),
         st.cfg.trust_proxy,
     );

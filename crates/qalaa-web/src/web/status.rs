@@ -184,7 +184,7 @@ pub async fn public_get(
     headers: HeaderMap,
 ) -> Response {
     let ip = pick_ip(
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+        &headers,
         peer.map(|Extension(ConnectInfo(a))| a.ip()),
         st.cfg.trust_proxy,
     );
