@@ -374,6 +374,20 @@ async fn a_move_runs_on_the_same_checklist_and_flips_the_app_with_its_container(
     assert_eq!(back.server_id, old);
     assert_eq!(back.current_container.as_deref(), Some("qalaa-web-1"));
 
+    // A move waits as long as its backup is queued or running.
+    assert!(!recovery_store::backup_active(&pool, target).await.unwrap());
+    assert!(
+        backups::enqueue_backup_now(&pool, target, Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+    assert!(recovery_store::backup_active(&pool, target).await.unwrap());
+    sqlx::query("DELETE FROM backups WHERE target_id = $1")
+        .bind(target)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // The fresh backup is the first one that ended at or after the step began.
     assert!(
         recovery_store::backup_outcome(&pool, target, 4_000_000)
