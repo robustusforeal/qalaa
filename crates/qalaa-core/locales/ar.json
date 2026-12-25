@@ -541,6 +541,7 @@
   "backups.code.dump_timeout": "تجاوز النسخ المدة المسموحة",
   "backups.code.upload_failed": "فشل الرفع إلى مخزن الكائنات",
   "backups.code.empty_dump": "لم ينتج النسخ أي بيانات",
+  "backups.code.volume_missing": "الوحدة التخزينية غير موجودة على الخادم. تحقق من اسمها ومن الخادم المختار",
   "backups.code.no_backup": "لا توجد نسخة ناجحة للاسترجاع",
   "backups.code.backup_corrupt": "فشل فحص تكامل النسخة المخزنة",
   "backups.code.download_failed": "تعذرت قراءة النسخة من المخزن",

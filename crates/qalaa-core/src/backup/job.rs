@@ -46,6 +46,7 @@ pub const CODES: &[&str] = &[
     "export_failed",
     "verify_failed",
     "safety_failed",
+    "volume_missing",
 ];
 
 pub struct BackupRequest<'a> {
@@ -82,7 +83,9 @@ pub async fn run_backup<H: BackupHost, S: ObjectStore>(
     }
     if let Err(e) = dumped {
         session.abort().await;
-        let code = if e.timed_out {
+        let code = if e.volume_missing {
+            "volume_missing"
+        } else if e.timed_out {
             "dump_timeout"
         } else {
             "dump_failed"
@@ -205,7 +208,9 @@ pub async fn run_restore<H: BackupHost, S: ObjectStore>(
         host.restore(spec, rx)
     );
     restored.map_err(|e| {
-        let code = if e.timed_out {
+        let code = if e.volume_missing {
+            "volume_missing"
+        } else if e.timed_out {
             "restore_timeout"
         } else {
             "restore_failed"

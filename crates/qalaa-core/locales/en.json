@@ -541,6 +541,7 @@
   "backups.code.dump_timeout": "The dump ran past its time limit",
   "backups.code.upload_failed": "The upload to the object store failed",
   "backups.code.empty_dump": "The dump produced no data",
+  "backups.code.volume_missing": "The volume was not found on the server. Check the volume name and the server",
   "backups.code.no_backup": "There is no successful backup to restore",
   "backups.code.backup_corrupt": "The stored backup failed its integrity check",
   "backups.code.download_failed": "The backup could not be read from the store",

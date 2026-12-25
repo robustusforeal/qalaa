@@ -11,6 +11,8 @@ use super::spec::{DrillSpec, DumpSpec, RestoreSpec};
 #[derive(Debug, Clone)]
 pub struct HostError {
     pub timed_out: bool,
+    /// The named Docker volume is not on the server, so nothing was read or written.
+    pub volume_missing: bool,
     pub detail: String,
 }
 
@@ -18,6 +20,7 @@ impl HostError {
     pub fn failed(detail: impl Into<String>) -> Self {
         Self {
             timed_out: false,
+            volume_missing: false,
             detail: detail.into(),
         }
     }
@@ -25,7 +28,17 @@ impl HostError {
     pub fn timeout(detail: impl Into<String>) -> Self {
         Self {
             timed_out: true,
+            volume_missing: false,
             detail: detail.into(),
+        }
+    }
+}
+
+impl HostError {
+    pub fn volume_missing(detail: impl Into<String>) -> Self {
+        Self {
+            volume_missing: true,
+            ..Self::failed(detail)
         }
     }
 }
