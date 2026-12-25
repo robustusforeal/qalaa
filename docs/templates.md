@@ -9,8 +9,11 @@ Seven stateless apps (a test web server, a static page server, a diagram editor,
 similar) and one stateful app, WordPress, which gets a named volume for its uploads and themes
 (see [volumes.md](volumes.md)). WordPress needs a MySQL database: create one from the Databases
 page first and enter its host, name, user and password in the form. Picking one opens the normal new-app form pre-filled with the image repository,
-port, health path and environment. You still choose the name and the server and paste the
-digest of the pinned tag, so a template can never deploy anything the manual form could not.
+port, health path and environment. You still choose the name and the server. Leave the digest
+field empty and the panel reads the digest of the pinned tag from that server, with
+`docker buildx imagetools inspect` (or `docker pull` where buildx is missing). The app stores
+the digest and deploys by it, never by the tag. You can still paste a digest yourself, and you
+must if you change the image repository.
 Variables marked as generated (for example a secret key) get a fresh random value from the
 panel's secret helper when the app is created; they are never shown.
 
