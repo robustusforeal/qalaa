@@ -107,12 +107,14 @@ either untouched or fully restored, never half.
 A restore has the same confirmation, re-authentication, safety backup and checks, then streams
 the dump into `mysql --binary-mode` inside the database container. MySQL commits table changes
 as it goes, so it is **not** all or nothing: a failed restore can leave the database half
-restored, and the safety backup is the way back. Tables created after the backup stay.
+restored, and the safety backup is the way back. Tables created after the backup stay. Retention
+counts the safety backup like any other, so restore it before newer backups push it out.
 
 A MySQL restore drill loads the dump into a throwaway `mysql:8.4` container with no network
 (use the source's major version) and counts the rows of the configured table, or the number of
 tables. Write the table name without a database. A target added before drills existed has no
-scheduled drill: use *Drill now*, or remove it and add it again.
+scheduled drill: use *Drill now*. Removing the target and adding it again also schedules one, but
+removing it deletes its backup history, and the new target does not get it back.
 
 ## Volumes
 

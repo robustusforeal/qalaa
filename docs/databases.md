@@ -9,7 +9,7 @@ The code is in [`crates/qalaa-core/src/database.rs`](../crates/qalaa-core/src/da
 | Engine | Name in the form | Image | Port | Backup kind | Restore drill |
 |--------|------------------|-------|------|-------------|---------------|
 | PostgreSQL | PostgreSQL 17 | `postgres`, tag 17 | 5432 | yes (`pg_dump -Fc`) | yes |
-| MySQL | MySQL 8.4 | `mysql`, tag 8.4 | 3306 | yes (`mysqldump`) | no |
+| MySQL | MySQL 8.4 | `mysql`, tag 8.4 | 3306 | yes (`mysqldump`) | yes |
 | Redis | Redis 7 | `redis`, tag 7 | 6379 | none | none |
 
 The container always runs the official image pinned by digest, not by tag. The tag is only the name shown to you. The digests are fixed in the panel code and are updated by changing the code.

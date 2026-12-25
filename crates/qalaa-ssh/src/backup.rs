@@ -94,11 +94,15 @@ impl SshDocker {
         }
         .await;
 
-        // Always, and its own failure must not hide the drill's result.
-        if let Err(e) = self.exec_stream(&cleanup, None, None, SHORT).await {
-            tracing::warn!("could not remove the drill container: {e}");
-        }
-        result
+        // Always. A copy left behind fails a passing drill; an earlier error is kept.
+        let left = match self.exec_stream(&cleanup, None, None, SHORT).await {
+            Ok(out) if out.code == Some(0) => return result,
+            Ok(out) => tail(&out.stderr, 300),
+            Err(e) => e.to_string(),
+        };
+        let msg = format!("could not remove the drill container: {left}");
+        tracing::warn!("{msg}");
+        result.and(Err(HostError::failed(msg)))
     }
 
     async fn drill_volume(&self, input: mpsc::Receiver<Vec<u8>>) -> Result<DrillReport, HostError> {
