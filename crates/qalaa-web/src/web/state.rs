@@ -322,6 +322,9 @@ pub struct AppState {
     pub alerts: Arc<Alerts>,
     /// Wakes the sender of queued alert notifications.
     pub alert_sender: Arc<tokio::sync::Notify>,
+    /// Held while alert states are read and written, so a rule switched off or removed is
+    /// not raised again by a check that read it before.
+    pub alert_states: Arc<tokio::sync::Mutex<()>>,
     /// When the monitor last finished a reading (unix seconds); 0 where it does not run.
     pub monitor_seen: Arc<AtomicI64>,
     /// Failed webhook attempts per client address. A verified delivery gives its slot back.
@@ -370,6 +373,7 @@ impl AppState {
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
             alert_sender: Arc::default(),
+            alert_states: Arc::default(),
             monitor_seen: Arc::default(),
             alerts: Arc::new(Alerts::disabled()),
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),

@@ -36,7 +36,11 @@ pub struct Due {
 }
 
 /// Queues the notice for each channel.
-pub async fn enqueue(pool: &PgPool, m: &Message, channels: &[&str]) -> Result<Uuid, sqlx::Error> {
+pub async fn enqueue(
+    db: impl sqlx::PgExecutor<'_>,
+    m: &Message,
+    channels: &[&str],
+) -> Result<Uuid, sqlx::Error> {
     let notice = Uuid::new_v4();
     let channels: Vec<String> = channels.iter().map(|c| (*c).to_owned()).collect();
     sqlx::query(
@@ -56,7 +60,7 @@ pub async fn enqueue(pool: &PgPool, m: &Message, channels: &[&str]) -> Result<Uu
     .bind(m.at)
     .bind(channels)
     .bind(&m.detail)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(notice)
 }

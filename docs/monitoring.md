@@ -122,7 +122,8 @@ minute limit is on the mail only.
 A firing alert also ends, with a `resolved` row and a notice that says why, when its rule
 is switched off or deleted, when its server or app is removed, or when a reading of a server
 that answered no longer has its container, mount or certificate (a deployment replaces the
-container, for example). A server that does not answer ends nothing.
+container, for example). A server that does not answer ends nothing, and neither does a list
+that could not be read whole (`docker` or `df` failed, or more than 300 entries).
 
 Known limit: there is no maintenance window yet.
 

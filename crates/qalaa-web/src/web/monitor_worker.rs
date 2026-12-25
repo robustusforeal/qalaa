@@ -21,7 +21,6 @@ use qalaa_core::monitor::usage::app_samples;
 use qalaa_core::monitor::{
     Entity, HealthProbe, Sample, cutoffs, parse::parse_snapshot, restart_delta,
 };
-use qalaa_core::outgoing as retry;
 use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::terminal;
@@ -30,7 +29,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::audit;
-use super::monitor_notify::{Notice, notify};
+use super::monitor_notify::{Notice, announce, notify, queue_notice};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -286,6 +285,12 @@ where
 }
 
 async fn round(st: &AppState, busy: &InFlight) {
+    // Read before the servers and apps: an alert raised after they were listed is not
+    // judged by that list.
+    let earlier = mstore::firing_states(&st.pool).await.unwrap_or_else(|e| {
+        tracing::error!("monitoring: firing alerts not read: {e}");
+        Vec::new()
+    });
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => return tracing::error!("monitoring: servers not read: {e}"),
@@ -298,10 +303,12 @@ async fn round(st: &AppState, busy: &InFlight) {
         Ok(e) => e,
         Err(e) => return tracing::error!("monitoring: health settings not read: {e}"),
     };
-    end_alerts(st, |_, target, enabled| {
+    end_alerts(st, |rule, target, enabled| {
         if !enabled {
             Some("the rule was switched off")
-        } else if unregistered(target, &servers, &apps) {
+        } else if unregistered(target, &servers, &apps)
+            && earlier.iter().any(|(r, t, _)| *r == rule && t == target)
+        {
             Some("the target was removed")
         } else {
             None
@@ -384,74 +391,95 @@ async fn watch_server(
 }
 
 /// Ends every firing alert that `why` gives a reason for, and tells the channels: nothing
-/// else would ever end it, and it must not end silently.
+/// else would ever end it, and it must not end silently. `false` when one could not be
+/// ended: it stays firing and is tried again.
 pub(super) async fn end_alerts(
     st: &AppState,
     why: impl Fn(Uuid, &str, bool) -> Option<&'static str>,
-) {
+) -> bool {
+    let _one = st.alert_states.lock().await;
     let firing = match mstore::firing_states(&st.pool).await {
         Ok(f) => f,
-        Err(e) => return tracing::error!("monitoring: firing alerts not read: {e}"),
+        Err(e) => {
+            tracing::error!("monitoring: firing alerts not read: {e}");
+            return false;
+        }
     };
+    let mut all = true;
     for (rule, target, enabled) in firing {
         let Some(detail) = why(rule, &target, enabled) else {
             continue;
         };
-        match mstore::end_firing(&st.pool, rule, &target).await {
-            Ok(Some(e)) => {
-                let notice = Notice {
-                    history_id: e.history_id,
-                    firing: false,
-                    metric: e.metric,
-                    severity: e.severity,
-                    target: e.target,
-                    label: e.label,
-                    value: None,
-                    threshold: e.threshold,
-                    detail,
-                };
-                if let Err(err) = notify(st, notice.clone()).await {
-                    tracing::error!("monitoring: alert notification not queued: {err}");
-                    notify_later(st.clone(), notice);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => tracing::error!("monitoring: alert of {target} not ended: {e}"),
+        if let Err(e) = end_alert(st, rule, &target, detail).await {
+            tracing::error!("monitoring: alert of {target} not ended: {e}");
+            all = false;
         }
     }
+    all
 }
 
-/// The alert is already ended, so no next sample raises the notice again: queueing is retried.
-fn notify_later(st: AppState, notice: Notice) {
-    tokio::spawn(async move {
-        let mut tries = 1;
-        while let Some(wait) = retry::backoff(tries) {
-            tokio::time::sleep(wait).await;
-            match notify(&st, notice.clone()).await {
-                Ok(()) => return,
-                Err(e) => tracing::error!("monitoring: alert notification not queued: {e}"),
-            }
-            tries += 1;
+/// The end and its notice are stored together, so neither is left without the other.
+async fn end_alert(
+    st: &AppState,
+    rule: Uuid,
+    target: &str,
+    detail: &'static str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = st.pool.begin().await?;
+    let Some(e) = mstore::end_firing(&mut *tx, rule, target).await? else {
+        return Ok(());
+    };
+    let notice = Notice {
+        history_id: e.history_id,
+        firing: false,
+        metric: e.metric,
+        severity: e.severity,
+        target: e.target,
+        label: e.label,
+        value: None,
+        threshold: e.threshold,
+        detail,
+    };
+    queue_notice(st, &mut tx, &notice).await?;
+    tx.commit().await?;
+    announce(st, &notice);
+    Ok(())
+}
+
+/// Removing a server or app also removes the rules scoped to it, and their alerts with
+/// them, so those are ended first.
+pub(super) async fn end_alerts_of(st: &AppState, id: Uuid) -> bool {
+    let rules: Vec<Uuid> = match mstore::list_rules(&st.pool).await {
+        Ok(all) => all
+            .into_iter()
+            .filter(|r| r.server_id == Some(id) || r.app_id == Some(id))
+            .map(|r| r.id)
+            .collect(),
+        Err(e) => {
+            tracing::error!("monitoring: rules not read: {e}");
+            return false;
         }
-    });
+    };
+    end_alerts(st, |rule, _, _| {
+        rules.contains(&rule).then_some("the target was removed")
+    })
+    .await
 }
 
 /// The targets of a server's containers, mounts and certificates that are no longer there.
-/// A kind the reading says nothing at all about is left alone: a command that failed must
-/// not look like everything it lists was removed.
+/// Only a list the reading got whole counts: a command that failed must not look like
+/// everything it lists was removed.
 fn gone(server: Uuid, samples: &[Sample]) -> impl Fn(&str) -> bool {
     let seen: HashSet<String> = samples.iter().map(|s| s.entity.target(server)).collect();
-    let up = samples
-        .iter()
-        .any(|s| s.metric == "server_up" && s.value >= 1.0);
-    let kinds = [
-        format!("container:{server}/"),
-        format!("server:{server}/disk:"),
-        format!("server:{server}/tls:"),
+    let kinds: Vec<String> = [
+        ("containers_listed", format!("container:{server}/")),
+        ("mounts_listed", format!("server:{server}/disk:")),
+        ("certs_listed", format!("server:{server}/tls:")),
     ]
     .into_iter()
-    .filter(|k| up && seen.iter().any(|t| t.starts_with(k.as_str())))
-    .collect::<Vec<_>>();
+    .filter(|(marker, _)| samples.iter().any(|s| s.metric == *marker))
+    .map(|(_, kind)| kind)
+    .collect();
     move |target| kinds.iter().any(|k| target.starts_with(k.as_str())) && !seen.contains(target)
 }
 
@@ -566,6 +594,7 @@ pub fn evaluate(
 /// Fails when the rules or the state cannot be read, or when an alert could not be stored.
 /// The state of that alert is then left as it was, so the caller can safely try again.
 pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<(), sqlx::Error> {
+    let _one = st.alert_states.lock().await;
     let rules = mstore::list_rules(&st.pool).await?;
     let mut states = mstore::load_states(&st.pool).await?;
     let (events, mut changed) = evaluate(&rules, &mut states, obs, now);
@@ -994,6 +1023,7 @@ mod tests {
         let mount = Entity::Disk("/data".into()).target(sid);
         let listed = [
             mstore::server_up(true),
+            sample(Entity::Server, "containers_listed", 1.0),
             sample(Entity::Container("web-2".into()), "container_cpu_pct", 1.0),
         ];
         let is_gone = gone(sid, &listed);
@@ -1006,6 +1036,13 @@ mod tests {
             !gone(sid, &[mstore::server_up(false)])(&old),
             "unreachable is not gone"
         );
+        let partial = sample(Entity::Container("web-2".into()), "container_cpu_pct", 1.0);
+        assert!(
+            !gone(sid, &[mstore::server_up(true), partial])(&old),
+            "a list that was not read whole removes nothing"
+        );
+        let empty = sample(Entity::Server, "containers_listed", 1.0);
+        assert!(gone(sid, &[empty])(&old), "the last container was removed");
 
         let servers = [server()];
         let apps = [app(7, None)];

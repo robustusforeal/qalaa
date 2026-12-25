@@ -1292,6 +1292,9 @@ pub async fn delete_post(
     }
     // Read before the domains, and the memory of their records, go with the row.
     let records = dns_records(&st, &cx, id).await;
+    if !super::monitor_worker::end_alerts_of(&st, id).await {
+        return internal(cx.locale);
+    }
     match stack_store::delete(&st.pool, id).await {
         Ok(_) => {
             audit(

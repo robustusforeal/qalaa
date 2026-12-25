@@ -420,7 +420,7 @@ pub struct Ended {
 /// Drops the state of a rule and target and, if it was firing, writes its `resolved` row in
 /// the same statement. Of two callers only one gets the row.
 pub async fn end_firing(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     rule: Uuid,
     target: &str,
 ) -> Result<Option<Ended>, sqlx::Error> {
@@ -440,7 +440,7 @@ pub async fn end_firing(
     )
     .bind(rule)
     .bind(target)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?;
     row.map(|r| {
         Ok(Ended {

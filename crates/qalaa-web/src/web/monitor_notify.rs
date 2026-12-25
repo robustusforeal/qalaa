@@ -232,6 +232,18 @@ pub struct Notice {
 /// Stores the notice for every channel and wakes the sender. Returns once it is stored, so
 /// a stop of the panel right after cannot lose it.
 pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
+    queue_notice(st, &mut *st.pool.acquire().await?, &n).await?;
+    announce(st, &n);
+    Ok(())
+}
+
+/// The stored half of [`notify`], for a caller that commits it together with the change it
+/// reports. [`announce`] follows once it is stored.
+pub async fn queue_notice(
+    st: &AppState,
+    db: &mut sqlx::PgConnection,
+    n: &Notice,
+) -> Result<(), sqlx::Error> {
     let message = Message {
         history_id: Some(n.history_id),
         event: if n.firing { "firing" } else { "resolved" }.to_owned(),
@@ -244,7 +256,12 @@ pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
         at: now_secs(),
         detail: n.detail.into(),
     };
-    queue(st, &message, true).await?;
+    queue(st, db, &message, true).await
+}
+
+/// Wakes the sender and tells the outgoing webhooks.
+pub fn announce(st: &AppState, n: &Notice) {
+    st.alert_sender.notify_one();
     if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
         super::outgoing::emit(
             st,
@@ -265,16 +282,18 @@ pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
             }),
         );
     }
-    Ok(())
 }
 
-async fn queue(st: &AppState, message: &Message, mail: bool) -> Result<(), sqlx::Error> {
+async fn queue(
+    st: &AppState,
+    db: &mut sqlx::PgConnection,
+    message: &Message,
+    mail: bool,
+) -> Result<(), sqlx::Error> {
     let channels = targets(st, mail).await;
-    if channels.is_empty() {
-        return Ok(());
+    if !channels.is_empty() {
+        outbox::enqueue(db, message, &channels).await?;
     }
-    outbox::enqueue(&st.pool, message, &channels).await?;
-    st.alert_sender.notify_one();
     Ok(())
 }
 
@@ -288,7 +307,15 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert, cause: String) {
     // Nothing raises a job failure again, so a queue that cannot be written is retried.
     tokio::spawn(async move {
         let mut tries = 0;
-        while let Err(e) = queue(&st, &message, false).await {
+        loop {
+            let queued = match st.pool.acquire().await {
+                Ok(mut db) => queue(&st, &mut db, &message, false).await,
+                Err(e) => Err(e),
+            };
+            let Err(e) = queued else {
+                st.alert_sender.notify_one();
+                break;
+            };
             tracing::error!("alert notification of {} not queued: {e}", message.metric);
             tries += 1;
             let Some(wait) = retry::backoff(tries) else {
@@ -372,6 +399,7 @@ async fn attempt(st: &AppState, due: &Due) -> Attempt {
                 label: m.label.clone(),
                 value: m.value,
                 threshold: m.threshold,
+                detail: m.detail.clone(),
             };
             let Some(mail) = st.alerts.prepare_rule_alert(&text) else {
                 return Attempt::Gone;

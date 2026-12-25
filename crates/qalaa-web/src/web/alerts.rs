@@ -180,6 +180,8 @@ pub struct RuleAlertText {
     pub label: String,
     pub value: Option<f64>,
     pub threshold: f64,
+    /// Why it ended, when the value does not say it. Empty for an ordinary change.
+    pub detail: String,
 }
 
 fn rule_section(l: Locale, a: &RuleAlertText, link: &str) -> String {
@@ -187,8 +189,17 @@ fn rule_section(l: Locale, a: &RuleAlertText, link: &str) -> String {
     let value = a
         .value
         .map_or_else(|| "-".to_owned(), |v| format!("{v:.1}"));
+    let why = match a.detail.as_str() {
+        "" => None,
+        "the rule was switched off" => Some(t(l, "mail.why.rule_off")),
+        "the rule was deleted" => Some(t(l, "mail.why.rule_deleted")),
+        "the target was removed" => Some(t(l, "mail.why.target_removed")),
+        "the target is gone" => Some(t(l, "mail.why.target_gone")),
+        other => Some(other.to_owned()),
+    };
+    let why = why.map_or_else(String::new, |w| line("mail.field.reason", &w));
     format!(
-        "{}{}{}{}{}{}",
+        "{}{}{}{}{}{why}{}",
         line("mail.field.metric", &t(l, &format!("metric.{}", a.metric))),
         line("mail.field.target", &one_line(&a.label, MAX_ERROR_CHARS)),
         line("mail.field.value", &value),
@@ -727,6 +738,7 @@ mod tests {
             label: "srv-1:/\nmnt".into(),
             value: Some(91.26),
             threshold: 85.0,
+            detail: String::new(),
         };
         let m = compose_rule_alert(&a, Locale::En, Some("https://panel.example.com/"));
         assert!(m.subject.starts_with("[Qalaa] Alert") && !m.subject.contains(" / "));
@@ -758,6 +770,7 @@ mod tests {
             label: "x".into(),
             value: None,
             threshold: 1.0,
+            detail: String::new(),
         };
         assert!(Alerts::disabled().prepare_rule_alert(&a).is_none());
         let on = Alerts::configure(
