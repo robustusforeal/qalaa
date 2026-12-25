@@ -63,6 +63,21 @@ mod server {
         Ok(())
     }
 
+    /// `qalaa-web reset-password --user NAME`: the way back in for a forgotten password. Run
+    /// on the panel host. Writes an audit row and prints a one-time token for
+    /// `/reset-password`; nothing else changes until the token is used.
+    async fn forgot_sign_in(account: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let url = Secret::load("QALAA_DATABASE_URL")?;
+        let pool = qalaa_core::db::connect(&url).await?;
+        qalaa_core::db::migrate_at_start(&pool).await?;
+        let token = web::issue_reset_token(&pool, account).await?;
+        println!(
+            "Password reset token (works once, valid for one hour):\n\n  {token}\n\n\
+             Give it to the user. They open /reset-password on the panel, enter it and choose a new password."
+        );
+        Ok(())
+    }
+
     /// The current key from the environment, with the keys of earlier rotations
     /// (`QALAA_SECRET_KEY_OLD`) added so that backups sealed before a rotation still open.
     fn load_vault() -> Result<SecretBox, Box<dyn std::error::Error>> {
@@ -182,6 +197,7 @@ mod server {
         PrintVersion,
         PrintHelp,
         Reset2fa(String),
+        ForgotSignIn(String),
         RotateKey {
             old_file: String,
             new_file: String,
@@ -224,6 +240,10 @@ mod server {
                 [_, flag, user] if flag.as_str() == "--user" => Cli::Reset2fa(user.clone()),
                 _ => Cli::Unknown("reset-2fa (usage: reset-2fa --user NAME)".into()),
             },
+            Some("reset-password") => match args {
+                [_, flag, user] if flag.as_str() == "--user" => Cli::ForgotSignIn(user.clone()),
+                _ => Cli::Unknown("reset-password (usage: reset-password --user NAME)".into()),
+            },
             None | Some("demo-seed") => Cli::Run,
             Some("--healthcheck") if args.len() == 1 => Cli::Healthcheck,
             Some("--version" | "-V") => Cli::PrintVersion,
@@ -239,6 +259,7 @@ Usage: qalaa-web [--version | --help]
        qalaa-web --healthcheck
        qalaa-web demo-seed
        qalaa-web reset-2fa --user NAME
+       qalaa-web reset-password --user NAME
        qalaa-web rotate-key --old-file PATH --new-file PATH [--check]
 
 --healthcheck asks the running panel on QALAA_BIND for GET /healthz and exits 0 if it answers
@@ -246,6 +267,9 @@ Usage: qalaa-web [--version | --help]
 
 reset-2fa clears the second factor of a locked-out user and prints a one-time token for
 /recover. Run it on the panel host. See docs/install.md.
+
+reset-password prints a one-time token for /reset-password, where the user chooses a new
+password. Run it on the panel host. See docs/install.md.
 
 rotate-key re-seals every stored secret under a new key. Stop the panel first. With --check it
 only opens every value and prints counts. See docs/configuration.md.
@@ -265,9 +289,11 @@ See docs/configuration.md for everything else.";
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut reset_user = None;
         let mut rotation = None;
+        let mut forgot_account = None;
         match parse_args(&args) {
             Cli::Run => {}
             Cli::Reset2fa(user) => reset_user = Some(user),
+            Cli::ForgotSignIn(user) => forgot_account = Some(user),
             Cli::RotateKey {
                 old_file,
                 new_file,
@@ -296,6 +322,10 @@ See docs/configuration.md for everything else.";
 
         if let Some(user) = reset_user {
             return reset_2fa(&user).await;
+        }
+
+        if let Some(user) = forgot_account {
+            return forgot_sign_in(&user).await;
         }
 
         if let Some((old_file, new_file, check)) = rotation {
@@ -437,6 +467,14 @@ mod tests {
         ] {
             assert!(matches!(parse_args(&args(bad)), Cli::Unknown(_)), "{bad:?}");
         }
+        assert_eq!(
+            parse_args(&args(&["reset-password", "--user", "boss"])),
+            Cli::ForgotSignIn("boss".into())
+        );
+        assert!(matches!(
+            parse_args(&args(&["reset-password", "boss"])),
+            Cli::Unknown(_)
+        ));
         let rotate = |check| Cli::RotateKey {
             old_file: "o".into(),
             new_file: "n".into(),

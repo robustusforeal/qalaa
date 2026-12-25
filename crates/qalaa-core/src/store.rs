@@ -178,6 +178,7 @@ pub async fn set_user_disabled(
         for sql in [
             "DELETE FROM sessions WHERE user_id = $1",
             "DELETE FROM enrol_tokens WHERE user_id = $1",
+            "DELETE FROM password_reset_tokens WHERE user_id = $1",
             "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
         ] {
             sqlx::query(sql).bind(id).execute(&mut *tx).await?;
@@ -210,6 +211,11 @@ pub async fn change_password(
     if n != 1 {
         return Ok(None);
     }
+    // A reset token asked for before this change must not undo it.
+    sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
     let ended = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2")
         .bind(user)
         .bind(keep)
@@ -386,50 +392,101 @@ pub async fn create_session(
     stage: Stage,
     csrf_token: &str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
-        .execute(pool)
-        .await?;
-    let n = sqlx::query(
-        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
-         SELECT $1::bytea, id, $3::text, $4::text FROM users
-         WHERE id = $2 AND disabled_at IS NULL FOR SHARE",
-    )
-    .bind(id_hash)
-    .bind(user_id)
-    .bind(stage.as_str())
-    .bind(csrf_token)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(n == 1)
+    insert_session(pool, id_hash, user_id, stage, csrf_token, None).await
 }
 
-/// Starts a full session for someone who just proved their second factor. Unlike
-/// `create_session` it stores nothing unless the user STILL has a factor, and it locks the
-/// user row while it checks. A host-side reset (which clears the factor, then the sessions)
-/// therefore either runs after this insert and deletes it, or before and makes it fail:
-/// a sign-in that was already in flight cannot outlive the reset. False means refused.
-pub async fn create_factor_session(
+/// The pending session after a password check. It stores nothing if the password that was
+/// verified is no longer the user's, so a reset also cuts off a sign-in already in flight.
+pub async fn create_password_session(
     pool: &PgPool,
     id_hash: &[u8],
     user_id: Uuid,
     csrf_token: &str,
+    verified_hash: &str,
+) -> Result<bool, sqlx::Error> {
+    let stage = Stage::PasswordOk;
+    insert_session(
+        pool,
+        id_hash,
+        user_id,
+        stage,
+        csrf_token,
+        Some(verified_hash),
+    )
+    .await
+}
+
+async fn insert_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    user_id: Uuid,
+    stage: Stage,
+    csrf_token: &str,
+    verified_hash: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
         .execute(pool)
         .await?;
     let n = sqlx::query(
         "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
-         SELECT $1::bytea, id, 'full', $3::text FROM users
-         WHERE id = $2 AND totp_enrolled_at IS NOT NULL AND disabled_at IS NULL FOR SHARE",
+         SELECT $1::bytea, id, $3::text, $4::text FROM users
+         WHERE id = $2 AND disabled_at IS NULL
+           AND ($5::text IS NULL OR password_hash = $5) FOR SHARE",
     )
     .bind(id_hash)
     .bind(user_id)
+    .bind(stage.as_str())
     .bind(csrf_token)
+    .bind(verified_hash)
     .execute(pool)
     .await?
     .rows_affected();
     Ok(n == 1)
+}
+
+/// Starts a full session for someone who just proved their second factor, in place of the
+/// pending session `previous`. Unlike `create_session` it stores nothing unless the user STILL
+/// has a factor and that pending session still exists, and it locks the user row while it
+/// checks. A factor or password reset therefore either runs after this and deletes the new
+/// session, or before and makes this fail: a sign-in already in flight cannot outlive it.
+/// False means refused.
+pub async fn create_factor_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    user_id: Uuid,
+    csrf_token: &str,
+    previous: &[u8],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
+        .execute(pool)
+        .await?;
+    let mut tx = pool.begin().await?;
+    let user: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM users
+         WHERE id = $1 AND totp_enrolled_at IS NOT NULL AND disabled_at IS NULL FOR SHARE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let spent = sqlx::query("DELETE FROM sessions WHERE id_hash = $1 AND user_id = $2")
+        .bind(previous)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if user.is_none() || spent != 1 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token) VALUES ($1, $2, 'full', $3)",
+    )
+    .bind(id_hash)
+    .bind(user_id)
+    .bind(csrf_token)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Returns the session if it is within both the idle and the absolute timeout, and
@@ -887,6 +944,119 @@ async fn reset_factor(
     Ok(Some((id, role)))
 }
 
+/// Stores the hash of a one-time password reset token for `target`, replacing an earlier one.
+/// `owner` is the Owner asking from the panel, who never reaches an Owner account; `None` is
+/// the host command, which reaches any account. `None` back (nothing written) if there is no
+/// such account, it is disabled or it signs in through a provider only. Nothing about the
+/// account changes until the token is used.
+pub async fn issue_password_reset(
+    pool: &PgPool,
+    target: Uuid,
+    owner: Option<Uuid>,
+    token_hash: &[u8],
+    ttl_secs: f64,
+    audit_action: &str,
+) -> Result<Option<Role>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT role FROM users WHERE id = $1 AND password_hash <> '!' AND disabled_at IS NULL
+           AND ($2 OR role <> 'owner') FOR UPDATE",
+    )
+    .bind(target)
+    .bind(owner.is_none())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let role = role_of(&row, "role")?;
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + make_interval(secs => $3))
+         ON CONFLICT (user_id) DO UPDATE
+         SET token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at",
+    )
+    .bind(token_hash)
+    .bind(target)
+    .bind(ttl_secs)
+    .execute(&mut *tx)
+    .await?;
+    let (actor_kind, actor_id, actor_role) = match owner {
+        None => ("system", "host-cli".to_owned(), None),
+        Some(o) => ("user", o.to_string(), Some(Role::Owner)),
+    };
+    let ev = crate::audit::AuditEvent {
+        actor_kind,
+        actor_id,
+        actor_role,
+        action: audit_action.to_owned(),
+        resource: "users".to_owned(),
+        outcome: crate::audit::Outcome::Success,
+        detail: serde_json::json!({ "user": target.to_string(), "role": role.as_str() }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
+    tx.commit().await?;
+    Ok(Some(role))
+}
+
+/// Single use, in one transaction: spends the reset token, sets the new password hash, ends
+/// every session, revokes the API tokens and writes the audit row. The second factor is not
+/// touched. `None` (nothing changed) if the token is unknown, used or expired, or the account
+/// is disabled or has no password.
+pub async fn redeem_password_reset(
+    pool: &PgPool,
+    token_hash: &[u8],
+    password_hash: &str,
+    ip: &str,
+    audit_action: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // The user row first, as `issue_password_reset` and a disable lock it.
+    let user: Option<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM password_reset_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = $1 AND t.expires_at > now()
+           AND u.password_hash <> '!' AND u.disabled_at IS NULL
+         FOR UPDATE OF u",
+    )
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(user) = user else {
+        return Ok(None);
+    };
+    let spent = sqlx::query("DELETE FROM password_reset_tokens WHERE token_hash = $1")
+        .bind(token_hash)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if spent != 1 {
+        return Ok(None);
+    }
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user)
+        .bind(password_hash)
+        .execute(&mut *tx)
+        .await?;
+    for sql in [
+        "DELETE FROM sessions WHERE user_id = $1",
+        "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+    ] {
+        sqlx::query(sql).bind(user).execute(&mut *tx).await?;
+    }
+    let ev = crate::audit::AuditEvent {
+        actor_kind: "user",
+        actor_id: "anonymous".to_owned(),
+        actor_role: None,
+        action: audit_action.to_owned(),
+        resource: "users".to_owned(),
+        outcome: crate::audit::Outcome::Success,
+        detail: serde_json::json!({ "user": user.to_string(), "ip": ip }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
+    tx.commit().await?;
+    Ok(Some(user))
+}
+
 /// Single use, in one transaction: spends the recovery token and starts the enrol session
 /// `id_hash` for its user. If the session cannot be stored the token stays unspent. The user
 /// whose token this is, or `None` if it is unknown, used, expired or the account has a factor.
@@ -1050,6 +1220,10 @@ pub async fn accept_invite(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = reset {
+        sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = $1")
             .bind(id)
             .execute(&mut *tx)

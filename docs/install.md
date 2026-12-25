@@ -310,11 +310,26 @@ The Users page also has "Disable" and "Enable". A disabled user keeps the accoun
 
 Any signed-in user can open "Password" in the sidebar (`/settings/password`) and enter the current password, the new one twice and a fresh two-factor code. A wrong password or code gives the same message as a failed sign-in and counts toward the same rate limit. On success every other session of that user ends, and `user.password_change` is written to the audit log (never the passwords).
 
-What the host command cannot do:
+### A forgotten password
 
-- It is not available from the web. Whoever can run it on the host (and reach the database) can lock out any account, so protect the host as you protect the database.
-- It does not reset the password. If the password is lost as well, the command does not help.
-- It does not recover the secret key or an unreadable database. See [Back up the key](#back-up-the-key).
+On the panel host, for any account including the Owner:
+
+```
+# script install
+sudo sh -c 'set -a; . /etc/qalaa/qalaa.env; set +a; exec runuser -u qalaa -- qalaa-web reset-password --user NAME'
+# Docker
+docker exec qalaa qalaa-web reset-password --user NAME
+```
+
+It prints a one-time token that expires after one hour. The user opens `/reset-password`, enters it and chooses a new password. An Owner can make the same token for any Admin or Viewer on the Users page ("Reset password"), after confirming with a password or code.
+
+Nothing changes until the token is used. Using it sets the new password, ends every session and revokes the user's API tokens. The second factor stays, so the next sign-in still asks for a code. Both steps are written to the audit log (`user.password_reset`, `user.password_reset_used`). A new token replaces an older one. Disabled accounts and accounts that sign in through the company provider only are refused.
+
+What the host commands cannot do:
+
+- They are not available from the web. Whoever can run them on the host (and reach the database) can lock out any account, so protect the host as you protect the database.
+- `reset-2fa` does not reset the password, and `reset-password` does not clear the second factor. If both are lost, run both, and have the user set the new password first: setting it ends the session in which a new authenticator is being set up.
+- They do not recover the secret key or an unreadable database. See [Back up the key](#back-up-the-key).
 
 ## Uninstall
 

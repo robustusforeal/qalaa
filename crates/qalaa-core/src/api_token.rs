@@ -139,13 +139,34 @@ pub async fn create(
     g: &Generated,
     expires_in_days: Option<i32>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
+    create_for_session(pool, user, name, role, g, expires_in_days, None).await
+}
+
+/// `create` for a request made with a panel session: nothing is stored if that session has
+/// ended meanwhile, so a password reset also cuts off a token request already in flight.
+pub async fn create_for_session(
+    pool: &PgPool,
+    user: Uuid,
+    name: &str,
+    role: Role,
+    g: &Generated,
+    expires_in_days: Option<i32>,
+    session: Option<&[u8]>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // Waits for a reset that holds the user row, so the insert below sees its outcome.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    let id = sqlx::query_scalar(
         "INSERT INTO api_tokens (user_id, name, role, token_hash, hint, expires_at)
          SELECT $1::uuid, $2::text, $3::text, $4::bytea, $5::text, CASE WHEN $6::int IS NULL THEN NULL
                                          ELSE now() + make_interval(days => $6::int) END
          FROM users u
          WHERE u.id = $1::uuid AND u.disabled_at IS NULL
            AND (SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL) < $7
+           AND ($8::bytea IS NULL OR EXISTS (SELECT 1 FROM sessions WHERE id_hash = $8))
          FOR SHARE OF u
          RETURNING id",
     )
@@ -156,8 +177,11 @@ pub async fn create(
     .bind(&g.hint)
     .bind(expires_in_days)
     .bind(MAX_ACTIVE)
-    .fetch_optional(pool)
-    .await
+    .bind(session)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 #[derive(Debug, Clone)]

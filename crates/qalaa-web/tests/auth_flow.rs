@@ -1057,18 +1057,29 @@ async fn a_sign_in_that_was_in_flight_cannot_start_a_session_after_the_reset() {
     let e = env().await;
     let (id, _) = make_user(&e, "boss", Role::Owner).await;
     let first = hash_token("first");
+    let pending = |hash: [u8; 32]| {
+        let pool = e.pool.clone();
+        async move {
+            store::create_session(&pool, &hash, id, store::Stage::PasswordOk, "csrf")
+                .await
+                .unwrap();
+            hash
+        }
+    };
+    let p1 = pending(hash_token("p1")).await;
     assert!(
-        store::create_factor_session(&e.pool, &first, id, "csrf")
+        store::create_factor_session(&e.pool, &first, id, "csrf", &p1)
             .await
             .unwrap()
     );
+    let p2 = pending(hash_token("p2")).await;
     qalaa_web::web::reset_second_factor(&e.pool, "boss")
         .await
         .unwrap();
     // The factor check passed before the reset; the insert comes after it.
     let late = hash_token("late");
     assert!(
-        !store::create_factor_session(&e.pool, &late, id, "csrf")
+        !store::create_factor_session(&e.pool, &late, id, "csrf", &p2)
             .await
             .unwrap()
     );
@@ -1202,7 +1213,7 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
     assert_eq!(c.get("/2fa/verify").await.location(), "/login");
     // No session can be started after the factor check, by a recovery token, or by an invite.
     assert!(
-        !store::create_factor_session(&e.pool, &hash_token("late"), ada, "csrf")
+        !store::create_factor_session(&e.pool, &hash_token("late"), ada, "csrf", &[0; 32])
             .await
             .unwrap()
     );
@@ -1284,9 +1295,15 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
     let mut c = full_login(&e, "ada", &secret).await;
     // A second session of the same user.
     assert!(
-        store::create_factor_session(&e.pool, &hash_token("other"), id, "csrf")
-            .await
-            .unwrap()
+        store::create_session(
+            &e.pool,
+            &hash_token("other"),
+            id,
+            store::Stage::Full,
+            "csrf"
+        )
+        .await
+        .unwrap()
     );
     let new_pw = qalaa_core::auth::token::new_token().unwrap();
     let code = recovery_code_of(&e, id).await;
@@ -1478,6 +1495,167 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
     }
     assert!(enrolled(boss).await);
     assert!(enrolled(ada).await);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_forgotten_password_is_reset_once_by_the_host_or_the_owner() {
+    let e = env().await;
+    let (boss, bsecret) = make_user(&e, "boss", Role::Owner).await;
+    let (vic, vsecret) = make_user(&e, "vic", Role::Viewer).await;
+    let mut old = full_login(&e, "vic", &vsecret).await;
+    sqlx::query(
+        "INSERT INTO api_tokens (user_id, name, role, token_hash, hint, expires_at)
+         VALUES ($1, 'ci', 'viewer', $2, 'abcd', now() + interval '1 day')",
+    )
+    .bind(vic)
+    .bind(vec![9u8; 32])
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    // Only the Owner, only after confirming, never for an Owner account.
+    old.get("/").await;
+    let r = old
+        .post(
+            &format!("/users/{vic}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let mut owner = full_login(&e, "boss", &bsecret).await;
+    owner.get("/users").await;
+    let r = owner
+        .post(
+            &format!("/users/{vic}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert!(r.body.contains("/terminal/reauth"));
+    reauth(&e, &owner).await;
+    let r = owner
+        .post(
+            &format!("/users/{boss}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = owner
+        .post(
+            &format!("/users/{vic}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let token = shown_token(&r.body);
+    // Making a token changes nothing for the user.
+    assert_eq!(old.get("/").await.status, StatusCode::OK);
+
+    let pending = hash_token("in-flight");
+    store::create_session(&e.pool, &pending, vic, store::Stage::PasswordOk, "csrf")
+        .await
+        .unwrap();
+
+    let new = "a brand new passphrase 42";
+    let mut c = Client::new(&e.state);
+    c.get("/reset-password").await;
+    let weak = [
+        ("token", token.as_str()),
+        ("password", "a"),
+        ("confirm", "a"),
+    ];
+    assert_eq!(
+        c.post("/reset-password", &weak).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let good = [
+        ("token", token.as_str()),
+        ("password", new),
+        ("confirm", new),
+    ];
+    assert_eq!(
+        c.post("/reset-password", &good).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        c.post("/reset-password", &good).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_ne!(old.get("/").await.status, StatusCode::OK);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(vic)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 0);
+    // Nor does a password check that used the old password.
+    assert!(
+        !store::create_password_session(&e.pool, &hash_token("late0"), vic, "csrf", "old-hash")
+            .await
+            .unwrap()
+    );
+    // A second-factor check or a token request that began before the reset gets nothing.
+    assert!(
+        !store::create_factor_session(&e.pool, &hash_token("late"), vic, "csrf", &pending)
+            .await
+            .unwrap()
+    );
+    let g = qalaa_core::api_token::generate().unwrap();
+    let late = qalaa_core::api_token::create_for_session(
+        &e.pool,
+        vic,
+        "late",
+        Role::Viewer,
+        &g,
+        Some(1),
+        Some(&pending),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late, None);
+    let mut c = Client::new(&e.state);
+    c.get("/login").await;
+    assert_eq!(c.login("vic", new).await.location(), "/2fa/verify");
+
+    // An invite that takes over an unfinished account ends the pending password token.
+    sqlx::query("UPDATE users SET totp_enrolled_at = NULL, email = NULL WHERE id = $1")
+        .bind(vic)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    qalaa_web::web::issue_reset_token(&e.pool, "vic")
+        .await
+        .unwrap();
+    store::create_invite(&e.pool, boss, Role::Viewer, &hash_token("again"), 3600.0)
+        .await
+        .unwrap();
+    store::accept_invite(&e.pool, &hash_token("again"), "vic", "phc")
+        .await
+        .unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM password_reset_tokens")
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+
+    // The host command reaches the Owner; a provider-only account is refused.
+    assert!(
+        qalaa_web::web::issue_reset_token(&e.pool, "Boss")
+            .await
+            .is_ok()
+    );
+    sqlx::query("UPDATE users SET password_hash = '!' WHERE id = $1")
+        .bind(vic)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    assert!(
+        qalaa_web::web::issue_reset_token(&e.pool, "vic")
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

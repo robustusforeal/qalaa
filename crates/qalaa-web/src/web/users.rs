@@ -81,7 +81,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                     ("disable", "users.disable")
                 };
                 format!(
-                    "{}{}{}",
+                    "{}{}{}{}",
                     form(
                         &format!("/users/{}/role", u.id),
                         &cx.csrf,
@@ -106,6 +106,11 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                         &format!("/users/{}/reset-2fa", u.id),
                         &cx.csrf,
                         &named(submit(l, "users.reset_2fa"), &u.username),
+                    ),
+                    form(
+                        &format!("/users/{}/reset-password", u.id),
+                        &cx.csrf,
+                        &named(submit(l, "users.reset_password"), &u.username),
                     ),
                 )
             };
@@ -777,18 +782,8 @@ pub async fn reset_2fa_post(
         Err(r) => return r,
     };
     let l = cx.locale;
-    match store::reauth_age_secs(&st.pool, &a.id_hash).await {
-        Ok(age) => match terminal::guard(a.info.role, age) {
-            Ok(()) => {}
-            Err(Deny::NotOwner) => return forbidden(l),
-            Err(Deny::NeedReauth) => {
-                return super::terminal::reauth_page(&cx, "/users", None, StatusCode::OK);
-            }
-        },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            return internal(l);
-        }
+    if let Some(r) = not_just_confirmed(&st, &cx, a).await {
+        return r;
     }
     let user = match store::find_user(&st.pool, id).await {
         Ok(v) => v,
@@ -843,6 +838,98 @@ pub async fn reset_2fa_post(
         ),
         Err(e) => {
             tracing::error!("owner 2fa reset failed: {e}");
+            internal(l)
+        }
+    }
+}
+
+/// The re-authentication page, unless this session proved who it is in the last five minutes.
+async fn not_just_confirmed(st: &AppState, cx: &Ctx, a: &Authed) -> Option<Response> {
+    match store::reauth_age_secs(&st.pool, &a.id_hash).await {
+        Ok(age) => match terminal::guard(a.info.role, age) {
+            Ok(()) => None,
+            Err(Deny::NotOwner) => Some(forbidden(cx.locale)),
+            Err(Deny::NeedReauth) => Some(super::terminal::reauth_page(
+                cx,
+                "/users",
+                None,
+                StatusCode::OK,
+            )),
+        },
+        Err(e) => {
+            tracing::error!("re-authentication age not read: {e}");
+            Some(internal(cx.locale))
+        }
+    }
+}
+
+/// Shows a one-time password reset token for the Owner to hand over. Same conditions as
+/// `reset_2fa_post`. The user's password, sessions and tokens change only when it is used.
+pub async fn reset_password_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("user:{id}");
+    let a = match authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    if let Some(r) = not_just_confirmed(&st, &cx, a).await {
+        return r;
+    }
+    let user = match store::find_user(&st.pool, id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("user not read: {e}");
+            return internal(l);
+        }
+    };
+    if let Some(u) = user.filter(|u| u.role != Role::Owner)
+        && let Some(r) = confirm::ask(
+            &cx,
+            "users.reset_password",
+            &u.username,
+            "confirm.reset_password",
+            "/users",
+            &[],
+        )
+    {
+        return r;
+    }
+    let Ok(token) = new_token() else {
+        return internal(l);
+    };
+    let done = store::issue_password_reset(
+        &st.pool,
+        id,
+        Some(a.info.user_id),
+        &hash_token(&token),
+        super::password_change::RESET_TTL_SECS,
+        actions::PASSWORD_RESET,
+    )
+    .await;
+    match done {
+        Ok(Some(_)) => {
+            let body = format!(
+                "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/users\">{}</a></p>",
+                esc(&t(l, "users.password_done")),
+                esc(&token),
+                esc(&t(l, "users.password_use")),
+                esc(&t(l, "nav.users")),
+            );
+            page(l, StatusCode::OK, "users.reset_password", &nav(&cx), &body)
+        }
+        Ok(None) => page(
+            l,
+            StatusCode::CONFLICT,
+            "users.title",
+            &nav(&cx),
+            &alert(l, "users.password_err"),
+        ),
+        Err(e) => {
+            tracing::error!("owner password reset failed: {e}");
             internal(l)
         }
     }

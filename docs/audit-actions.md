@@ -47,6 +47,8 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `user.language_set` | A user saved the interface language of their account. |
 | `user.2fa_reset` | A second factor was reset. |
 | `user.recover_enrol` | A user enrolled again with a recovery step. |
+| `user.password_reset` | A one-time password reset token was made, by the Owner or the host command. |
+| `user.password_reset_used` | A reset token set a new password, or a bad token was refused. |
 | `2fa.enrol` | A user enrolled a second factor. |
 | `user.invite` | An invitation was created. |
 | `user.invite_accept` | An invitation was accepted. |
