@@ -475,7 +475,9 @@ pub fn hook_routes() -> Router<AppState> {
 /// bearer token and never reads a cookie.
 pub fn app(state: AppState) -> Router {
     let demo = state.cfg.demo;
+    // Before the layers, so an unknown address gets the same language and headers as a page.
     let router = routes()
+        .fallback(unknown_path)
         .layer(middleware::from_fn_with_state(state.clone(), ctx::ctx_mw))
         .merge(hook_routes())
         .merge(api::routes())
@@ -492,6 +494,12 @@ pub use domain_recheck::Recheck as DomainRecheck;
 /// loop that repeats it.
 pub async fn remove_closing_previews(state: &AppState) {
     previews::remove_closing(state).await;
+}
+
+async fn unknown_path(
+    axum::extract::Extension(cx): axum::extract::Extension<Ctx>,
+) -> axum::response::Response {
+    common::not_found(cx.locale)
 }
 
 /// Starts the build worker. Call once, after migrations.
