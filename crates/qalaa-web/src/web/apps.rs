@@ -544,8 +544,13 @@ pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: 
     // A fresh key per page view: a double click or a replayed POST reuses it and cannot
     // start a second deploy, while a new page view is a new, deliberate attempt.
     let key = new_token().unwrap_or_default();
+    let rollout = if app.current_container.is_some() {
+        super::rollout::deploy_fields(l)
+    } else {
+        String::new()
+    };
     let inner = format!(
-        "{}{}{override_box}{}",
+        "{}{}{rollout}{override_box}{}",
         field(
             l,
             "deploy.digest",
@@ -692,6 +697,7 @@ pub async fn detail_get(
     let domains = super::domains::section(&st, &cx, &app, can_manage).await;
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
     let restart = super::restart::section(&cx, &app, can_manage);
+    let rollout = super::rollout::section(&st, &cx, &app, can_manage).await;
     let gate = super::approvals::section(&st, &cx, &app, a).await;
     let rollback = super::rollback::section(&st, &cx, &app, can_manage).await;
     let health = super::health::section(&st, &cx, &app, can_manage).await;
@@ -716,7 +722,7 @@ pub async fn detail_get(
         esc(&t(l, "usage.link")),
     );
     let body = format!(
-        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{restart}{gate}{rollback}{auto_rollback}{scan_rule}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
+        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{rollout}{restart}{gate}{rollback}{auto_rollback}{scan_rule}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),

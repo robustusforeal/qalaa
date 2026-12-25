@@ -33,6 +33,8 @@ pub mod proxy_external;
 pub mod ratelimit;
 pub mod recovery;
 pub mod role;
+#[cfg(feature = "db")]
+pub mod rollout_store;
 pub mod runtime;
 pub mod scan;
 pub mod search;

@@ -29,6 +29,7 @@ use super::autorollback;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, page, redirect};
+use super::rollout::{self, Share};
 use super::scan;
 use super::servers::docker_of;
 use super::state::AppState;
@@ -46,6 +47,11 @@ pub struct DeployForm {
     /// A checkbox the Owner can tick to deploy although a blocking scan rule refuses.
     #[serde(default)]
     override_scan: String,
+    /// Percent of the requests the new version starts with. Empty: all of them at once.
+    #[serde(default)]
+    share: String,
+    #[serde(default)]
+    sticky: String,
 }
 
 pub(super) fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
@@ -104,6 +110,10 @@ pub async fn deploy_post(
             return internal(cx.locale);
         }
     };
+    let share = match rollout::asked(&st, &cx, &app, &f.share, !f.sticky.is_empty()).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let scan_override = !f.override_scan.is_empty();
     if scan_override
         && let Err(r) = authorize(&st, &cx, Action::ManageDeployPolicy, &resource).await
@@ -152,7 +162,8 @@ pub async fn deploy_post(
                 actor: who(a),
                 rollback_of: None,
             };
-            tokio::spawn(run_job(st.clone(), job));
+            let task = st.clone();
+            tokio::spawn(async move { run_job_with(task, job, false, share).await });
             redirect(&format!("/apps/{id}"))
         }
         // A repeated submit: show the deployment that already exists.
@@ -201,16 +212,16 @@ impl Recorded {
 
 /// Runs the job. True when it succeeded and the outcome was recorded.
 pub(super) async fn run_job(st: AppState, job: Job) -> bool {
-    run_job_with(st, job, false).await
+    run_job_with(st, job, false, None).await
 }
 
 /// The same run for a recovery: with `hold` the container is started and health checked,
 /// but no proxy route is pointed at it. The recovery switches the domains itself, last.
 pub(super) async fn run_job_held(st: AppState, job: Job) {
-    run_job_with(st, job, true).await;
+    run_job_with(st, job, true, None).await;
 }
 
-async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
+async fn run_job_with(st: AppState, job: Job, hold: bool, share: Option<Share>) -> bool {
     let resource = format!("app:{}", job.app.id);
     match apps::mark_running(&st.pool, job.dep).await {
         Ok(true) => {}
@@ -228,7 +239,15 @@ async fn run_job_with(st: AppState, job: Job, hold: bool) -> bool {
     let container = AppName::parse(&job.app.name)
         .map(|n| n.container_for(job.dep))
         .unwrap_or_default();
-    let (ok, res) = execute(&st, &job, &container, hold).await;
+    let (ok, res) = execute(&st, &job, &container, hold, share).await;
+    // A rollout that started is not finished: the deployment stays 'running' until the
+    // Owner or an Admin promotes or aborts it.
+    if ok && share.is_some() {
+        if let Some(s) = &res.scan {
+            record_scan(&st, &job, s, res.override_by).await;
+        }
+        return true;
+    }
     let finish = Finish {
         id: job.dep,
         app: job.app.id,
@@ -359,6 +378,7 @@ struct ProxySwitch<'a> {
     job: &'a Job,
     docker: &'a SshDocker,
     hold: bool,
+    share: Option<Share>,
 }
 
 /// Answer of `apply_routes_recorded` for an app with nothing to route.
@@ -403,6 +423,59 @@ pub(super) async fn apply_routes_recorded(
     Ok(applied)
 }
 
+/// How long the proxy gets to take over a route file with a rollout: it polls every 2 s.
+const LOAD_ATTEMPTS: u32 = 10;
+const LOAD_PAUSE: Duration = Duration::from_secs(1);
+
+/// Why a rollout cannot work on a server, shown with the failed deployment.
+pub(super) const NOT_LOADED: &str = "the proxy on this server did not take over the new \
+    routes, so no request would reach the new version: update qalaa-proxy \
+    (scripts/proxy-update.sh) or check its log (docker logs qalaa-proxy)";
+
+/// Like `reapply`, and also checks that the running proxy serves the file. A proxy that is
+/// too old for rollouts fails here with the label `not_loaded`.
+pub(super) async fn reapply_confirmed(
+    st: &AppState,
+    docker: &SshDocker,
+    server: Uuid,
+) -> Result<String, (&'static str, String)> {
+    let applied = reapply(st, docker, server).await?;
+    let failed = |e: String| ("failed", e);
+    let Some(wrote) = proxy_store::latest_applied(&st.pool, server)
+        .await
+        .map_err(|e| failed(e.to_string()))?
+    else {
+        return Ok(applied);
+    };
+    let loaded = proxy_apply::confirm_loaded(docker, &wrote.sha256, LOAD_ATTEMPTS, LOAD_PAUSE);
+    match tokio::time::timeout(PROXY_TIMEOUT, loaded).await {
+        Ok(Ok(true)) => Ok(applied),
+        Ok(Ok(false)) => Err(("not_loaded", NOT_LOADED.to_owned())),
+        Ok(Err(e)) => Err(failed(e.to_string())),
+        Err(_) => Err(("timeout", "timed out".into())),
+    }
+}
+
+/// Rewrites the server's routes from the database, without moving any app's current
+/// container. The error is the audit label and the reason.
+pub(super) async fn reapply(
+    st: &AppState,
+    docker: &SshDocker,
+    server: Uuid,
+) -> Result<String, (&'static str, String)> {
+    let _one_at_a_time = st.proxy_locks.lock(server).await;
+    let done = tokio::time::timeout(
+        PROXY_TIMEOUT,
+        proxy_apply::apply(&st.pool, docker, server, &HashMap::new()),
+    )
+    .await;
+    match done {
+        Ok(Ok(a)) => Ok(format!("{a:?}")),
+        Ok(Err(e)) => Err(("failed", e.to_string())),
+        Err(_) => Err(("timeout", "timed out".into())),
+    }
+}
+
 async fn apply_and_record(
     st: &AppState,
     docker: &SshDocker,
@@ -444,7 +517,11 @@ impl Switch for ProxySwitch<'_> {
         }
         let app = &self.job.app;
         let resource = format!("app:{}", app.id);
-        match apply_routes(self.st, self.docker, app.id, app.server_id, container).await {
+        let applied = match self.share {
+            Some(share) => rollout::start(self.st, self.docker, self.job, container, share).await,
+            None => apply_routes(self.st, self.docker, app.id, app.server_id, container).await,
+        };
+        match applied {
             Ok(applied) => {
                 self.audit_apply(&resource, Outcome::Success, &applied)
                     .await;
@@ -472,7 +549,13 @@ impl ProxySwitch<'_> {
     }
 }
 
-async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool, Recorded) {
+async fn execute(
+    st: &AppState,
+    job: &Job,
+    container: &str,
+    hold: bool,
+    share: Option<Share>,
+) -> (bool, Recorded) {
     let app = &job.app;
     let Ok(repo) = ImageRepo::parse(&app.image_repo) else {
         return (
@@ -547,7 +630,8 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
         // A held deploy (recovery) is checked by the recovery after its data is restored: the
         // app may need that data to answer, and a failed check here would remove it first.
         check_health: health.enabled && !hold,
-        old_container: app.current_container.clone(),
+        // During a rollout the old container keeps its share, so it is not stopped here.
+        old_container: app.current_container.clone().filter(|_| share.is_none()),
         scan,
     };
     let docker = docker_of(&job.server);
@@ -556,6 +640,7 @@ async fn execute(st: &AppState, job: &Job, container: &str, hold: bool) -> (bool
         job,
         docker: &docker,
         hold,
+        share,
     };
     let timing = Timing {
         health_timeout: Duration::from_secs(health.timeout_secs.into()),

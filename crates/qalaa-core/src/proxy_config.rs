@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 /// Paths on the managed server, relative to the SSH user's home directory.
 pub const CONFIG_PATH: &str = ".qalaa/proxy/routes.json";
 pub const STATUS_PATH: &str = ".qalaa/proxy/status.json";
+/// The sha256 of the route file the proxy is serving, written by the proxy itself.
+pub const LOADED_PATH: &str = ".qalaa/proxy/loaded.sha256";
 
 pub const MAX_ROUTES: usize = 1000;
 pub const MAX_FILE_BYTES: usize = 1 << 20;
@@ -235,6 +237,8 @@ pub struct Access {
     pub hsts: Option<u32>,
     /// Another configured host this one answers 301 to, with the same path and query.
     pub redirect: Option<String>,
+    /// Not an access rule, but like them it is per route and unset for most.
+    pub canary: Option<Canary>,
 }
 
 /// A DNS name the proxy may serve: lowercase, at least two labels, never an IP.
@@ -357,6 +361,20 @@ pub struct Route {
     pub hsts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canary: Option<Canary>,
+}
+
+/// A second version of the app that takes part of the requests during a gradual rollout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Canary {
+    #[serde(with = "upstream_serde")]
+    pub upstream: Upstream,
+    /// 1 to 99.
+    pub percent: u8,
+    /// The same client address keeps reaching the same version.
+    pub sticky: bool,
 }
 
 mod host_serde {
@@ -457,7 +475,12 @@ impl RouteConfig {
                 .as_ref()
                 .is_none_or(|a| valid_auth_user(&a.user) && a.hash.starts_with("$argon2"));
             let rate_ok = r.rate.is_none_or(|l| l.is_valid());
+            let canary_ok = r
+                .canary
+                .as_ref()
+                .is_none_or(|c| (1..=99).contains(&c.percent));
             if !auth_ok
+                || !canary_ok
                 || !rate_ok
                 || r.allow.len() > MAX_ALLOW_ENTRIES
                 || r.block.len() > MAX_ALLOW_ENTRIES
@@ -485,6 +508,7 @@ impl RouteConfig {
                 block: e.access.block.clone(),
                 hsts: e.access.hsts,
                 redirect: e.access.redirect.clone(),
+                canary: e.access.canary.clone(),
             });
         }
         routes.sort_by(|a, b| a.host.cmp(&b.host));
@@ -855,6 +879,7 @@ mod tests {
             .render();
         assert!(!plain.contains("auth") && !plain.contains("allow") && !plain.contains("maint"));
         e.access = Access {
+            canary: None,
             auth: Some(BasicAuth {
                 user: "ops".into(),
                 hash: "$argon2id$v=19$x".into(),
