@@ -46,6 +46,8 @@ pub struct Ctx {
 
 #[derive(Clone, Default)]
 pub struct Side {
+    /// The `User-Agent` of the request, cut to what a session row may hold.
+    pub agent: String,
     /// The GET page this answer belongs to: the request path, or for a post the page its form
     /// is on. The language switcher and the sidebar use it.
     pub path: String,
@@ -455,6 +457,12 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
 
     let side = Side {
         confirmed,
+        agent: req
+            .headers()
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.chars().take(200).collect())
+            .unwrap_or_default(),
         path: if posted {
             parent_page(req.uri().path())
         } else {

@@ -635,7 +635,7 @@ pub async fn verify_post(
                 serde_json::json!({ "ip": cx.ip }),
             )
             .await;
-            match start_factor_session(&st, a.info.user_id, Some(a)).await {
+            match start_factor_session(&st, a.info.user_id, &cx).await {
                 Ok(c) => with_cookies(redirect("/"), &[c]),
                 Err(()) => internal(cx.locale),
             }
@@ -880,7 +880,7 @@ pub async fn enrol_post(
         serde_json::json!({ "ip": cx.ip }),
     )
     .await;
-    let cookie = match start_factor_session(&st, user.id, Some(a)).await {
+    let cookie = match start_factor_session(&st, user.id, &cx).await {
         Ok(c) => c,
         Err(()) => return internal(cx.locale),
     };

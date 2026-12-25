@@ -1062,6 +1062,8 @@
   "sessions.intro": "المتصفحات والأجهزة المسجّل دخولها إلى حسابك. أنهِ أي جلسة لا تعرفها.",
   "sessions.col.started": "بدأت",
   "sessions.col.seen": "آخر نشاط",
+  "sessions.col.address": "العنوان",
+  "sessions.col.browser": "المتصفح",
   "sessions.col.handle": "المرجع",
   "sessions.current": "هذه الجلسة",
   "sessions.end": "إنهاء الجلسة",
