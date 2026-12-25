@@ -2071,5 +2071,6 @@
   "progress.build": "Latest build",
   "progress.running": "This page updates every few seconds until the work ends.",
   "progress.idle": "Nothing is running.",
-  "progress.back": "Back to the app"
+  "progress.back": "Back to the app",
+  "terminal.noscript": "This page needs JavaScript. Turn it on and reload."
 }

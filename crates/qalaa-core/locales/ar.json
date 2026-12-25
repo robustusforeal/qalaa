@@ -2071,5 +2071,6 @@
   "progress.build": "آخر بناء",
   "progress.running": "تتحدّث هذه الصفحة كل بضع ثوانٍ حتى ينتهي العمل.",
   "progress.idle": "لا يوجد عمل قيد التشغيل.",
-  "progress.back": "العودة إلى التطبيق"
+  "progress.back": "العودة إلى التطبيق",
+  "terminal.noscript": "هذه الصفحة تحتاج إلى JavaScript. فعّله ثم أعد تحميل الصفحة."
 }

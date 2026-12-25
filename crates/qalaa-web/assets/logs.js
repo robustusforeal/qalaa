@@ -10,6 +10,8 @@
   if (!pre || !button || !wsPath) {
     return;
   }
+  // Hidden in the page so that without this script there is no button that does nothing.
+  button.hidden = false;
 
   var MAX_LINES = 5000;
   // Within this many pixels of the end counts as "at the end".
