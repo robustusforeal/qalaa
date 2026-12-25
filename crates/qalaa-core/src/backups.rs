@@ -128,6 +128,18 @@ pub async fn save_storage(
     let secret = pick(s.secret_key, existing.as_ref().map(|e| &e.secret_key))?;
     let access_enc = vault.seal(access.as_bytes(), &aad("access"))?;
     let secret_enc = vault.seal(secret.as_bytes(), &aad("secret"))?;
+    let mut tx = pool.begin().await?;
+    // Changing the endpoint or bucket leaves the stored objects behind. Remember where
+    // they are, so retention does not delete their rows against the new store.
+    sqlx::query(
+        "UPDATE backups b SET store = s.endpoint || ' ' || s.bucket FROM backup_storage s
+          WHERE b.store IS NULL AND b.object_key IS NOT NULL
+            AND (s.endpoint <> $1 OR s.bucket <> $2)",
+    )
+    .bind(s.endpoint)
+    .bind(s.bucket)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO backup_storage
              (singleton, endpoint, region, bucket, path_style, access_key_enc, secret_key_enc, object_lock_days)
@@ -145,9 +157,17 @@ pub async fn save_storage(
     .bind(access_enc)
     .bind(secret_enc)
     .bind(s.object_lock_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
+}
+
+/// Backups that have an object in some store.
+pub async fn stored_backups(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT count(*) FROM backups WHERE object_key IS NOT NULL")
+        .fetch_one(pool)
+        .await
 }
 
 // ---- targets ---------------------------------------------------------------
@@ -883,7 +903,8 @@ pub async fn retention_candidates(
         "SELECT id, status = 'succeeded' AS ok, object_key,
                 extract(epoch from finished_at)::bigint AS finished
            FROM backups WHERE target_id = $1 AND status IN ('succeeded', 'failed')
-            AND finished_at IS NOT NULL",
+            AND finished_at IS NOT NULL
+            AND (store IS NULL OR store = (SELECT endpoint || ' ' || bucket FROM backup_storage))",
     )
     .bind(target)
     .fetch_all(pool)
