@@ -214,6 +214,8 @@ ensure_key() {
       echo "# Qalaa panel settings. Keep this file private (mode 600). Reference: docs/configuration.md"
       echo "# Required: the Postgres connection URL. It holds a password, so keep it only here."
       echo "# QALAA_DATABASE_URL=postgres://qalaa:CHANGE_ME@127.0.0.1:5432/qalaa"
+      echo "# Optional, for a restricted panel role (docs/hardening.md): the URL that runs migrations."
+      echo "# QALAA_MIGRATE_DATABASE_URL="
       echo "QALAA_BIND=127.0.0.1:3000"
       echo "# Set to true only when a reverse proxy in front of the panel adds X-Forwarded-For."
       echo "# QALAA_TRUST_PROXY=true"

@@ -22,9 +22,19 @@ Qalaa has no agent, so the panel host holds the keys to your servers. Protect it
 
 | Item | Level | How | More |
 |------|-------|-----|------|
-| A database role without `UPDATE` and `DELETE` on `audit_log` | Required | The trigger already rejects them, but a superuser can drop it. The role the panel uses should also lack the privileges. It needs only `EXECUTE` on `audit_prune_exported`. Use a different role for migrations if you want to keep the application role small. | [backups.md](backups.md#audit-export-and-retention), [threat-model.md](threat-model.md) |
+| A database role without `UPDATE` and `DELETE` on `audit_log` | Required | Not the default: the panel runs as whatever role `QALAA_DATABASE_URL` names. Follow [the steps below](#a-restricted-database-role). | [backups.md](backups.md#audit-export-and-retention), [threat-model.md](threat-model.md) |
 | Do not expose Postgres to the network | Required | Listen on loopback or a private network, and allow only the panel host. | [ports.md](ports.md) |
 | Back up the panel's own database | Recommended | The dump and `QALAA_SECRET_KEY` belong together. | [backups.md](backups.md#the-panels-own-database) |
+
+### A restricted database role
+
+The trigger on `audit_log` rejects changes, but the owner of the table can drop it. To close that:
+
+1. Start the panel once with its current URL (the owner of the tables), so the schema exists.
+2. Edit the password in [`sql/restricted-role.sql`](sql/restricted-role.sql) and run it as that owner: `psql "$OWNER_URL" -f restricted-role.sql`.
+3. Put the owner URL in `QALAA_MIGRATE_DATABASE_URL_FILE` and the `qalaa_app` URL in `QALAA_DATABASE_URL_FILE`, then restart.
+
+The panel process can read both files, so this protects against SQL run through the panel's connection, not against someone who controls the panel host. A test runs the SQL file and checks that the role cannot change audit rows or drop the trigger.
 
 ## Managed servers
 

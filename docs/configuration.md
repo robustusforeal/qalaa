@@ -9,6 +9,7 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | Variable | Required | Default | Meaning |
 |----------|----------|---------|---------|
 | `QALAA_DATABASE_URL` | yes | none | Postgres connection URL, for example `postgres://qalaa:PASSWORD@127.0.0.1:5432/qalaa`. It holds a password: prefer `QALAA_DATABASE_URL_FILE`. Postgres 14 or newer. Migrations run at start. |
+| `QALAA_MIGRATE_DATABASE_URL` | no | unset | A second Postgres URL used only to run migrations at start (also by `reset-2fa` and `rotate-key`), so `QALAA_DATABASE_URL` can be a restricted role. `QALAA_MIGRATE_DATABASE_URL_FILE` works the same way. See [hardening.md](hardening.md#a-restricted-database-role). |
 | `QALAA_DATABASE_URL_FILE` | no | none | Path of a file that holds the URL. Used only when `QALAA_DATABASE_URL` is not set. One trailing newline is trimmed. |
 | `QALAA_SECRET_KEY` | yes | none | The sealing key: base64 of exactly 32 random bytes. Every stored secret (SSH keys, registry and S3 credentials, webhook secrets) is encrypted with it. Prefer `QALAA_SECRET_KEY_FILE`. **Losing it makes those secrets and the backups unreadable. It cannot be recovered. Keep a copy apart from the panel.** |
 | `QALAA_SECRET_KEY_FILE` | no | none | Path of a file that holds the key. Used only when `QALAA_SECRET_KEY` is not set. |

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use sqlx::{Connection, PgConnection, PgPool, Row, postgres::PgPoolOptions};
 
-use crate::secret::Secret;
+use crate::secret::{Secret, SecretError};
 use crate::server::ServerView;
 
 pub async fn connect(url: &Secret) -> Result<PgPool, sqlx::Error> {
@@ -40,6 +40,22 @@ pub async fn lock_instance(url: &Secret) -> Result<Option<PgConnection>, sqlx::E
 
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     sqlx::migrate!("./migrations").run(pool).await
+}
+
+/// Brings the schema up to date. With `QALAA_MIGRATE_DATABASE_URL` (or its `_FILE`) set, that
+/// separate credential runs the migrations and `pool` can be a role without schema rights
+/// (docs/sql/restricted-role.sql). Without it, `pool` migrates.
+pub async fn migrate_at_start(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    match Secret::load("QALAA_MIGRATE_DATABASE_URL") {
+        Ok(url) => {
+            let owner = connect(&url).await?;
+            migrate(&owner).await?;
+            owner.close().await;
+        }
+        Err(SecretError::Missing(_)) => migrate(pool).await?,
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
 }
 
 pub async fn list_servers(pool: &PgPool) -> Result<Vec<ServerView>, sqlx::Error> {
