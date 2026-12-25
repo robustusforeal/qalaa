@@ -7,6 +7,7 @@ mod common;
 
 use common::{DIGEST_A, DIGEST_B, new_app, pool};
 use qalaa_core::apps::{self, Begin, DeployStatus};
+use qalaa_core::stack_store::{self, NewStack, Status};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -40,4 +41,32 @@ async fn a_deploy_left_running_by_a_stopped_panel_stops_blocking_the_app() {
             .unwrap(),
         Begin::Started(_)
     ));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_stack_left_deploying_by_a_stopped_panel_is_failed_as_interrupted() {
+    let pool = pool().await;
+    let (_, server) = new_app(&pool, &[]).await;
+    let id = Uuid::new_v4();
+    stack_store::create(
+        &pool,
+        &NewStack {
+            id,
+            name: &format!("s{}", &id.simple().to_string()[..12]),
+            server_id: server,
+            env_enc: &[],
+            compose: "services: {}\n",
+        },
+    )
+    .await
+    .unwrap();
+    assert!(stack_store::begin_deploy(&pool, id).await.unwrap());
+
+    assert!(stack_store::fail_interrupted(&pool).await.unwrap() >= 1);
+
+    let row = stack_store::get(&pool, id).await.unwrap().unwrap();
+    assert_eq!(row.status, Status::Failed);
+    assert_eq!(row.error_code.as_deref(), Some("interrupted"));
+    assert!(stack_store::begin_deploy(&pool, id).await.unwrap());
 }

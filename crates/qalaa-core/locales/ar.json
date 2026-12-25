@@ -1897,6 +1897,7 @@
   "stacks.status.failed": "فشلت",
   "stacks.code.no_compose": "لا تتوفر على هذا الخادم إضافة docker compose",
   "stacks.code.failed": "فشل النشر",
+  "stacks.code.interrupted": "توقفت اللوحة أثناء هذا النشر",
   "stacks.col.service": "الخدمة",
   "stacks.col.state": "الحالة",
   "stacks.services": "الخدمات",

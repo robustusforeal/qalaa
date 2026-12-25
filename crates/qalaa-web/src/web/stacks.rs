@@ -541,10 +541,10 @@ pub async fn detail_get(
 
     let mut status = status_label(l, row.status);
     if let Some(code) = row.error_code.as_deref() {
-        let key = if code == "no_compose" {
-            "stacks.code.no_compose"
-        } else {
-            "stacks.code.failed"
+        let key = match code {
+            "no_compose" => "stacks.code.no_compose",
+            "interrupted" => "stacks.code.interrupted",
+            _ => "stacks.code.failed",
         };
         status.push_str(&format!("<br>{}", esc(&t(l, key))));
         // The captured output can name paths and images: managers only.
