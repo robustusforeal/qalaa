@@ -1607,6 +1607,7 @@
   "oidc.err.role": "The role must be admin or viewer. The Owner role cannot be given through the provider.",
   "users.col.email": "Email",
   "users.email_save": "Save",
+  "users.email_help": "The first company sign-in ties an account to that person at the provider. Saving the email again removes the tie.",
   "users.email_err": "The email address is not valid, or another account already uses it.",
   "users.col.status": "Status",
   "users.status_active": "Active",
