@@ -34,15 +34,21 @@ systemd runs as root on the host does the work.
    If the backup fails, nothing else happens.
 3. Downloads the archive and `SHA256SUMS` from the GitHub release of that tag over `https`,
    and refuses the archive unless its sha256 equals both the request and the release list.
+   When `cosign` is installed it also checks the signature of `SHA256SUMS` against the release
+   workflow of that tag and stops if that fails. Without `cosign` the update goes on and the
+   page says the signature was not checked; set `QALAA_REQUIRE_COSIGN=1` in
+   `/etc/qalaa/update.env` to refuse instead.
 4. Unpacks it, runs the new `qalaa-web --version` and checks it names the requested version.
 5. Keeps the old `qalaa-web` and `qalaa-proxy`, then replaces them with an atomic rename each.
 6. Restarts the `qalaa` unit and polls `qalaa-web --healthcheck` (the `/healthz` route) for up
    to a minute.
 7. If the new version is not healthy, stops it and compares the number of applied migrations
    with the count taken at the backup. If it changed (or cannot be read), restores the database
-   from the backup with `pg_restore`, because an older program cannot start on a database that
+   from the backup with `pg_restore` and `psql` (tables that only the new version created are dropped), because an older program cannot start on a database that
    a newer one migrated; writes made since the backup are lost. Then it puts the old programs
    back, starts the service and checks again.
+   After a successful update only the newest 5 database dumps are kept (`QALAA_UPDATE_KEEP` in
+   `/etc/qalaa/update.env` changes that).
 8. Writes `result` (status, version, reason code, backup path, time) for the page.
 
 The panel's own user cannot make the script write outside its result folder: the result and
@@ -73,6 +79,17 @@ version equal to or newer than the server). It reads `QALAA_DATABASE_URL` (or th
 `QALAA_UPDATE_DIR`, `QALAA_UPDATE_RESULT_DIR`, `QALAA_ENV_FILE`, `QALAA_BIN_DIR` or
 `QALAA_SERVICE` in `/etc/qalaa/update.env`; the panel must be given the same `QALAA_UPDATE_DIR`
 and `QALAA_UPDATE_RESULT_DIR`. See [configuration.md](configuration.md).
+
+## When the rollback fails
+
+The page shows "failed" with the path of the backup, and the database is as the new version
+left it (the restore is one transaction and changed nothing). The old programs are back in
+place but may refuse to start on it. On the host, as root:
+
+1. Read why: `journalctl -u qalaa-update -u qalaa`.
+2. Restore the backup into an empty database, as in [backups.md](backups.md), and point
+   `QALAA_DATABASE_URL` at it; or install the new programs again and fix what made them fail.
+3. Start the panel: `systemctl start qalaa`.
 
 ## Limits
 

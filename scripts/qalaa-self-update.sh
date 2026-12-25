@@ -7,6 +7,8 @@
 #   sh scripts/qalaa-self-update.sh
 #
 # Settings (environment, all optional):
+#   QALAA_UPDATE_KEEP        database dumps kept after a successful update (5)
+#   QALAA_REQUIRE_COSIGN     1: refuse to update when cosign is not installed
 #   QALAA_UPDATE_DIR         where the panel writes "request"      (/var/lib/qalaa/update)
 #   QALAA_UPDATE_RESULT_DIR  root-owned: "result", "backups"       (/var/lib/qalaa-update)
 #   QALAA_ENV_FILE           the panel's environment file          (/etc/qalaa/qalaa.env)
@@ -22,15 +24,19 @@ BIN_DIR="${QALAA_BIN_DIR:-/usr/local/bin}"
 SERVICE="${QALAA_SERVICE:-qalaa}"
 BASE="https://github.com/robustusforeal/qalaa/releases/download"
 HEALTH_TRIES=30
+KEEP="${QALAA_UPDATE_KEEP:-5}"
+case "$KEEP" in '' | *[!0-9]* | 0*) KEEP=5 ;; *) ;; esac
 
 NIL_ID=00000000-0000-0000-0000-000000000000
 ID=$NIL_ID
 VERSION=0.0.0
 BACKUP=""
+SIGNATURE=""
 WORK=""
 ACTIVE=0
 PREV=""
 
+# shellcheck disable=SC2329 # called by the trap
 cleanup() {
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
   if [ "$ACTIVE" -eq 1 ]; then rm -f "$OUT_DIR/active"; fi
@@ -41,8 +47,8 @@ trap cleanup EXIT
 write_result() {
   tmp="$OUT_DIR/result-new"
   rm -f "$tmp"
-  printf 'id=%s\nstatus=%s\nversion=%s\ncode=%s\nbackup=%s\nfinished=%s\n' \
-    "$ID" "$1" "$VERSION" "$2" "$BACKUP" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+  printf 'id=%s\nstatus=%s\nversion=%s\ncode=%s\nbackup=%s\nsignature=%s\nfinished=%s\n' \
+    "$ID" "$1" "$VERSION" "$2" "$BACKUP" "$SIGNATURE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
   chmod 644 "$tmp"
   mv -f "$tmp" "$OUT_DIR/result"
 }
@@ -127,6 +133,60 @@ with_db() (
 # db_migrations: how many migrations the database has applied (empty when it cannot be read)
 db_migrations() {
   with_db "$DB_URL" psql -X -A -t -c "SELECT count(*) FROM _sqlx_migrations" 2>/dev/null || true
+}
+
+# prune_backups: keep the newest $KEEP dumps; the time in the name sorts them
+prune_backups() {
+  find "$OUT_DIR/backups" -type f -name 'qalaa-*-before-*.dump' | sort -r |
+    tail -n +"$((KEEP + 1))" | while IFS= read -r old; do rm -f "$old"; done
+}
+
+# restore_database <url> <dump> <work file>: puts the database back to the dump, in one
+# transaction. Everything this role owns in "public" is dropped first: pg_restore --clean only
+# drops what is in the dump, so tables added by newer migrations would block it or survive it.
+restore_database() {
+  cat >"$3" <<'SQL' || return 1
+SET client_min_messages = warning;
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass::text AS name,
+           CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                          WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE'
+                          ELSE 'TABLE' END AS kind
+      FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','v','m','S','f')
+       AND c.relowner = current_user::regrole
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('DROP %s IF EXISTS %s CASCADE', r.kind, r.name);
+  END LOOP;
+  FOR r IN
+    SELECT p.oid::regprocedure::text AS name FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = current_user::regrole
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+                        AND d.objid = p.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('DROP ROUTINE IF EXISTS %s CASCADE', r.name);
+  END LOOP;
+  FOR r IN
+    SELECT t.oid::regtype::text AS name FROM pg_type t
+     WHERE t.typnamespace = 'public'::regnamespace AND t.typowner = current_user::regrole
+       AND t.typtype IN ('e','d')
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
+                        AND d.objid = t.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('DROP TYPE IF EXISTS %s CASCADE', r.name);
+  END LOOP;
+END
+$$;
+SQL
+  pg_restore --no-owner -f - "$2" >>"$3" || return 1
+  # a pg_restore from Postgres 17 or later sets this, and an older server rejects it
+  sed -i '1,/^COPY /s/^SET transaction_timeout = 0;$//' "$3" || return 1
+  with_db "$1" psql -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$3" >/dev/null
 }
 
 # restore_binaries: put the saved programs back, each with an atomic rename. Returns 1 if any
@@ -215,6 +275,10 @@ if [ "$CURRENT" = "$VERSION" ]; then
   fail not_newer
 fi
 
+if [ "${QALAA_REQUIRE_COSIGN:-0}" = "1" ] && ! command -v cosign >/dev/null 2>&1; then
+  fail cosign_missing
+fi
+
 # 1. back up the database before anything else changes
 DB_URL="$(env_value QALAA_DATABASE_URL)"
 if [ -z "$DB_URL" ]; then
@@ -237,6 +301,21 @@ curl -fsSL --proto '=https' --tlsv1.2 --max-time 600 -o "$WORK/archive" \
   "$BASE/$REQ_TAG/$EXPECTED_ASSET" || fail download_failed
 curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$WORK/sums" \
   "$BASE/$REQ_TAG/SHA256SUMS" || fail download_failed
+# The signature proves the list came from this repository's release workflow for this tag.
+# HOME: systemd gives a system service none, and cosign keeps its trust root under it.
+if command -v cosign >/dev/null 2>&1; then
+  curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$WORK/sums.sigstore.json" \
+    "$BASE/$REQ_TAG/SHA256SUMS.sigstore.json" || fail download_failed
+  HOME="$WORK" cosign verify-blob \
+    --bundle "$WORK/sums.sigstore.json" \
+    --certificate-identity "https://github.com/robustusforeal/qalaa/.github/workflows/release.yml@refs/tags/$REQ_TAG" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    "$WORK/sums" >/dev/null 2>&1 || fail signature_mismatch
+  SIGNATURE=verified
+else
+  SIGNATURE=not_checked
+  echo "WARNING: cosign is not installed, so the release signature was NOT checked." >&2
+fi
 LISTED="$(awk -v f="$EXPECTED_ASSET" '$2 == f || $2 == "*" f {print $1; exit}' "$WORK/sums")"
 [ -n "$LISTED" ] || fail checksum_missing
 ACTUAL="$(sha256sum "$WORK/archive" | awk '{print $1}')"
@@ -272,6 +351,7 @@ done
 systemctl restart "$SERVICE" || true
 if healthy; then
   write_result succeeded ok
+  prune_backups || echo "old database dumps could not be removed" >&2
   exit 0
 fi
 # The new version may have applied migrations that the old program does not know, and then
@@ -280,9 +360,13 @@ fi
 systemctl stop "$SERVICE" || true
 AFTER_MIG="$(db_migrations)"
 if [ -z "$BEFORE_MIG" ] || [ "$BEFORE_MIG" != "$AFTER_MIG" ]; then
-  if ! with_db "$DB_URL" sh -c 'exec pg_restore --clean --if-exists --no-owner --single-transaction -d "$PGDATABASE" "$1"' sh "$BACKUP" 2>/dev/null; then
+  if ! restore_database "$DB_URL" "$BACKUP" "$WORK/restore.sql" 2>/dev/null; then
+    # The restore changed nothing (one transaction), so the database is still the new one and
+    # the old program may not start on it. Start what we can and say how to finish by hand.
     restore_binaries || true
+    systemctl start "$SERVICE" || true
     write_result failed health_failed_rollback_failed
+    echo "rollback failed: the database was not restored. Backup: $BACKUP. See docs/self-update.md, \"When the rollback fails\"." >&2
     exit 1
   fi
 fi

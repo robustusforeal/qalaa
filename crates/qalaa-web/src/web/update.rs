@@ -216,8 +216,13 @@ fn last_result(l: qalaa_core::i18n::Locale, text: Option<String>) -> String {
     } else {
         format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(&o.backup))
     };
+    let signature = if o.signature.is_empty() {
+        "-".to_owned()
+    } else {
+        esc(&t(l, &format!("update.signature.{}", o.signature)))
+    };
     format!(
-        "{head}<table>{}{}{}{}{}</table>",
+        "{head}<table>{}{}{}{}{}{}</table>",
         row(l, "update.last.version", &esc(&o.version)),
         row(l, "update.last.status", &esc(&t(l, o.status.key()))),
         row(
@@ -226,6 +231,7 @@ fn last_result(l: qalaa_core::i18n::Locale, text: Option<String>) -> String {
             &esc(&t(l, &format!("update.code.{}", o.code)))
         ),
         row(l, "update.last.backup", &backup),
+        row(l, "update.last.signature", &signature),
         row(l, "update.last.finished", &esc(&o.finished)),
     )
 }
