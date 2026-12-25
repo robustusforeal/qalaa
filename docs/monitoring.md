@@ -11,7 +11,7 @@ already uses, which is slower than a push agent and simpler to trust.
 every minute, per server, one SSH command (in parallel across servers)
   -> CPU (two samples one second apart), load, memory, disk per mount
   -> docker stats --no-stream, container state and restart count
-  -> an HTTP health probe per running app (the same probe a deploy uses)
+  -> a health probe per running app (the same HTTP probe a deploy uses, or "is it running")
   -> the proxy's status file (certificate issue times)
   -> samples are stored; rules are checked; changes are sent
 once an hour
@@ -32,7 +32,7 @@ A server that cannot be reached, or whose host key no longer matches, records
 | `container_cpu_pct`, `container_mem_pct` | container | From `docker stats` |
 | `container_restarts_10m` | container | Restarts in the last ten minutes (the restart counter now, minus its lowest value in the window; a recreated container counts as none) |
 | `container_oom` | container | 1 when Docker reports the container was killed for running out of memory (`State.OOMKilled`), else 0. Set a memory limit on the app page for this to be able to fire |
-| `app_health_ok` | app | 1 if the app's health path answers, else 0 |
+| `app_health_ok` | app | 1 if the app's health path answers, else 0. For a managed database or an app with health checks off: 1 while its container runs |
 | `server_up` | server | 1 if the round could read the server, else 0 |
 | `tls_days_left` | domain | Days until the certificate ends |
 

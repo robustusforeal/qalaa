@@ -64,7 +64,8 @@ fn mount_ok(m: &str) -> bool {
         && !m.split('/').any(|c| c == "..")
 }
 
-fn disk(line: &str) -> Option<(String, f64)> {
+/// A mount, its use in percent, and what is still free in `df` units (KB for `df -k`).
+fn disk(line: &str) -> Option<(String, f64, f64)> {
     // POSIX `df -P -k`: filesystem, blocks, used, available, capacity, mount (may hold spaces).
     let f: Vec<&str> = line.split_whitespace().collect();
     if f.len() < 6 {
@@ -77,7 +78,7 @@ fn disk(line: &str) -> Option<(String, f64)> {
         return None;
     }
     let mount = f[5..].join(" ");
-    mount_ok(&mount).then_some((mount, 100.0 * used / total))
+    mount_ok(&mount).then_some((mount, 100.0 * used / total, avail))
 }
 
 /// The one-minute load from `/proc/loadavg`, whose line is `1m 5m 15m running/total pid`.
@@ -161,16 +162,25 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
             "mem_pct",
             (100.0 * (1.0 - avail / total)).clamp(0.0, 100.0),
         );
+        push(Entity::Server, "mem_free_mb", avail / 1024.0);
     }
     for l in get("disk").iter().take(MAX_ITEMS) {
-        if let Some((mount, pct)) = disk(l) {
+        if let Some((mount, pct, free_kb)) = disk(l) {
+            // Only the root mount: it is what an install is checked against.
+            if mount == "/" {
+                push(
+                    Entity::Disk(mount.clone()),
+                    "disk_free_mb",
+                    free_kb / 1024.0,
+                );
+            }
             push(Entity::Disk(mount), "disk_pct", pct);
         }
     }
     // `df -P -i` has the same columns as `df -P -k`, counting inodes. A mount without
     // inode counts (some network disks print `-`) fails to parse and is skipped.
     for l in get("inode").iter().take(MAX_ITEMS) {
-        if let Some((mount, pct)) = disk(l) {
+        if let Some((mount, pct, _)) = disk(l) {
             push(Entity::Disk(mount), "inode_pct", pct);
         }
     }
@@ -267,6 +277,11 @@ mod tests {
         assert!((cpu - 100.0 * 200.0 / 300.0).abs() < 1e-9, "{cpu}");
         assert!((find(&v, &Entity::Server, "load1").unwrap() - 0.52).abs() < 1e-9);
         assert!((find(&v, &Entity::Server, "mem_pct").unwrap() - 75.0).abs() < 1e-9);
+        let free = find(&v, &Entity::Server, "mem_free_mb").unwrap();
+        assert!((free - 2_000_000.0 / 1024.0).abs() < 1e-9);
+        let free = find(&v, &Entity::Disk("/".into()), "disk_free_mb").unwrap();
+        assert!((free - 10_000.0 / 1024.0).abs() < 1e-9);
+        assert!(find(&v, &Entity::Disk("/mnt/data disk".into()), "disk_free_mb").is_none());
         assert!((find(&v, &Entity::Disk("/".into()), "disk_pct").unwrap() - 90.0).abs() < 1e-9);
         assert!(
             (find(&v, &Entity::Disk("/mnt/data disk".into()), "disk_pct").unwrap() - 20.0).abs()

@@ -230,7 +230,7 @@ pub struct ContainerSpec {
 
 /// Where the health probe goes. The container has no published port, so the probe runs
 /// on the host against the container address.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthTarget {
     pub port: u16,
     pub path: String,

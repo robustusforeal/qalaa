@@ -17,6 +17,11 @@ must if you change the image repository.
 Variables marked as generated (for example a secret key) get a fresh random value from the
 panel's secret helper when the app is created; they are never shown.
 
+The form also says how much memory and disk the template needs at least. Where monitoring has a
+sample from the last ten minutes, the server list shows what is free on each server (memory, and
+the root filesystem) and marks a server that may not fit. It is a warning only: you can still
+install. A Docker data directory on another filesystem is not measured.
+
 ## Databases
 
 PostgreSQL, MySQL and Redis are templates too. Picking one opens the managed database

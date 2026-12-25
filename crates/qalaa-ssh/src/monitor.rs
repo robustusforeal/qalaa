@@ -5,7 +5,6 @@
 
 use std::time::Duration;
 
-use qalaa_core::deploy::{Expect, HealthTarget};
 use qalaa_core::monitor::HealthProbe;
 use qalaa_core::runtime::RuntimeError;
 
@@ -29,14 +28,10 @@ const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
 pub fn metrics_script(probes: &[HealthProbe]) -> Result<String, RuntimeError> {
     let mut s = String::from(FIXED_HEAD);
     for p in probes {
-        let health = cmd::health(
-            &p.container,
-            &HealthTarget {
-                port: p.port,
-                path: p.path.clone(),
-                expect: Expect::Ok2xx3xx,
-            },
-        )?;
+        let health = match &p.http {
+            Some(t) => cmd::health(&p.container, t)?,
+            None => cmd::running(&p.container)?,
+        };
         // The subshell keeps the probe's `exit` from ending the script.
         s.push_str(&format!(
             "( {health} ) >/dev/null 2>&1; echo '{}|'\"$?\"; ",
@@ -135,6 +130,7 @@ impl SshDocker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qalaa_core::deploy::{Expect, HealthTarget};
     use uuid::Uuid;
 
     #[test]
@@ -176,8 +172,11 @@ mod tests {
         HealthProbe {
             app: Uuid::from_u128(0xabc),
             container: container.into(),
-            port: 8080,
-            path: path.into(),
+            http: Some(HealthTarget {
+                port: 8080,
+                path: path.into(),
+                expect: Expect::Ok2xx3xx,
+            }),
         }
     }
 
@@ -204,6 +203,27 @@ mod tests {
         assert!(s.contains(&format!("echo '{id}|'\"$?\"")));
         assert!(s.contains("'web-1'") && s.contains("'/healthz'"));
         assert!(s.contains("( st=$(docker inspect"));
+    }
+
+    #[test]
+    fn a_probe_without_http_only_asks_whether_the_container_runs() {
+        let mut p = probe("db-1", "/");
+        p.http = None;
+        let s = metrics_script(&[p.clone()]).unwrap();
+        assert!(s.contains(
+            "( st=$(docker inspect -f '{{.State.Running}}' 'db-1') && [ \"$st\" = true ] )"
+        ));
+        assert!(!s.contains("curl"));
+        p.container = "a; rm -rf /".into();
+        assert!(metrics_script(&[p]).is_err());
+    }
+
+    #[test]
+    fn a_probe_accepts_only_what_the_app_accepts() {
+        let mut p = probe("web-1", "/");
+        p.http.as_mut().unwrap().expect = Expect::Ok2xx;
+        let s = metrics_script(&[p]).unwrap();
+        assert!(s.contains(&format!("in {}) exit 0", Expect::Ok2xx.shell_pattern())));
     }
 
     #[test]

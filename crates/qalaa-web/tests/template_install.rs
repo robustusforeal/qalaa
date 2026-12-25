@@ -11,6 +11,8 @@ use http_body_util::BodyExt;
 use qalaa_core::apps::{self, CreateOutcome, NewApp};
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::i18n::Locale;
+use qalaa_core::monitor::store::insert_samples;
+use qalaa_core::monitor::{Entity, Sample};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
 use qalaa_core::{db, secret::Secret};
@@ -139,4 +141,54 @@ async fn a_taken_name_is_refused_before_the_server_is_asked() {
     let (status, page) = send(&st, Role::Admin, install(server, &name)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{page}");
     assert!(page.contains("already exists"), "{page}");
+}
+
+/// The form shows what monitoring measured, and says so when the template needs more.
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_server_short_of_room_is_marked_in_the_template_form() {
+    let (st, server) = setup().await;
+    let sample = |entity, metric, value| Sample {
+        entity,
+        metric,
+        value,
+    };
+    let get = || {
+        Request::get("/apps/new?template=whoami")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let option = |page: &str| {
+        let from = page.find(&format!("value=\"{server}\"")).expect("option");
+        let len = page[from..].find("</option>").expect("closed option");
+        page[from..from + len].to_owned()
+    };
+    let (_, page) = send(&st, Role::Admin, get()).await;
+    assert!(!option(&page).contains("free:"), "{page}");
+
+    let root = || Entity::Disk("/".into());
+    let samples = [
+        sample(Entity::Server, "mem_free_mb", 4096.0),
+        sample(root(), "disk_free_mb", 20000.0),
+    ];
+    insert_samples(&st.pool, server, &samples).await.unwrap();
+    let (status, page) = send(&st, Role::Admin, get()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(option(&page).contains("4096 MB"), "{page}");
+    assert!(option(&page).contains("20000 MB"), "{page}");
+    assert!(!option(&page).contains("may not fit"), "{page}");
+
+    let samples = [sample(Entity::Server, "mem_free_mb", 1.0)];
+    insert_samples(&st.pool, server, &samples).await.unwrap();
+    let (_, page) = send(&st, Role::Admin, get()).await;
+    assert!(option(&page).contains("may not fit"), "{page}");
+
+    // Enough memory again, so only the disk can be what is short.
+    let samples = [
+        sample(Entity::Server, "mem_free_mb", 4096.0),
+        sample(root(), "disk_free_mb", 1.0),
+    ];
+    insert_samples(&st.pool, server, &samples).await.unwrap();
+    let (_, page) = send(&st, Role::Admin, get()).await;
+    assert!(option(&page).contains("may not fit"), "{page}");
 }

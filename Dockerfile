@@ -15,6 +15,8 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# Compiled into the panel as its favicon.
+COPY docs/assets/logo.svg ./docs/assets/logo.svg
 RUN cargo build --release --locked -p qalaa-web -p qalaa-proxy
 
 # distroless base: glibc, libssl3 and CA certificates, no shell and no package manager.

@@ -252,6 +252,23 @@ jobs:
           name: fuzz-artifacts
           path: fuzz/artifacts
 
+  # The release workflow builds these images only on a tag, too late to find that a file is
+  # missing from the build context. Build both, push nothing.
+  images:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [Dockerfile, crates/qalaa-proxy/Dockerfile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        env:
+          FILE: ${{ matrix.file }}
+        run: docker build -f "$FILE" .
+
   deploy-action:
     runs-on: ubuntu-latest
     steps:
