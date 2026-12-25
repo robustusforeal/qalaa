@@ -1,9 +1,9 @@
 //! Shared application state and configuration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use qalaa_core::auth::crypto::SecretBox;
@@ -165,6 +165,36 @@ const IDLE_MINUTES: (u64, u64, u64) = (30, 5, 120);
 /// Session absolute limit in hours: default and bounds.
 const MAX_HOURS: (u64, u64, u64) = (12, 1, 24);
 
+/// Holds a builder's one preview place; dropping it frees the place.
+pub struct PreviewSlot {
+    previews: Arc<Mutex<HashSet<Uuid>>>,
+    builder: Uuid,
+}
+
+impl Drop for PreviewSlot {
+    fn drop(&mut self) {
+        self.previews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.builder);
+    }
+}
+
+impl AppState {
+    /// `None` while another preview runs on this builder.
+    pub fn try_preview(&self, builder: Uuid) -> Option<PreviewSlot> {
+        let free = self
+            .previews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(builder);
+        free.then(|| PreviewSlot {
+            previews: self.previews.clone(),
+            builder,
+        })
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let (idle, idle_min, idle_max) = IDLE_MINUTES;
@@ -252,6 +282,8 @@ pub struct AppState {
     pub invite_mail_limiter: Arc<FailureLimiter>,
     /// Requests per client address in demo mode.
     pub demo_limiter: Arc<FailureLimiter>,
+    /// Builders with a "Detect now" running: one at a time each.
+    previews: Arc<Mutex<HashSet<Uuid>>>,
     /// Wakes the build worker when a build is queued.
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
@@ -287,6 +319,7 @@ impl AppState {
             search_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             invite_mail_limiter: Arc::new(FailureLimiter::new(10, Duration::from_secs(3600))),
             demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
+            previews: Arc::default(),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
             ops_wake: Arc::new(tokio::sync::Notify::new()),
