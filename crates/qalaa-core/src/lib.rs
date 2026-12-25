@@ -18,6 +18,7 @@ pub mod demo;
 pub mod deploy;
 pub mod deploy_gate;
 pub mod egress;
+pub mod forget_store;
 pub mod home;
 pub mod home_cards;
 pub mod home_servers;

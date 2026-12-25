@@ -28,6 +28,7 @@ mod dns;
 mod dns_http;
 mod domain_recheck;
 mod domains;
+mod forget;
 mod health;
 mod healthz;
 mod home;
@@ -154,6 +155,7 @@ pub fn routes() -> Router<AppState> {
         .route("/servers/key/discard", post(key_rotate::discard_post))
         .route("/servers/confirm", post(servers::confirm_post))
         .route("/servers/{id}/remove", post(servers::remove_post))
+        .route("/servers/{id}/forget", get(forget::get).post(forget::post))
         .route("/servers/{id}/builder", post(servers::builder_post))
         .route(
             "/registries",
