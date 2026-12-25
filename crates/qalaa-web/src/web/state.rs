@@ -306,6 +306,8 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub proxy_locks: Arc<ProxyLocks>,
     pub alerts: Arc<Alerts>,
+    /// Wakes the sender of queued alert notifications.
+    pub alert_sender: Arc<tokio::sync::Notify>,
     /// Failed webhook attempts per client address. A verified delivery gives its slot back.
     pub hook_limiter: Arc<FailureLimiter>,
     /// Failed API bearer attempts per client address. A verified token gives its slot back.
@@ -348,6 +350,7 @@ impl AppState {
             ip_limiter: Arc::new(FailureLimiter::new(20, window)),
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
+            alert_sender: Arc::default(),
             alerts: Arc::new(Alerts::disabled()),
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             api_limiter: Arc::new(FailureLimiter::new(20, window)),

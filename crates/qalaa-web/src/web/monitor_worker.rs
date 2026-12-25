@@ -13,6 +13,7 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::deploy::{Expect, HealthTarget};
 use qalaa_core::health_store;
+use qalaa_core::monitor::outbox;
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::usage::app_samples;
@@ -27,7 +28,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::audit;
-use super::monitor_notify::{Notice, spawn_notify};
+use super::monitor_notify::{Notice, notify};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -71,6 +72,9 @@ async fn worker(st: AppState) {
                     p.hourly_deleted
                 ),
                 Err(e) => tracing::error!("metrics retention failed: {e}"),
+            }
+            if let Err(e) = outbox::prune(&st.pool).await {
+                tracing::error!("alert queue retention failed: {e}");
             }
             expire_recordings(&st).await;
         }
@@ -462,19 +466,22 @@ pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<
             threshold: e.rule.threshold,
         };
         match mstore::add_history(&st.pool, &h).await {
-            Ok(id) => spawn_notify(
-                st,
-                Notice {
-                    history_id: id,
-                    firing: e.fire,
-                    metric: e.obs.metric.to_owned(),
-                    severity: e.rule.severity.as_str().to_owned(),
-                    target: e.obs.target.clone(),
-                    label: e.obs.label.clone(),
-                    value: Some(e.obs.value),
-                    threshold: e.rule.threshold,
-                },
-            ),
+            Ok(id) => {
+                notify(
+                    st,
+                    Notice {
+                        history_id: id,
+                        firing: e.fire,
+                        metric: e.obs.metric.to_owned(),
+                        severity: e.rule.severity.as_str().to_owned(),
+                        target: e.obs.target.clone(),
+                        label: e.obs.label.clone(),
+                        value: Some(e.obs.value),
+                        threshold: e.rule.threshold,
+                    },
+                )
+                .await;
+            }
             Err(err) => {
                 // The state is left as it was, so the next observation raises the event again.
                 tracing::error!("monitoring: alert history not written: {err}");

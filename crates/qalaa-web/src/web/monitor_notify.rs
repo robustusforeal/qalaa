@@ -1,21 +1,29 @@
-//! Delivery of monitoring alerts: email through the existing mailer and the signed
-//! webhook. Sending runs in its own task, so a slow receiver never delays the monitor.
-//! What happened to each channel is written on the history row and into the audit log.
+//! Delivery of monitoring alerts: email through the existing mailer, the signed webhook and
+//! the chat channels. A notice is stored first (`monitor::outbox`) and one sender posts it,
+//! so a slow receiver never delays the monitor, a failed send is tried again and a restart
+//! loses nothing. What happened to each channel is written on the history row and into the
+//! audit log.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qalaa_core::audit::Outcome;
 use qalaa_core::monitor::channels::{self, ChannelConfig, Kind as ChanKind};
+use qalaa_core::monitor::outbox::{self, Due, Message};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::webhook::{self, AlertEvent, Resolve};
+use qalaa_core::outgoing as retry;
 
 use super::actions;
-use super::alerts::{FailureAlert, Kind, RuleAlertText, one_line};
+use super::alerts::{FailureAlert, Kind, MailFailure, RuleAlertText, one_line};
 use super::common::audit;
 use super::state::AppState;
 
 const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the sender looks for retries that have become due.
+const SENDER_TICK: Duration = Duration::from_secs(5);
 
 /// DNS through the system resolver.
 pub struct SystemResolver;
@@ -181,27 +189,24 @@ pub async fn send_channel_test(st: &AppState, kind: ChanKind) -> Hook {
     }
 }
 
-/// The signed webhook and every enabled chat channel, as (name, result). A channel that is
-/// not set or is off is left out.
-async fn deliver_all(st: &AppState, ev: &AlertEvent<'_>) -> Vec<(&'static str, Hook)> {
+/// The channels that would get an alert now.
+async fn targets(st: &AppState, mail: bool) -> Vec<&'static str> {
     let mut out = Vec::new();
-    match send_webhook(st, ev).await {
-        Hook::Off => {}
-        h => out.push(("webhook", h)),
+    if mail && st.alerts.enabled() {
+        out.push("email");
+    }
+    match mstore::get_webhook(&st.pool, &st.vault).await {
+        Ok(Some(cfg)) if cfg.enabled => out.push("webhook"),
+        Ok(_) => {}
+        // Queued all the same: the sender reads the settings again and records a failure.
+        Err(e) => {
+            tracing::error!("webhook settings not read: {e}");
+            out.push("webhook");
+        }
     }
     match channels::list_enabled(&st.pool, &st.vault).await {
-        Ok(list) => {
-            for c in &list {
-                out.push((c.kind.as_str(), send_channel(c, ev).await));
-            }
-        }
-        Err(e) => {
-            tracing::error!("alert channels not read: {e}");
-            out.push((
-                "channels",
-                Hook::Failed("the settings could not be read".into()),
-            ));
-        }
+        Ok(list) => out.extend(list.iter().map(|c| c.kind.as_str())),
+        Err(e) => tracing::error!("alert channels not read: {e}"),
     }
     out
 }
@@ -219,7 +224,9 @@ pub struct Notice {
     pub threshold: f64,
 }
 
-pub fn spawn_notify(st: &AppState, n: Notice) {
+/// Stores the notice for every channel and wakes the sender. Returns once it is stored, so
+/// a stop of the panel right after cannot lose it.
+pub async fn notify(st: &AppState, n: Notice) {
     if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
         super::outgoing::emit(
             st,
@@ -240,89 +247,33 @@ pub fn spawn_notify(st: &AppState, n: Notice) {
             }),
         );
     }
-    let st = st.clone();
-    tokio::spawn(async move {
-        let mut parts: Vec<&str> = Vec::new();
-        let mut reason = String::new();
-
-        let text = RuleAlertText {
-            firing: n.firing,
-            metric: n.metric.clone(),
-            severity: n.severity.clone(),
-            label: n.label.clone(),
-            value: n.value,
-            threshold: n.threshold,
-        };
-        if let Some(mail) = st.alerts.prepare_rule_alert(&text) {
-            match st.alerts.send(&mail).await {
-                Ok(()) => parts.push("email:ok"),
-                Err(e) => {
-                    tracing::error!("alert mail failed: {e}");
-                    parts.push("email:failed");
-                    reason = one_line(&e, 200);
-                }
-            }
-        }
-
-        let ev = AlertEvent {
-            event: if n.firing { "firing" } else { "resolved" },
-            id: n.history_id,
-            metric: &n.metric,
-            severity: &n.severity,
-            target: &n.target,
-            label: &n.label,
-            value: n.value,
-            threshold: n.threshold,
-            at: now_secs(),
-        };
-        let mut sent: Vec<String> = Vec::new();
-        for (name, hook) in deliver_all(&st, &ev).await {
-            match hook {
-                Hook::Off => {}
-                Hook::Sent => sent.push(format!("{name}:ok")),
-                Hook::Failed(e) => {
-                    tracing::error!("alert {name} failed: {e}");
-                    sent.push(format!("{name}:failed"));
-                    reason = one_line(&e, 200);
-                }
-            }
-        }
-        parts.extend(sent.iter().map(String::as_str));
-
-        let delivery = parts.join(" ");
-        if let Err(e) = mstore::set_delivery(&st.pool, n.history_id, &delivery).await {
-            tracing::error!("alert delivery not recorded: {e}");
-        }
-        if parts.is_empty() {
-            return;
-        }
-        let failed = parts.iter().any(|p| p.ends_with("failed"));
-        audit(
-            &st,
-            None,
-            if failed {
-                actions::ALERT_FAILED
-            } else {
-                actions::ALERT_SENT
-            },
-            &format!("alert:{}", n.metric),
-            if failed {
-                Outcome::Failure
-            } else {
-                Outcome::Success
-            },
-            serde_json::json!({
-                "event": ev.event,
-                "channels": delivery,
-                "reason": reason,
-            }),
-        )
-        .await;
-    });
+    let message = Message {
+        history_id: Some(n.history_id),
+        event: if n.firing { "firing" } else { "resolved" }.to_owned(),
+        metric: n.metric,
+        severity: n.severity,
+        target: n.target,
+        label: n.label,
+        value: n.value,
+        threshold: n.threshold,
+        at: now_secs(),
+    };
+    queue(st, &message, true).await;
 }
 
-/// A failed backup, drill or audit export also goes to the webhook. The mail for these
-/// is sent by the existing path, so only the webhook is handled here.
+async fn queue(st: &AppState, message: &Message, mail: bool) {
+    let channels = targets(st, mail).await;
+    if channels.is_empty() {
+        return;
+    }
+    match outbox::enqueue(&st.pool, message, &channels).await {
+        Ok(_) => st.alert_sender.notify_one(),
+        Err(e) => tracing::error!("alert notification of {} not queued: {e}", message.metric),
+    }
+}
+
+/// A failed backup, drill or audit export also goes to the webhook and chat channels. The
+/// mail for these is sent by the existing path.
 pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
     let metric = match a.kind {
         Kind::BackupFailed => "backup_failed",
@@ -335,60 +286,206 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
         | Kind::AutoRollback
         | Kind::Test => return,
     };
+    let message = Message {
+        history_id: None,
+        event: "firing".to_owned(),
+        metric: metric.to_owned(),
+        severity: "critical".to_owned(),
+        target: format!("backup-target:{}", a.app_id),
+        label: one_line(&a.app, 200),
+        value: None,
+        threshold: 0.0,
+        at: now_secs(),
+    };
     let st = st.clone();
-    let (target, label, code) = (
-        format!("backup-target:{}", a.app_id),
-        one_line(&a.app, 200),
-        a.code.clone(),
-    );
-    tokio::spawn(async move {
-        let ev = AlertEvent {
-            event: "firing",
-            id: 0,
-            metric,
-            severity: "critical",
-            target: &target,
-            label: &label,
-            value: None,
-            threshold: 0.0,
-            at: now_secs(),
-        };
-        let results = deliver_all(&st, &ev).await;
-        if results.is_empty() {
-            return;
+    tokio::spawn(async move { queue(&st, &message, false).await });
+}
+
+/// What one try of one channel came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Attempt {
+    Sent,
+    /// Worth another try.
+    Again(String),
+    /// The receiver refused it, or the channel cannot be used as it is set up.
+    Never(String),
+    /// The channel was switched off or removed.
+    Gone,
+}
+
+fn answered(res: Result<u16, String>) -> Attempt {
+    match res {
+        Ok(c) if (200..300).contains(&c) => Attempt::Sent,
+        Ok(c) if retry::retryable(Some(c)) => Attempt::Again(format!("the receiver answered {c}")),
+        Ok(c) => Attempt::Never(format!("the receiver answered {c}")),
+        Err(e) => Attempt::Again(one_line(&e, 200)),
+    }
+}
+
+async fn attempt(st: &AppState, due: &Due) -> Attempt {
+    let m = &due.message;
+    let ev = AlertEvent {
+        event: &m.event,
+        id: m.history_id.unwrap_or(0),
+        metric: &m.metric,
+        severity: &m.severity,
+        target: &m.target,
+        label: &m.label,
+        value: m.value,
+        threshold: m.threshold,
+        at: m.at,
+    };
+    let unread = || Attempt::Again("the settings could not be read".into());
+    match due.channel.as_str() {
+        "email" => {
+            let text = RuleAlertText {
+                firing: m.event == "firing",
+                metric: m.metric.clone(),
+                severity: m.severity.clone(),
+                label: m.label.clone(),
+                value: m.value,
+                threshold: m.threshold,
+            };
+            let Some(mail) = st.alerts.prepare_rule_alert(&text) else {
+                return Attempt::Gone;
+            };
+            match st.alerts.send_classified(&mail).await {
+                Ok(()) => Attempt::Sent,
+                Err((MailFailure::Refused, e)) => Attempt::Never(one_line(&e, 200)),
+                Err((_, e)) => Attempt::Again(one_line(&e, 200)),
+            }
         }
-        let reasons: Vec<String> = results
-            .iter()
-            .filter_map(|(n, h)| match h {
-                Hook::Failed(e) => Some(format!("{n}: {}", one_line(e, 200))),
-                _ => None,
-            })
-            .collect();
-        let (outcome, detail) = if reasons.is_empty() {
-            (
-                Outcome::Success,
-                serde_json::json!({ "metric": metric, "code": code }),
-            )
-        } else {
-            (
-                Outcome::Failure,
-                serde_json::json!({ "metric": metric, "code": code, "reason": reasons.join("; ") }),
-            )
-        };
-        let action = if outcome == Outcome::Success {
-            actions::ALERT_SENT
-        } else {
-            actions::ALERT_FAILED
-        };
-        audit(
-            &st,
-            None,
-            action,
-            &format!("alert:{metric}"),
-            outcome,
-            detail,
-        )
-        .await;
+        "webhook" => match mstore::get_webhook(&st.pool, &st.vault).await {
+            Ok(Some(cfg)) if cfg.enabled => {
+                let body = webhook::body(&ev);
+                let ts = now_secs();
+                let headers = [
+                    ("x-qalaa-event", ev.event.to_owned()),
+                    ("x-qalaa-timestamp", ts.to_string()),
+                    ("x-qalaa-signature", webhook::sign(&cfg.secret, ts, &body)),
+                ];
+                answered(post_json_status(&cfg.url, &headers, body).await)
+            }
+            Ok(_) => Attempt::Gone,
+            Err(e) => {
+                tracing::error!("webhook settings not read: {e}");
+                unread()
+            }
+        },
+        name => {
+            let list = match channels::list_enabled(&st.pool, &st.vault).await {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::error!("alert channels not read: {e}");
+                    return unread();
+                }
+            };
+            let Some(c) = list.iter().find(|c| c.kind.as_str() == name) else {
+                return Attempt::Gone;
+            };
+            match channels::request(c.kind, &c.secret, &c.chat_id, c.language, &ev) {
+                Ok(r) => answered(post_json_status(&r.url, &[], r.body).await),
+                Err(e) => Attempt::Never(e.to_string()),
+            }
+        }
+    }
+}
+
+/// Writes down what a try came to: sent, to be tried again, or given up on.
+async fn record(st: &AppState, due: &Due, result: Attempt) -> Result<(), sqlx::Error> {
+    let done = due.attempts + 1;
+    match result {
+        Attempt::Sent => outbox::finish(&st.pool, due.id, done, true, "").await?,
+        Attempt::Again(e) => match retry::backoff(done) {
+            Some(wait) => return outbox::retry_later(&st.pool, due.id, done, wait, &e).await,
+            None => {
+                tracing::error!("alert {} failed for good: {e}", due.channel);
+                outbox::finish(&st.pool, due.id, done, false, &e).await?;
+            }
+        },
+        Attempt::Never(e) => {
+            tracing::error!("alert {} failed: {e}", due.channel);
+            outbox::finish(&st.pool, due.id, done, false, &e).await?;
+        }
+        Attempt::Gone => outbox::forget(&st.pool, due.id).await?,
+    }
+    if let Some(id) = due.message.history_id {
+        outbox::note_on_history(&st.pool, id).await?;
+    }
+    audit_if_done(st, due).await
+}
+
+/// One audit row per notice, once every channel of it is finished.
+async fn audit_if_done(st: &AppState, due: &Due) -> Result<(), sqlx::Error> {
+    let ended = outbox::settle(&st.pool, due.notice).await?;
+    if ended.is_empty() {
+        return Ok(());
+    }
+    let channels: Vec<String> = ended
+        .iter()
+        .map(|r| format!("{}:{}", r.channel, if r.ok { "ok" } else { "failed" }))
+        .collect();
+    let reasons: Vec<String> = ended
+        .iter()
+        .filter(|r| !r.ok)
+        .map(|r| format!("{}: {}", r.channel, r.error))
+        .collect();
+    let (action, outcome) = if reasons.is_empty() {
+        (actions::ALERT_SENT, Outcome::Success)
+    } else {
+        (actions::ALERT_FAILED, Outcome::Failure)
+    };
+    audit(
+        st,
+        None,
+        action,
+        &format!("alert:{}", due.message.metric),
+        outcome,
+        serde_json::json!({
+            "event": due.message.event,
+            "channels": channels.join(" "),
+            "reason": reasons.join("; "),
+        }),
+    )
+    .await;
+    Ok(())
+}
+
+/// The one sender of queued notices. It also picks up what an earlier run left unsent.
+/// Call once, after migrations.
+pub fn start_sender(st: AppState) {
+    tokio::spawn(async move {
+        let busy: Arc<Mutex<HashSet<i64>>> = Arc::default();
+        loop {
+            match outbox::due(&st.pool).await {
+                Ok(rows) => {
+                    for due in rows {
+                        let claimed = busy
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(due.id);
+                        if !claimed {
+                            continue;
+                        }
+                        let (st, busy) = (st.clone(), busy.clone());
+                        tokio::spawn(async move {
+                            let result = attempt(&st, &due).await;
+                            if let Err(e) = record(&st, &due, result).await {
+                                tracing::error!("alert delivery not recorded: {e}");
+                            }
+                            busy.lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .remove(&due.id);
+                        });
+                    }
+                }
+                Err(e) => tracing::error!("queued alerts not read: {e}"),
+            }
+            tokio::select! {
+                () = st.alert_sender.notified() => {}
+                () = tokio::time::sleep(SENDER_TICK) => {}
+            }
+        }
     });
 }
 
@@ -443,6 +540,94 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_receiver_that_fails_once_gets_the_alert_and_no_other_channel_gets_it_twice() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&[7; 32]).unwrap();
+        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let target = format!("server:{}", uuid::Uuid::new_v4());
+        let history = mstore::add_history(
+            &pool,
+            &mstore::NewHistory {
+                event: "firing",
+                rule_id: None,
+                metric: "cpu_pct",
+                severity: "warning",
+                target: &target,
+                label: "srv",
+                value: Some(99.0),
+                threshold: 90.0,
+            },
+        )
+        .await
+        .unwrap();
+        let message = Message {
+            history_id: Some(history),
+            event: "firing".into(),
+            metric: "cpu_pct".into(),
+            severity: "warning".into(),
+            target: target.clone(),
+            label: "srv".into(),
+            value: Some(99.0),
+            threshold: 90.0,
+            at: 0,
+        };
+        let notice = outbox::enqueue(&pool, &message, &["slack", "discord"])
+            .await
+            .unwrap();
+        let mine = || async {
+            let mut rows = outbox::due(&pool).await.unwrap();
+            rows.retain(|d| d.notice == notice);
+            rows
+        };
+        for due in mine().await {
+            let result = if due.channel == "slack" {
+                answered(Ok(503))
+            } else {
+                answered(Ok(204))
+            };
+            record(&st, &due, result).await.unwrap();
+        }
+        assert!(mine().await.is_empty(), "the retry waits");
+
+        // The wait is over; a sender started afresh reads the same stored rows.
+        sqlx::query("UPDATE alert_outbox SET next_at = now() WHERE notice = $1")
+            .bind(notice)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = mine().await;
+        assert_eq!(again.len(), 1);
+        assert_eq!((again[0].channel.as_str(), again[0].attempts), ("slack", 1));
+        record(&st, &again[0], answered(Ok(200))).await.unwrap();
+        assert!(mine().await.is_empty());
+
+        let delivery: String =
+            sqlx::query_scalar("SELECT delivery FROM alert_history WHERE id = $1")
+                .bind(history)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(delivery, "slack:ok discord:ok");
+    }
+
+    #[test]
+    fn only_answers_that_can_change_are_tried_again() {
+        assert_eq!(answered(Ok(204)), Attempt::Sent);
+        for c in [408, 429, 500, 503] {
+            assert!(matches!(answered(Ok(c)), Attempt::Again(_)), "{c}");
+        }
+        assert!(matches!(answered(Ok(404)), Attempt::Never(_)));
+        assert!(matches!(
+            answered(Err("timed out".into())),
+            Attempt::Again(_)
+        ));
     }
 
     #[tokio::test]

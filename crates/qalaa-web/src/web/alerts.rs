@@ -392,6 +392,15 @@ impl Alerts {
         self.deliver(&smtp.to, mail).await.map_err(|(_, e)| e)
     }
 
+    /// Like `send`, and says what kind of failure it was.
+    pub async fn send_classified(&self, mail: &Mail) -> Result<(), (MailFailure, String)> {
+        let smtp = self
+            .smtp
+            .as_ref()
+            .ok_or_else(|| (MailFailure::Other, "alerts are off".to_owned()))?;
+        self.deliver(&smtp.to, mail).await
+    }
+
     /// Sends to one address only, not to the alert recipients. For the invite mail. The error
     /// carries a safe category for the page next to the raw text for the log.
     pub async fn send_to(&self, to: &Mailbox, mail: &Mail) -> Result<(), (MailFailure, String)> {

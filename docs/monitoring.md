@@ -131,6 +131,13 @@ saving, and never written to a log or an error. The panel publishes as JSON to t
 (`{"topic","title","message"}`). The address rules below apply to it exactly as they do to the
 webhook, and the check runs again before every delivery.
 
+**Delivery.** A notice is stored before it is sent, once per channel. A send that gets no
+answer, `408`, `425`, `429` or a `5xx` is tried again after 30 seconds and after 5 minutes,
+also across a panel restart, and a channel that already got the notice is not sent it again. A
+"resolved" waits for its "firing". What was given up on is listed on the *Alerts* page for a
+week. A notice still unsent after a day is given up on. The mail of a failed backup, drill or
+export is still sent once.
+
 **Webhook** is set by the Owner on the *Alerts* page. There is one webhook. Each delivery is
 a `POST` of JSON:
 
