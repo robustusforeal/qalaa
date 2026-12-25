@@ -95,7 +95,7 @@ pub fn parse_disk_used_pct(out: &str) -> Option<f64> {
     }
     let used: f64 = f[2].parse().ok()?;
     let avail: f64 = f[3].parse().ok()?;
-    (used + avail > 0.0).then(|| 100.0 * used / (used + avail))
+    (used + avail > 0.0).then_some(100.0 * used / (used + avail))
 }
 
 fn image_id(s: &str) -> Option<String> {
