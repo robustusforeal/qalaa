@@ -220,6 +220,16 @@ async fn publish(
                 return refuse_other(st, &resource, ev, "taken", "the name or address is taken")
                     .await;
             }
+            Ok(Created::Deleting) => {
+                return refuse_other(
+                    st,
+                    &resource,
+                    ev,
+                    "app_deleting",
+                    "the app is being deleted",
+                )
+                .await;
+            }
             Ok(Created::NoBuildSettings) => {
                 return refuse_other(st, &resource, ev, "no_build_settings", "no build settings")
                     .await;

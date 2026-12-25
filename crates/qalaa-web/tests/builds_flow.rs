@@ -579,25 +579,28 @@ async fn an_app_with_a_preview_cannot_be_deleted() {
     assert!(previews::save_config(&f.pool, f.app, &cfg).await.unwrap());
     let preview = Uuid::new_v4();
     let env = apps::seal_env(&f.st.vault, preview, &[]).unwrap();
-    let created = previews::create(
-        &f.pool,
-        &previews::NewPreview {
-            app_id: preview,
-            domain_id: Uuid::new_v4(),
-            parent: f.app,
-            name: &format!("{}-pr-1", f.name),
-            number: 1,
-            host: &format!("pr-1.{}.example.com", f.name),
-            sha: SHA,
-            branch: "feature",
-            fetch_ref: "refs/pull/1/head",
-            fork: false,
-            env_enc: &env,
-            deploy_key_enc: None,
-        },
-    )
-    .await
-    .unwrap();
+    let new = previews::NewPreview {
+        app_id: preview,
+        domain_id: Uuid::new_v4(),
+        parent: f.app,
+        name: &format!("{}-pr-1", f.name),
+        number: 1,
+        host: &format!("pr-1.{}.example.com", f.name),
+        sha: SHA,
+        branch: "feature",
+        fetch_ref: "refs/pull/1/head",
+        fork: false,
+        env_enc: &env,
+        deploy_key_enc: None,
+    };
+    // While the parent is being deleted no preview can appear.
+    let lock = volumes_store::lock_for_delete(&f.pool, f.app)
+        .await
+        .unwrap();
+    let refused = previews::create(&f.pool, &new).await.unwrap();
+    assert_eq!(refused, previews::Created::Deleting);
+    lock.rollback().await.unwrap();
+    let created = previews::create(&f.pool, &new).await.unwrap();
     assert_eq!(created, previews::Created::Done);
 
     let router = routes()

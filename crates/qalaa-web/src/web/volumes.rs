@@ -390,6 +390,14 @@ pub async fn delete_post(
     if f.confirm.trim() != app.name {
         return page_with(StatusCode::UNPROCESSABLE_ENTITY, "volumes.delete.mismatch");
     }
+    // Taken before the checks and held to the end, so they stay true while the server is cleaned.
+    let _lock = match volumes_store::lock_for_delete(&st.pool, id).await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::error!("delete app: lock failed: {e}");
+            return internal(cx.locale);
+        }
+    };
     match blocked(&st, &app).await {
         Ok(Some(k)) => return page_with(StatusCode::CONFLICT, k),
         Ok(None) => {}
