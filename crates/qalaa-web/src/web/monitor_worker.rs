@@ -467,15 +467,22 @@ impl Retiring {
 /// `covered` says which rules' alerts the delete takes with it.
 async fn retire(
     st: &AppState,
-    covered: impl Fn(Uuid) -> bool,
+    covered: impl Fn(&Rule) -> bool,
     detail: &'static str,
 ) -> Result<Retiring, sqlx::Error> {
+    // Read under the lock: a rule added and fired just before it is covered too.
     let held = st.alert_states.clone().lock_owned().await;
+    let rules: HashSet<Uuid> = mstore::list_rules(&st.pool)
+        .await?
+        .iter()
+        .filter(|r| covered(r))
+        .map(|r| r.id)
+        .collect();
     let firing = mstore::firing_states(&st.pool).await?;
     let mut tx = st.pool.begin().await?;
     let mut notices = Vec::new();
     for (rule, target, _) in firing {
-        if covered(rule) {
+        if rules.contains(&rule) {
             notices.extend(end_alert(st, &mut tx, rule, &target, detail).await?);
         }
     }
@@ -488,18 +495,13 @@ async fn retire(
 
 /// For the delete of one rule.
 pub(super) async fn retire_rule(st: &AppState, id: Uuid) -> Result<Retiring, sqlx::Error> {
-    retire(st, |rule| rule == id, "the rule was deleted").await
+    retire(st, |r| r.id == id, "the rule was deleted").await
 }
 
 /// Removing a server or app also removes the rules scoped to it, and their alerts with them.
 pub(super) async fn retire_scoped(st: &AppState, id: Uuid) -> Result<Retiring, sqlx::Error> {
-    let rules: Vec<Uuid> = mstore::list_rules(&st.pool)
-        .await?
-        .into_iter()
-        .filter(|r| r.server_id == Some(id) || r.app_id == Some(id))
-        .map(|r| r.id)
-        .collect();
-    retire(st, |rule| rules.contains(&rule), "the target was removed").await
+    let scoped = |r: &Rule| r.server_id == Some(id) || r.app_id == Some(id);
+    retire(st, scoped, "the target was removed").await
 }
 
 /// The targets of a server's containers, mounts and certificates that are no longer there.
@@ -1226,5 +1228,53 @@ mod tests {
             2,
             "one firing, one end, and no more of a deleted rule"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_rule_added_while_a_delete_waits_is_ended_with_it() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
+        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let mut rec = server();
+        rec.name = format!("srv-{}", Uuid::new_v4().simple());
+        assert!(store::add_server(&pool, &rec).await.unwrap());
+        let sid = store::list_server_records(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == rec.name)
+            .unwrap()
+            .id;
+
+        let checking = st.alert_states.lock().await;
+        let retiring = tokio::spawn({
+            let st = st.clone();
+            async move { retire_scoped(&st, sid).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs, server_id)
+             VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0, $1) RETURNING id",
+        )
+        .bind(sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let firing = State {
+            firing: true,
+            ..State::default()
+        };
+        mstore::save_state(&pool, rule, &format!("server:{sid}"), &firing)
+            .await
+            .unwrap();
+        drop(checking);
+        assert_eq!(retiring.await.unwrap().unwrap().notices.len(), 1);
+        assert!(store::remove_server(&pool, sid).await.unwrap());
     }
 }
