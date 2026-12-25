@@ -21,6 +21,9 @@ once an hour
 A server that cannot be reached, or whose host key no longer matches, records
 `server_up = 0` and nothing else. A server without Docker still reports CPU, memory and disks.
 
+Each server is stored and checked as soon as it answers, so a slow one holds back no other. A
+server still being read when the next round starts is left out of that round.
+
 ## What is measured
 
 | Metric (for rules) | Per | Meaning |
