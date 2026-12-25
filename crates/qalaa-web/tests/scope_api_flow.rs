@@ -245,6 +245,49 @@ async fn a_limited_token_sees_and_acts_on_its_app_only() {
         assert!(ids(&j).is_empty(), "{name}");
     }
 
+    // Why a deployment failed: redacted, for Admin and Owner tokens, audited, app limit applied.
+    let failed: Uuid = sqlx::query_scalar(
+        "INSERT INTO deployments (id, app_id, digest, idempotency_key, status, error_code, error, logs)
+         VALUES (gen_random_uuid(), $1, $2, $3, 'failed', 'pull_failed', 'denied password=hunter2', 'one\ntwo')
+         RETURNING id",
+    )
+    .bind(mine)
+    .bind(DIGEST)
+    .bind(format!("log-{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let log_of = |app: Uuid| {
+        Request::get(format!("/api/v1/apps/{app}/deployments/{failed}/log"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (s, j) = call(&st, &g.secret, log_of(mine)).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert!(!j.to_string().contains("hunter2"), "{j}");
+    assert_eq!(j["lines"], serde_json::json!(["one", "two"]));
+    assert_eq!(
+        call(&st, &g.secret, log_of(other)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'logs.download' AND resource = $1",
+    )
+    .bind(format!("app:{mine}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+    let v = api_token::generate().unwrap();
+    api_token::create(&pool, user, "read", Role::Viewer, &v, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        call(&st, &v.secret, log_of(mine)).await.0,
+        StatusCode::FORBIDDEN
+    );
+
     // Logs: the other app is a 404, a bad tail is invalid_request, and an app with no
     // running container says so.
     let (s, j) = call(
