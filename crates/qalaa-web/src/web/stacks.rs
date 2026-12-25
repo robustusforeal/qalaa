@@ -1108,10 +1108,11 @@ async fn delete_page(
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
-        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p><p>{}</p>",
+        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>{}<p>{}</p>",
         esc(&t(l, "stacks.delete.title")),
         esc(&row.name),
         esc(&t(l, "stacks.delete.warning")),
+        super::backups::lost_backups(&st.pool, l, row.id).await,
         esc(&t(l, "stacks.delete.keep_volumes")),
     ));
     let records = match dns_records(st, cx, row.id).await {

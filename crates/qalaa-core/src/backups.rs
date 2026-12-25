@@ -734,6 +734,17 @@ pub async fn list_backups(
     .collect()
 }
 
+/// Finished backups that deleting this app (or stack, or database) drops from the panel.
+pub async fn backup_count(pool: &PgPool, app: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM backups b JOIN backup_targets t ON t.id = b.target_id
+         WHERE t.app_id = $1 AND b.status = 'succeeded'",
+    )
+    .bind(app)
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn latest_succeeded(
     pool: &PgPool,
     target: Uuid,

@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::backup_worker::now_secs;
+use super::backups::lost_backups;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{
@@ -594,12 +595,18 @@ pub struct DeleteForm {
     remove_volume: Option<String>,
 }
 
-fn delete_page(cx: &Ctx, d: &DatabaseRow, status: StatusCode, error_key: Option<&str>) -> Response {
+fn delete_page(
+    cx: &Ctx,
+    d: &DatabaseRow,
+    lost: &str,
+    status: StatusCode,
+    error_key: Option<&str>,
+) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
         "<p>{}: <strong class=\"mono\">{}</strong></p>\
-         <p role=\"alert\" class=\"err\">{}</p><p>{}</p>",
+         <p role=\"alert\" class=\"err\">{}</p>{lost}<p>{}</p>",
         esc(&t(l, "databases.delete.title")),
         esc(&d.name),
         esc(&t(l, "databases.delete.warning")),
@@ -648,7 +655,10 @@ pub async fn delete_get(
         return r;
     }
     match load(&st, &cx, id).await {
-        Ok(d) => delete_page(&cx, &d, StatusCode::OK, None),
+        Ok(d) => {
+            let lost = lost_backups(&st.pool, cx.locale, id).await;
+            delete_page(&cx, &d, &lost, StatusCode::OK, None)
+        }
         Err(r) => r,
     }
 }
@@ -668,10 +678,12 @@ pub async fn delete_post(
         Ok(d) => d,
         Err(r) => return r,
     };
+    let lost = lost_backups(&st.pool, cx.locale, id).await;
     if f.confirm.trim() != d.name {
         return delete_page(
             &cx,
             &d,
+            &lost,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("databases.delete.mismatch"),
         );
@@ -704,6 +716,7 @@ pub async fn delete_post(
         return delete_page(
             &cx,
             &d,
+            &lost,
             StatusCode::BAD_GATEWAY,
             Some("databases.delete.failed"),
         );
@@ -822,6 +835,7 @@ mod tests {
         let h = html(delete_page(
             &cx(),
             &row_of(Engine::Mysql, Status::Running),
+            "",
             StatusCode::OK,
             None,
         ))

@@ -22,6 +22,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::backups::lost_backups;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
@@ -284,13 +285,14 @@ fn delete_page(
     cx: &Ctx,
     app: &AppRecord,
     rows: &[VolumeRow],
+    lost: &str,
     status: StatusCode,
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
-        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>",
+        "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>{lost}",
         esc(&t(l, "volumes.delete.title")),
         esc(&app.name),
         esc(&t(l, "volumes.delete.warning")),
@@ -364,7 +366,10 @@ pub async fn delete_get(
         return r;
     }
     match load(&st, &cx, id).await {
-        Ok((app, rows)) => delete_page(&cx, &app, &rows, StatusCode::OK, None),
+        Ok((app, rows)) => {
+            let lost = lost_backups(&st.pool, cx.locale, id).await;
+            delete_page(&cx, &app, &rows, &lost, StatusCode::OK, None)
+        }
         Err(r) => r,
     }
 }
@@ -406,7 +411,8 @@ pub async fn delete_post(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let page_with = |status, key| delete_page(&cx, &app, &rows, status, Some(key));
+    let lost = lost_backups(&st.pool, cx.locale, id).await;
+    let page_with = |status, key| delete_page(&cx, &app, &rows, &lost, status, Some(key));
     if f.confirm.trim() != app.name {
         return page_with(StatusCode::UNPROCESSABLE_ENTITY, "volumes.delete.mismatch");
     }
@@ -580,7 +586,7 @@ mod tests {
     }
 
     async fn delete_html(rows: &[VolumeRow]) -> String {
-        let r = delete_page(&cx(), &app(), rows, StatusCode::OK, None);
+        let r = delete_page(&cx(), &app(), rows, "", StatusCode::OK, None);
         let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
         String::from_utf8(b.to_vec()).unwrap()
     }

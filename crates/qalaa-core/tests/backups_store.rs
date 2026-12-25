@@ -161,10 +161,21 @@ async fn a_queued_backup_is_claimed_once_and_a_target_never_has_two_active() {
             .await
             .unwrap()
     );
+    let app = backups::get_target(&pool, target)
+        .await
+        .unwrap()
+        .unwrap()
+        .app_id;
     assert!(
         backups::enqueue_backup_now(&pool, target, user)
             .await
             .unwrap()
+    );
+    // only finished backups count towards what a delete loses, and only this app's
+    assert_eq!(backups::backup_count(&pool, app).await.unwrap(), 1);
+    assert_eq!(
+        backups::backup_count(&pool, Uuid::new_v4()).await.unwrap(),
+        0
     );
 }
 
