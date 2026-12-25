@@ -486,15 +486,10 @@ async fn create_flow(docker: &SshDocker, job: &CreateJob) -> Result<(), Failed> 
     if let Err(x) = docker.db_start(&run).await {
         return Err(match x {
             StartError::VolumeExists => fail("volume_exists", String::new()),
-            StartError::Failed(x) => {
-                let msg = x.to_string();
-                // A name clash means the container is not ours to remove.
-                if !msg.contains("already in use") {
-                    let _ = docker.remove(&container).await;
-                    let _ = docker.db_volume_remove(&job.name).await;
-                }
-                fail("start_failed", msg)
-            }
+            // Nothing is removed here: the error may be a lost connection, with an older
+            // volume of this name still on the server. The start script cleans up after
+            // its own failed `docker run`.
+            StartError::Failed(x) => fail("start_failed", x.to_string()),
         });
     }
     for _ in 0..READY_ATTEMPTS {
