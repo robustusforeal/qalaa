@@ -40,8 +40,9 @@ failed (`interrupted`) and the remaining steps are skipped.
   exact data put the app in maintenance mode first.
 - **Data other than PostgreSQL.** Volumes and MySQL are listed as not copied, and their
   backup targets are switched off after the switch so that backups of empty data cannot
-  replace the good ones. Switch them on again once you have moved the data. An app is
-  deployed without volume mounts, so move that data by hand.
+  replace the good ones. Switch them on again once you have moved the data. The app is
+  deployed with its volume mounts, so it starts with empty volumes on the new server: copy
+  that data by hand. The page lists every volume and asks you to confirm this before the move.
 - **Containers the panel does not manage.** A PostgreSQL target is restored into the container
   of the same name on the new server. If it does not exist there, the restore fails and the app
   stays on the old server.

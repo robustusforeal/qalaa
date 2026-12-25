@@ -72,6 +72,16 @@ pub async fn plan_inputs(pool: &PgPool, server: Uuid) -> Result<Vec<AppIn>, sqlx
                 candidates: by_target.remove(&id).unwrap_or_default(),
             });
     }
+    let volumes: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT v.app_id, v.volume FROM app_volumes v JOIN apps a ON a.id = v.app_id
+          WHERE a.server_id = $1
+            AND NOT EXISTS (SELECT 1 FROM backup_targets t
+                             WHERE t.app_id = v.app_id AND t.volume = v.volume)
+          ORDER BY v.volume",
+    )
+    .bind(server)
+    .fetch_all(pool)
+    .await?;
     apps.iter()
         .map(|r| {
             let id: Uuid = r.try_get("id")?;
@@ -80,6 +90,11 @@ pub async fn plan_inputs(pool: &PgPool, server: Uuid) -> Result<Vec<AppIn>, sqlx
                 name: r.try_get("name")?,
                 is_database: r.try_get("is_db")?,
                 targets: by_app.remove(&id).unwrap_or_default(),
+                volumes: volumes
+                    .iter()
+                    .filter(|(app, _)| *app == id)
+                    .map(|(_, v)| v.clone())
+                    .collect(),
             })
         })
         .collect()

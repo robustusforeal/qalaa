@@ -27,7 +27,7 @@ use super::common::{audit, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{alert, esc, field, form, page, redirect, submit};
-use super::recovery::reachable;
+use super::recovery::{ack_box, reachable};
 use super::restore::{name_matches, owner_gate};
 use super::state::AppState;
 
@@ -50,7 +50,7 @@ pub(super) fn link(l: Locale, app: Uuid, role: Role) -> String {
 
 /// What the move does with each data target, one line each.
 fn data_lines(l: Locale, plan: &PlanApp) -> String {
-    if plan.data.is_empty() {
+    if plan.data.is_empty() && plan.volumes.is_empty() {
         return format!("<p>{}</p>", esc(&t(l, "move.no_data")));
     }
     let items: String = plan
@@ -67,6 +67,13 @@ fn data_lines(l: Locale, plan: &PlanApp) -> String {
                 esc(&what)
             )
         })
+        .chain(plan.volumes.iter().map(|v| {
+            format!(
+                "<li><span class=\"mono\">{}</span>: {}</li>",
+                esc(v),
+                esc(&t(l, "move.data.volume_not_copied"))
+            )
+        }))
         .collect();
     format!("<ul>{items}</ul>")
 }
@@ -116,7 +123,7 @@ fn form_page(
         })
         .collect();
     let inner = format!(
-        "<p><label>{}<br><select name=\"to\">{options}</select></label></p>{}{}",
+        "<p><label>{}<br><select name=\"to\">{options}</select></label></p>{}{}{}",
         esc(&t(l, "recover.to")),
         field(
             l,
@@ -126,6 +133,7 @@ fn form_page(
             "",
             "required maxlength=\"100\" autocomplete=\"off\" dir=\"ltr\"",
         ),
+        ack_box(l, plan.move_leaves_data()),
         submit(l, "move.submit"),
     );
     body.push_str(&form(&path_of(app.id), &cx.csrf, &inner));
@@ -202,6 +210,8 @@ pub struct MoveForm {
     to: String,
     #[serde(default)]
     confirm: String,
+    #[serde(default)]
+    ack: Option<String>,
 }
 
 pub async fn move_post(
@@ -240,6 +250,9 @@ pub async fn move_post(
         )
         .await;
         return again("move.invalid.name");
+    }
+    if plan.move_leaves_data() && f.ack.is_none() {
+        return again("recover.invalid.ack");
     }
     let Some(to) = Uuid::parse_str(f.to.trim())
         .ok()
