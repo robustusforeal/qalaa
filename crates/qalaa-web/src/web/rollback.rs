@@ -22,7 +22,7 @@ use super::apps::short;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::{Job, refused, run_job};
-use super::html::{esc, form, hidden, redirect, submit};
+use super::html::{esc, form, hidden, redirect, submit, time};
 use super::state::AppState;
 
 const TARGETS: i64 = 10;
@@ -83,7 +83,7 @@ fn row(cx: &Ctx, app: &AppRecord, d: &DeploymentRow, can_manage: bool) -> String
     };
     format!(
         "<tr><td>{}</td><td class=\"mono\">{}</td><td>{action}</td></tr>",
-        esc(&d.created_at),
+        time(&d.created_at),
         esc(short(&d.digest)),
     )
 }

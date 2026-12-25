@@ -19,13 +19,13 @@ use uuid::Uuid;
 
 use super::actions;
 use super::backup_worker::now_secs;
-use super::common::{audit, authorize, internal, not_found, who};
+use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    anchored, empty_section, esc, field, form, form_l, hidden, redirect, submit, submit_danger,
-    submit_quiet, textarea,
+    alert, anchored, empty_section, esc, field_err, form, form_l, hidden, page, redirect, submit,
+    submit_danger, submit_quiet, textarea_err, time,
 };
 use super::monitoring::utc_text;
 use super::state::AppState;
@@ -33,7 +33,7 @@ use super::state::AppState;
 /// Runs shown under each job.
 const RUNS_SHOWN: i64 = 5;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct JobForm {
     name: String,
     cron: String,
@@ -72,7 +72,7 @@ fn run_row(l: Locale, r: &RunRow) -> String {
     };
     format!(
         "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{why}{output}</td></tr>",
-        esc(&utc_text(r.created_at)),
+        time(&utc_text(r.created_at)),
         esc(&t(l, &format!("jobs.trigger.{}", r.trigger))),
         status_label(l, &r.status),
         esc(&exit),
@@ -87,12 +87,12 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
             format!(
                 "{} ({})",
                 status_label(l, &r.status),
-                esc(&utc_text(r.finished_at.unwrap_or(r.created_at)))
+                time(&utc_text(r.finished_at.unwrap_or(r.created_at)))
             )
         },
     );
     let next = if j.enabled {
-        esc(&utc_text(j.next_run_at))
+        time(&utc_text(j.next_run_at))
     } else {
         esc(&t(l, "jobs.disabled"))
     };
@@ -191,51 +191,76 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             esc(&t(l, "jobs.col.last")),
         )
     };
-    let add = form_l(
-        l,
-        &format!("/apps/{}/jobs", app.id),
-        &cx.csrf,
-        &format!(
-            "{}{}{}{}{}",
-            field(
-                l,
-                "jobs.field.name",
-                "name",
-                "text",
-                "",
-                "required maxlength=\"64\""
-            ),
-            field(
-                l,
-                "jobs.field.cron",
-                "cron",
-                "text",
-                "",
-                "required maxlength=\"100\" dir=\"ltr\" spellcheck=\"false\" placeholder=\"30 3 * * *\""
-            ),
-            field(
-                l,
-                "jobs.field.timezone",
-                "timezone",
-                "text",
-                "UTC",
-                "maxlength=\"6\" dir=\"ltr\" spellcheck=\"false\" placeholder=\"UTC\""
-            ),
-            textarea(
-                l,
-                "jobs.field.command",
-                "command",
-                "",
-                "required maxlength=\"4000\" dir=\"ltr\" spellcheck=\"false\""
-            ),
-            submit(l, "jobs.add"),
-        ),
-    );
+    let add = add_form(l, &cx.csrf, app.id, &JobForm::default(), None);
     format!(
         "<h2>{title}</h2><p>{}</p>{table}{}",
         esc(&t(l, "jobs.intro")),
         anchored("add-job", &add),
     )
+}
+
+/// The new-job form, filled with `v`. `error` is the key of what was wrong with it, shown
+/// beside the field it is about.
+fn add_form(l: Locale, csrf: &str, app: Uuid, v: &JobForm, error: Option<&str>) -> String {
+    let at = |part: &str| error.filter(|k| k.ends_with(part));
+    let name_err = error.filter(|k| k.ends_with("name") || k.ends_with("duplicate"));
+    let timezone = if error.is_none() {
+        "UTC"
+    } else {
+        v.timezone.as_str()
+    };
+    form_l(
+        l,
+        &format!("/apps/{app}/jobs"),
+        csrf,
+        &format!(
+            "{}{}{}{}{}",
+            field_err(
+                l,
+                "jobs.field.name",
+                "name",
+                "text",
+                &v.name,
+                "required maxlength=\"64\"",
+                name_err
+            ),
+            field_err(
+                l,
+                "jobs.field.cron",
+                "cron",
+                "text",
+                &v.cron,
+                "required maxlength=\"100\" dir=\"ltr\" spellcheck=\"false\" placeholder=\"30 3 * * *\"",
+                at("cron")
+            ),
+            field_err(
+                l,
+                "jobs.field.timezone",
+                "timezone",
+                "text",
+                timezone,
+                "maxlength=\"6\" dir=\"ltr\" spellcheck=\"false\" placeholder=\"UTC\"",
+                at("timezone")
+            ),
+            textarea_err(
+                l,
+                "jobs.field.command",
+                "command",
+                &v.command,
+                "required maxlength=\"4000\" dir=\"ltr\" spellcheck=\"false\"",
+                at("command")
+            ),
+            submit(l, "jobs.add"),
+        ),
+    )
+}
+
+/// A refused new job: the reason and the form again with what was typed.
+fn refused_add(cx: &Ctx, status: StatusCode, app: Uuid, v: &JobForm, key: &str) -> Response {
+    let l = cx.locale;
+    let form = add_form(l, &cx.csrf, app, v, Some(key));
+    let body = format!("{}{form}", alert(l, key));
+    page(l, status, "error.title", &nav(cx), &body)
 }
 
 async fn load_app(st: &AppState, cx: &Ctx, id: Uuid) -> Result<AppRecord, Response> {
@@ -261,14 +286,14 @@ pub async fn add_post(
         Err(r) => return r,
     };
     let input = JobInput {
-        name: f.name,
-        cron: f.cron,
-        timezone: f.timezone,
+        name: f.name.clone(),
+        cron: f.cron.clone(),
+        timezone: f.timezone.clone(),
         command: jobs::normalize_newlines(&f.command),
     };
     let spec = match jobs::validate(&input, now_secs()) {
         Ok(s) => s,
-        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+        Err(k) => return refused_add(&cx, StatusCode::UNPROCESSABLE_ENTITY, id, &f, k),
     };
     if let Err(r) = load_app(&st, &cx, id).await {
         return r;
@@ -294,8 +319,12 @@ pub async fn add_post(
             redirect(&format!("/apps/{id}"))
         }
         Ok(AddOutcome::NoApp) => not_found(cx.locale),
-        Ok(AddOutcome::Duplicate) => refused(&cx, StatusCode::CONFLICT, "jobs.error.duplicate"),
-        Ok(AddOutcome::TooMany) => refused(&cx, StatusCode::CONFLICT, "jobs.error.too_many"),
+        Ok(AddOutcome::Duplicate) => {
+            refused_add(&cx, StatusCode::CONFLICT, id, &f, "jobs.error.duplicate")
+        }
+        Ok(AddOutcome::TooMany) => {
+            refused_add(&cx, StatusCode::CONFLICT, id, &f, "jobs.error.too_many")
+        }
         Err(e) => {
             tracing::error!("adding a job to app {id} failed: {e}");
             internal(cx.locale)

@@ -32,7 +32,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
     alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, page, redirect,
-    submit, submit_danger, submit_quiet,
+    submit, submit_danger, submit_quiet, time,
 };
 use super::s3::S3Store;
 use super::state::AppState;
@@ -283,7 +283,7 @@ fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid], to_targets
             };
             format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{dl}{restore}</td></tr>",
-                esc(&when(b.created_at)),
+                time(&when(b.created_at)),
                 esc(&format!("{} / {}", b.app_name, b.target_name)),
                 esc(&status_text(l, "backups.status", &b.status, b.error_code.as_deref())),
                 esc(&t(l, &format!("backups.trigger.{}", b.trigger))),
@@ -319,7 +319,7 @@ fn drills_table(l: Locale, rows: &[DrillRow], to_targets: bool) -> String {
         .map(|d| {
             format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                esc(&when(d.created_at)),
+                time(&when(d.created_at)),
                 esc(&format!("{} / {}", d.app_name, d.target_name)),
                 esc(&status_text(
                     l,
@@ -1215,7 +1215,7 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             body.push_str(&format!(
                 "<p>{}: {}</p>",
                 esc(&t(l, "backups.audit.next")),
-                esc(&when(s.audit_next_at))
+                time(&when(s.audit_next_at))
             ));
             if let Some(code) = &s.audit_last_error {
                 body.push_str(&format!(
@@ -1241,7 +1241,7 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             .map(|e| {
                 format!(
                     "<tr><td>{}</td><td class=\"mono\">{}-{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                    esc(&when(e.created_at)),
+                    time(&when(e.created_at)),
                     e.first_id,
                     e.last_id,
                     e.row_count,

@@ -29,7 +29,7 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
+    alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit, time,
 };
 use super::monitoring::utc_text;
 use super::ops_worker::run_cleanup;
@@ -127,7 +127,7 @@ fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> String {
             };
             format!(
                 "<tr><td>{}</td><td>{}</td><td>{status}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
-                esc(&utc_text(r.started_at)),
+                time(&utc_text(r.started_at)),
                 esc(&t(l, &format!("jobs.trigger.{}", r.trigger))),
                 esc(&freed),
                 esc(&counts),
@@ -176,7 +176,7 @@ fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
         format!(
             "<p>{}: {}</p>",
             esc(&t(l, "cleanup.schedule.next")),
-            esc(&utc_text(s.next_run_at))
+            time(&utc_text(s.next_run_at))
         )
     });
     format!(

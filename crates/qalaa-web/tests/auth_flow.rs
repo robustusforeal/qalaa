@@ -938,6 +938,13 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.body.contains("name=\"confirm\""));
     assert!(usable(&e).await);
+    // A page answering a post switches language on the page the form was on.
+    assert!(r.body.contains(&format!("action=\"/users/{ada}/disable\"")));
+    assert!(
+        r.body
+            .contains("<form method=\"get\" action=\"/users\" class=\"lang\">")
+    );
+    assert_eq!(owner.get("/users?lang=en").await.status, StatusCode::OK);
     for id in [ada, bob] {
         let r = owner
             .post(&format!("/users/{id}/disable"), &[("confirm", "yes")])

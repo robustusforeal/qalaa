@@ -22,7 +22,7 @@ use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
     alert, anchored, empty_section, esc, field, form, form_l, hidden, page, redirect, submit,
-    submit_danger, textarea,
+    submit_danger, textarea, time,
 };
 use super::state::AppState;
 
@@ -74,7 +74,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
                 "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{del}</td></tr>",
                 esc(n),
                 esc(&t(l, "secrets.set")),
-                esc(changed.get(n).map_or("-", String::as_str)),
+                time(changed.get(n).map_or("-", String::as_str)),
             )
         })
         .collect();

@@ -27,7 +27,7 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Authed;
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
+use super::html::{alert, esc, field, form, hidden, page, redirect, submit, time};
 use super::monitoring::utc_text;
 use super::restore::{name_matches, owner_gate};
 use super::servers::docker_of;
@@ -82,7 +82,7 @@ fn past_list(l: Locale, past: &[Recovery]) -> String {
             format!(
                 "<li><a href=\"/recoveries/{}\">{}</a> ({} {})</li>",
                 r.id,
-                esc(&utc_text(r.created_at)),
+                time(&utc_text(r.created_at)),
                 esc(&t(l, "recover.to")),
                 esc(&r.to_server_name),
             )
@@ -290,7 +290,7 @@ fn plan_page(
         esc(&t(l, "recover.to")),
         esc(&to.name),
         esc(&t(l, "recover.point")),
-        esc(&utc_text(point)),
+        time(&utc_text(point)),
     );
     if plan.is_empty() {
         body.push_str(&alert(l, "recover.no_apps"));
@@ -557,11 +557,11 @@ pub async fn status_get(
         esc(&t(l, "recover.to")),
         esc(&rec.to_server_name),
         esc(&t(l, "recover.point")),
-        esc(&utc_text(rec.point)),
+        time(&utc_text(rec.point)),
         esc(&t(l, "restore.started")),
-        esc(&utc_text(rec.created_at)),
+        time(&utc_text(rec.created_at)),
         esc(&t(l, "restore.finished")),
-        esc(&rec.finished_at.map_or_else(|| "-".to_owned(), utc_text)),
+        time(&rec.finished_at.map_or_else(|| "-".to_owned(), utc_text)),
         esc(&t(l, "restore.status")),
         esc(&t(l, &format!("recover.state.{}", rec.status))),
     );

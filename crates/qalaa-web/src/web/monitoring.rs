@@ -23,7 +23,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, err_attrs, err_msg, esc, form, hidden, page, redirect, submit, submit_danger,
+    alert, err_attrs, err_msg, esc, form, hidden, page, redirect, submit, submit_danger, time,
 };
 use super::sparkline::sparkline;
 use super::state::AppState;
@@ -808,7 +808,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
                 "monitoring.event.resolved"
             };
             body.push_str(&row(&[
-                format!("<span dir=\"ltr\">{}</span>", esc(&utc_text(r.at))),
+                time(&utc_text(r.at)),
                 esc(&t(l, event)),
                 esc(&t(l, &format!("metric.{}", r.metric))),
                 format!("<code>{}</code>", esc(&r.label)),

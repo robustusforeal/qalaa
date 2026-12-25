@@ -29,7 +29,7 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{
     alert, empty_state, err_if, esc, field, field_err, form, hidden, page, redirect, submit,
-    textarea,
+    textarea, time,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -773,7 +773,7 @@ pub async fn detail_get(
                 .unwrap_or_default();
             format!(
                 "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}{badge}</td><td>{why}{scan_note}</td></tr>",
-                esc(&d.created_at),
+                time(&d.created_at),
                 esc(short(&d.digest)),
                 status_label(l, d.status),
             )

@@ -24,7 +24,7 @@ use super::alerts_page::shown_address;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, err_if, esc, field_err, form, page, redirect};
+use super::html::{alert, err_if, esc, field_err, form, page, redirect, time};
 use super::monitor_notify::{SystemResolver, new_secret_hex, post_json_status};
 use super::monitoring::utc_text;
 use super::state::AppState;
@@ -295,7 +295,7 @@ fn deliveries_block(l: Locale, cx: &Ctx, rows: &[DeliveryRow]) -> String {
         };
         out.push_str(&format!(
             "<tr><td>{}</td><td><code dir=\"ltr\">{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{again}</td></tr>",
-            esc(&utc_text(r.at)),
+            time(&utc_text(r.at)),
             esc(&shown_address(&r.url)),
             esc(&event_name(l, &r.event)),
             esc(&t(l, &format!("hooks.status.{}", r.status))),

@@ -30,7 +30,7 @@ use super::actions;
 use super::auth::{check_second_factor, ip_key, refund, reserve};
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::{Authed, Ctx, origin_ok};
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit};
+use super::html::{alert, esc, field, form, hidden, page, redirect, submit, time};
 use super::monitoring::utc_text;
 use super::servers::docker_of;
 use super::state::AppState;
@@ -338,11 +338,13 @@ pub async fn terminal_get(
     }
     let body = format!(
         "<p class=\"banner\" role=\"status\">{banner}</p>\
-         <pre id=\"term\" tabindex=\"0\" aria-label=\"{label}\" data-ws=\"/terminal/{sid}/{name}/ws\" \
+         <pre id=\"term\" tabindex=\"0\" aria-label=\"{label}\" aria-describedby=\"term-help\" data-ws=\"/terminal/{sid}/{name}/ws\" \
          data-csrf=\"{csrf}\" data-closed=\"{closed}\"></pre>\
+         <p id=\"term-help\" class=\"muted\" tabindex=\"-1\">{help}</p>\
          <script src=\"/terminal/term.js\"></script>",
         banner = esc(&t(l, "terminal.banner")),
         label = esc(&t(l, "terminal.label")),
+        help = esc(&t(l, "terminal.keys_help")),
         name = esc(&name),
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "terminal.closed")),
@@ -754,7 +756,7 @@ pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<C
             body.push_str(&format!(
                 "<tr><td><span dir=\"ltr\">{}</span></td><td>{}</td><td>{}</td><td><code>{}</code></td>\
                  <td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{replay}</td></tr>",
-                esc(&utc_text(r.started_at)),
+                time(&utc_text(r.started_at)),
                 esc(&r.username),
                 esc(&r.server_name),
                 esc(&r.container),
@@ -799,7 +801,7 @@ pub async fn replay_get(
         esc(&row.server_name),
         esc(&row.container),
         esc(&row.username),
-        esc(&utc_text(row.started_at)),
+        time(&utc_text(row.started_at)),
         esc(&t(l, "terminal.download")),
         label = esc(&t(l, "terminal.label")),
         closed = esc(&t(l, "terminal.replay.end")),

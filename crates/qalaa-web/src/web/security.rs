@@ -18,7 +18,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, form, page, redirect, submit};
+use super::html::{alert, esc, form, page, redirect, submit, time};
 use super::monitoring::utc_text;
 use super::ops_worker::check_security;
 use super::state::AppState;
@@ -75,7 +75,7 @@ pub async fn get(
         }
     };
     let last = stored.iter().map(|s| s.checked_at).max();
-    let when = last.map_or_else(|| esc(&t(l, "security.never")), |at| esc(&utc_text(at)));
+    let when = last.map_or_else(|| esc(&t(l, "security.never")), |at| time(&utc_text(at)));
     let run = if policy::allowed(a.info.role, Action::ManageServers) {
         form(
             &format!("/servers/{id}/security/run"),

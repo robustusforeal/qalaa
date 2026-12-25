@@ -475,6 +475,27 @@ async fn the_terminal_pages_wait_for_a_confirmation_and_then_open() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
+    // The page says how to leave the terminal by keyboard, and ties the text to it.
+    let tag = Uuid::new_v4().simple().to_string();
+    let server: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO servers (name, host, ssh_user, host_key_fingerprint, ssh_key_path) \
+         VALUES ('term-{tag}', '203.0.113.9', 'deploy', 'SHA256:x', '/k') RETURNING id"
+    )))
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let (s, html) = f
+        .get(Role::Owner, &format!("/terminal/{server}/web-1"))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("aria-describedby=\"term-help\"") && html.contains("id=\"term-help\""));
+    assert!(html.contains("Press Ctrl+M to leave the terminal"));
+    sqlx::query("DELETE FROM servers WHERE id = $1")
+        .bind(server)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
     // Five minutes later (made so by moving the stored time back) it asks again.
     sqlx::query(
         "UPDATE sessions SET reauth_at = now() - interval '301 seconds' WHERE id_hash = $1",

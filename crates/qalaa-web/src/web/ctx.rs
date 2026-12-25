@@ -14,8 +14,8 @@ use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store::{self, SessionInfo};
 
 use super::actions;
-use super::common::{audit, who};
-use super::html::{esc, page};
+use super::common::{audit, parent_page, who};
+use super::html::{BACK, esc, page};
 use super::state::AppState;
 
 pub const SESSION_COOKIE: &str = "qalaa_session";
@@ -42,7 +42,11 @@ pub struct Ctx {
 
 #[derive(Clone, Default)]
 pub struct Side {
+    /// The GET page this answer belongs to: the request path, or for a post the page its form
+    /// is on. The language switcher and the sidebar use it.
     pub path: String,
+    /// The path a post was sent to; the confirm step sends it there again.
+    pub action: String,
     /// The query pairs of the request without `lang`, so the language form can keep them.
     pub query: Vec<(String, String)>,
     pub setup_left: usize,
@@ -387,7 +391,8 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
     };
 
     let mut confirmed = false;
-    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+    let posted = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if posted {
         if !origin_ok(req.headers()) {
             let path = req.uri().path();
             return refused_post(locale, req.headers(), path, session.is_some());
@@ -408,8 +413,17 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
 
     let side = Side {
         confirmed,
-        path: req.uri().path().to_owned(),
-        query: query_without_lang(req.uri().query()),
+        path: if posted {
+            parent_page(req.uri().path())
+        } else {
+            req.uri().path().to_owned()
+        },
+        query: if posted {
+            Vec::new()
+        } else {
+            query_without_lang(req.uri().query())
+        },
+        action: req.uri().path().to_owned(),
         setup_left: match &session {
             Some(a) if a.info.stage == store::Stage::Full => {
                 super::home::setup_left(&st.pool).await.unwrap_or_else(|e| {
@@ -427,7 +441,12 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         ip,
         side,
     });
-    let mut resp = next.run(req).await;
+    let mut resp = if posted {
+        let back = parent_page(req.uri().path());
+        BACK.scope(back, next.run(req)).await
+    } else {
+        next.run(req).await
+    };
     if new_csrf_cookie {
         add_cookie(
             &mut resp,

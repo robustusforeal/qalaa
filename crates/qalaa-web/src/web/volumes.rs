@@ -25,14 +25,16 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, hidden, page, redirect, submit, submit_danger};
+use super::html::{
+    alert, esc, field, field_err, form, hidden, page, redirect, submit, submit_danger,
+};
 use super::servers::docker_of;
 use super::state::AppState;
 
 /// How long the app page waits for the sizes before showing "unknown".
 const SIZE_WAIT: Duration = Duration::from_secs(5);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct AddForm {
     name: String,
     path: String,
@@ -93,28 +95,40 @@ fn rows_html(
     )
 }
 
-fn add_form(l: Locale, app: &AppRecord, csrf: &str) -> String {
+fn add_form(l: Locale, app: Uuid, csrf: &str, v: &AddForm, error: Option<&str>) -> String {
+    let path_err = error.filter(|k| k.contains("path") || k.ends_with("taken"));
+    let name_err = error.filter(|k| k.ends_with("name") || k.ends_with("taken"));
     let inner = format!(
         "{}{}{}",
-        field(
+        field_err(
             l,
             "volumes.add.name",
             "name",
             "text",
-            "",
-            "required maxlength=\"30\" dir=\"ltr\" spellcheck=\"false\" autocomplete=\"off\""
+            &v.name,
+            "required maxlength=\"30\" dir=\"ltr\" spellcheck=\"false\" autocomplete=\"off\"",
+            name_err
         ),
-        field(
+        field_err(
             l,
             "volumes.add.path",
             "path",
             "text",
-            "",
-            "required maxlength=\"200\" dir=\"ltr\" spellcheck=\"false\" autocomplete=\"off\""
+            &v.path,
+            "required maxlength=\"200\" dir=\"ltr\" spellcheck=\"false\" autocomplete=\"off\"",
+            path_err
         ),
         submit(l, "volumes.add.submit"),
     );
-    form(&format!("/apps/{}/volumes", app.id), csrf, &inner)
+    form(&format!("/apps/{app}/volumes"), csrf, &inner)
+}
+
+/// A refused new volume: the reason and the form again with what was typed.
+fn refused_add(cx: &Ctx, status: StatusCode, app: Uuid, v: &AddForm, key: &str) -> Response {
+    let l = cx.locale;
+    let form = add_form(l, app, &cx.csrf, v, Some(key));
+    let body = format!("{}{form}", alert(l, key));
+    page(l, status, "error.title", &nav(cx), &body)
 }
 
 /// The sizes from the app's server, or None when it does not answer in time.
@@ -159,7 +173,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
     let manage = if can_manage {
         format!(
             "{}<p><a href=\"/apps/{}/delete\">{}</a></p>",
-            add_form(l, app, &cx.csrf),
+            add_form(l, app.id, &cx.csrf, &AddForm::default(), None),
             app.id,
             esc(&t(l, "volumes.delete_link")),
         )
@@ -185,11 +199,11 @@ pub async fn add_post(
     };
     let name = match parse_volume_name(f.name.trim()) {
         Ok(n) => n,
-        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+        Err(k) => return refused_add(&cx, StatusCode::UNPROCESSABLE_ENTITY, id, &f, k),
     };
     let path = match parse_mount_path(f.path.trim()) {
         Ok(p) => p,
-        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+        Err(k) => return refused_add(&cx, StatusCode::UNPROCESSABLE_ENTITY, id, &f, k),
     };
     match volumes_store::add(&st.pool, id, &name, &path).await {
         Ok(AddOutcome::Added) => {
@@ -204,13 +218,19 @@ pub async fn add_post(
             .await;
             redirect(&format!("/apps/{id}"))
         }
-        Ok(AddOutcome::Taken) => refused(&cx, StatusCode::CONFLICT, "volumes.conflict.taken"),
-        Ok(AddOutcome::Overlap) => refused(
+        Ok(AddOutcome::Taken) => {
+            refused_add(&cx, StatusCode::CONFLICT, id, &f, "volumes.conflict.taken")
+        }
+        Ok(AddOutcome::Overlap) => refused_add(
             &cx,
             StatusCode::UNPROCESSABLE_ENTITY,
+            id,
+            &f,
             "volumes.invalid.path_overlap",
         ),
-        Ok(AddOutcome::Limit) => refused(&cx, StatusCode::CONFLICT, "volumes.conflict.limit"),
+        Ok(AddOutcome::Limit) => {
+            refused_add(&cx, StatusCode::CONFLICT, id, &f, "volumes.conflict.limit")
+        }
         Ok(AddOutcome::NoApp) => not_found(cx.locale),
         Err(e) => {
             tracing::error!("add volume failed: {e}");

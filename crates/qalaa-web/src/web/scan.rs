@@ -24,7 +24,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, form, redirect, submit};
+use super::html::{alert, esc, form, redirect, submit, time};
 use super::state::AppState;
 
 /// Findings listed on the page. The rest are counted.
@@ -141,7 +141,7 @@ fn latest(l: Locale, s: &StoredScan) -> String {
     format!(
         "<h3>{}</h3><p>{}: {}</p><p>{}</p>{note}{}",
         esc(&t(l, "scan.latest")),
-        esc(&s.scanned),
+        time(&s.scanned),
         esc(&t(l, s.status.label_key())),
         counts_line(l, s),
         findings_table(l, s),

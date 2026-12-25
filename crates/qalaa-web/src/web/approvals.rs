@@ -27,7 +27,7 @@ use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::deploy::{Job, refused, run_job};
-use super::html::{alert, esc, field, form, redirect, submit};
+use super::html::{alert, esc, field, form, redirect, submit, time};
 use super::monitoring::utc_text;
 use super::state::AppState;
 
@@ -158,7 +158,7 @@ fn pending_box(cx: &Ctx, app: &AppRecord, p: &Approval, me: Uuid, can_manage: bo
         esc(&t(l, "gate.requested_by")),
         esc(&p.requested_by_name),
         esc(&t(l, "gate.expires")),
-        esc(&utc_text(p.expires_at)),
+        time(&utc_text(p.expires_at)),
     );
     if !can_manage {
         return out;

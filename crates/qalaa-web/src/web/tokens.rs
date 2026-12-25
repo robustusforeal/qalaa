@@ -21,6 +21,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
     alert, anchored, empty_state, esc, field, form, form_l, page, redirect, submit, submit_danger,
+    time,
 };
 use super::state::AppState;
 
@@ -110,13 +111,13 @@ fn row(l: Locale, cx: &Ctx, item: &TokenItem) -> String {
         esc(&t(l, &format!("role.{}", item.role.as_str()))),
         esc(api_token::PREFIX),
         esc(&item.hint),
-        esc(&item.created_at),
+        time(&item.created_at),
         item.expires_at
             .as_deref()
-            .map_or_else(|| esc(&t(l, "tokens.never")), esc),
+            .map_or_else(|| esc(&t(l, "tokens.never")), time),
         item.last_used_at
             .as_deref()
-            .map_or_else(|| esc(&t(l, "tokens.unused")), esc),
+            .map_or_else(|| esc(&t(l, "tokens.unused")), time),
     )
 }
 
