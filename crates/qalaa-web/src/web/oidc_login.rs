@@ -12,7 +12,7 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::i18n::t;
 use qalaa_core::oidc::flow::{FLOW_TTL_SECS, Flow};
-use qalaa_core::oidc::rules::{Decision, Existing, decide};
+use qalaa_core::oidc::rules::{Decision, Existing, decide, resolve_role};
 use qalaa_core::oidc::store::{self, Login};
 use qalaa_core::oidc::token::{Expect, Identity, parse_jwks, verify_id_token};
 use qalaa_core::oidc::{Endpoints, TokenAuth, discovery_url, parse_discovery};
@@ -244,10 +244,38 @@ async fn resolve_user(
         })?;
     match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
         Decision::Refuse(why) => Err(why.code()),
-        Decision::SignIn(uid) => Ok((
-            uid,
-            existing.map_or(Role::Viewer, |Existing { role, .. }| role),
-        )),
+        Decision::SignIn(uid) => {
+            let old = existing.map_or(Role::Viewer, |Existing { role, .. }| role);
+            let rules = login.stored.rules();
+            // With no group rules there is nothing to stay in step with.
+            if !login.stored.sync_roles || rules.groups.is_empty() {
+                return Ok((uid, old));
+            }
+            let role = resolve_role(&rules, &id.groups);
+            if role == old {
+                return Ok((uid, old));
+            }
+            // Ends the sessions of the old role; API tokens follow their owner's role.
+            let changed = qalaa_core::store::set_role(&st.pool, uid, role)
+                .await
+                .map_err(|e| {
+                    tracing::error!("oidc role update failed: {e}");
+                    "database_error"
+                })?;
+            if !changed {
+                return Err("role_update_failed");
+            }
+            audit(
+                st,
+                Some((uid, role)),
+                actions::ROLE_CHANGE,
+                &format!("user:{uid}"),
+                Outcome::Success,
+                serde_json::json!({ "from": old.as_str(), "role": role.as_str(), "source": "oidc" }),
+            )
+            .await;
+            Ok((uid, role))
+        }
         Decision::Create(role) => {
             let created = store::create_user(&st.pool, &id.email, role)
                 .await

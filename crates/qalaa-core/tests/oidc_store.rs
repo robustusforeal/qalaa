@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 fn input(secret: &str) -> SettingsInput {
     SettingsInput {
+        sync_roles: false,
         enabled: true,
         issuer: "https://login.example.com".into(),
         client_id: "client-1".into(),

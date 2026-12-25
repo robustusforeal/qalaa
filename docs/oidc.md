@@ -11,7 +11,7 @@ Staff can sign in with their company account from any OpenID Connect provider, f
    - **Scopes.** Default `openid email profile`; `openid` is required; at most 20 scopes and at most 200 characters in total. Add the scope your provider needs to release groups, if you map groups.
    - **Groups claim.** Name of the claim that lists the user's groups (default `groups`).
    - **Allowed email domains.** One per line, `corp.example:on` or `corp.example:off` (off when omitted). A domain that is not listed cannot sign in at all. `on` is auto-join: an unknown user of that domain is created at the first sign-in.
-   - **Default role** for created users (`admin` or `viewer`) and an optional **group to role** list, one `group=role` per line. The best role among the user's groups wins (admin over viewer); no match gives the default.
+   - **Default role** for created users (`admin` or `viewer`) and an optional **group to role** list, one `group=role` per line. The best role among the user's groups wins (admin over viewer); no match gives the default. **Keep roles in step with groups** (off by default) applies the same rule to existing users at every company sign-in: a changed role ends their other sessions and is audited (`user.role_change`), and their API tokens never exceed the new role. It does nothing without a group rule, never touches the Owner, and a sign-in whose token carries no groups gets the default role. A role changed by hand is overwritten at the next company sign-in.
 3. Switch it on. The login page now shows **Sign in with company account**.
 
 To let an existing local user sign in this way, the Owner sets that user's email on the Users page. The email links the two accounts; an address belongs to one user only.
@@ -45,7 +45,7 @@ The signature primitives are `ring`'s; nothing is hand written.
 ## Not included
 
 - Single logout or back-channel logout; the provider's session is not touched when a panel session ends.
-- Changing the role of an existing user from groups at later sign-ins; groups are read only when a user is created.
+- Changing a role between sign-ins: a user removed from a group keeps the old role until they sign in again. Disable the account to cut access at once.
 - Refresh tokens and the access token: only the ID token is used.
 - A provider that sits on a private address.
 

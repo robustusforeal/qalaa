@@ -24,6 +24,7 @@ pub struct Stored {
     pub default_role: Role,
     pub domains: Vec<DomainRule>,
     pub groups: Vec<GroupRule>,
+    pub sync_roles: bool,
 }
 
 impl Stored {
@@ -59,7 +60,8 @@ fn role_col(r: &sqlx::postgres::PgRow, col: &str) -> Result<Role, sqlx::Error> {
 
 pub async fn load(pool: &PgPool) -> Result<Option<Stored>, sqlx::Error> {
     let Some(r) = sqlx::query(
-        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role
+        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role,
+                sync_roles
            FROM oidc_settings WHERE singleton",
     )
     .fetch_optional(pool)
@@ -103,6 +105,7 @@ async fn stored_from(pool: &PgPool, r: &sqlx::postgres::PgRow) -> Result<Stored,
         default_role: role_col(r, "default_role")?,
         domains,
         groups,
+        sync_roles: r.try_get("sync_roles")?,
     })
 }
 
@@ -121,7 +124,8 @@ pub async fn load_login(pool: &PgPool, vault: &SecretBox) -> Result<Option<Login
     // One row holds issuer, client id and sealed secret, so a settings change in between
     // cannot pair a new secret with the old issuer.
     let Some(r) = sqlx::query(
-        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role, client_secret_enc
+        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role, client_secret_enc,
+                sync_roles
            FROM oidc_settings WHERE singleton AND enabled",
     )
     .fetch_optional(pool)
@@ -155,11 +159,12 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
                 .map_err(|_| SaveError::Seal)?;
             common(
                 "INSERT INTO oidc_settings (singleton, enabled, issuer, client_id, client_secret_enc,
-                                            scopes, groups_claim, default_role)
-                 VALUES (true, $1, $2, $3, $4, $5, $6, $7)
+                                            scopes, groups_claim, default_role, sync_roles)
+                 VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8)
                  ON CONFLICT (singleton) DO UPDATE SET
                    enabled = $1, issuer = $2, client_id = $3, client_secret_enc = $4,
-                   scopes = $5, groups_claim = $6, default_role = $7, updated_at = now()",
+                   scopes = $5, groups_claim = $6, default_role = $7, sync_roles = $8,
+                   updated_at = now()",
             )
             .bind(s.enabled)
             .bind(&s.issuer)
@@ -168,13 +173,15 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
             .bind(&s.scopes)
             .bind(&s.groups_claim)
             .bind(s.default_role.as_str())
+            .bind(s.sync_roles)
             .execute(&mut *tx)
             .await?
             .rows_affected()
         }
         None => common(
             "UPDATE oidc_settings SET enabled = $1, issuer = $2, client_id = $3, scopes = $4,
-                        groups_claim = $5, default_role = $6, updated_at = now()
+                        groups_claim = $5, default_role = $6, sync_roles = $7,
+                        updated_at = now()
                   WHERE singleton",
         )
         .bind(s.enabled)
@@ -183,6 +190,7 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
         .bind(&s.scopes)
         .bind(&s.groups_claim)
         .bind(s.default_role.as_str())
+        .bind(s.sync_roles)
         .execute(&mut *tx)
         .await?
         .rows_affected(),
