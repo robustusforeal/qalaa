@@ -34,7 +34,7 @@ pub fn ask(
         esc(&t(l, action)),
         esc(name),
         esc(&t(l, effect)),
-        form(&cx.side.path, &cx.csrf, &inner),
+        form(&cx.side.action, &cx.csrf, &inner),
         esc(back),
         esc(&t(l, "confirm.cancel")),
     );
