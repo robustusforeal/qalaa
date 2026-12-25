@@ -9,7 +9,7 @@ Adding and changing a domain needs the Owner or Admin role (`ManageApps`, see [r
 1. **The proxy is running on the app server.** The panel does not start it for you. Follow [install.md](install.md#the-proxy-image) (`scripts/proxy-update.sh`).
 2. **Ports 80 and 443 are open** on the app server, from the internet. The proxy needs port 80 to prove to the certificate authority that you own the name (HTTP-01 challenge), and port 443 for visitors. See [ports.md](ports.md).
 3. **The ACME settings are set** in `~/.qalaa/proxy.env` on the app server: `QALAA_ACME_TOS_AGREED=1` is required, `QALAA_ACME_EMAIL` is optional. Without the agreement no certificate is requested. Every variable is in [configuration.md](configuration.md#proxy-qalaa-proxy). While you test, point `QALAA_ACME_DIRECTORY` at the Let's Encrypt staging directory, so a mistake does not use up the production limits.
-4. **The DNS record exists.** Create an `A` record (and `AAAA` if the server has IPv6) for the domain that points at the address of the app server, the same host you entered under **Add a server**.
+4. **The DNS record exists.** Create an `A` record (and `AAAA` if the server has IPv6) for the domain that points at the address of the app server, the same host you entered under **Add a server**. The panel can create it for you: see [dns.md](dns.md).
 
 ## Add a domain
 
