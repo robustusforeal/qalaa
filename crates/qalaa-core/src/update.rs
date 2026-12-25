@@ -22,12 +22,14 @@ pub const DEFAULT_RELEASES_URL: &str =
 pub const NOTES_LIMIT: usize = 8000;
 
 /// Result codes the script writes. Each has a text in the catalogs.
-pub const RESULT_CODES: [&str; 12] = [
+pub const RESULT_CODES: [&str; 14] = [
     "ok",
     "backup_failed",
     "download_failed",
     "checksum_missing",
     "checksum_mismatch",
+    "cosign_missing",
+    "signature_mismatch",
     "unpack_failed",
     "install_failed",
     "health_failed_rolled_back",
@@ -286,6 +288,8 @@ pub struct Outcome {
     pub code: String,
     /// The database dump taken before the update; empty when none was made.
     pub backup: String,
+    /// `verified` or `not_checked`; empty when the run stopped before the signature step.
+    pub signature: String,
     pub finished: String,
 }
 
@@ -294,6 +298,7 @@ pub struct Outcome {
 pub fn parse_result(text: &str) -> Option<Outcome> {
     let (mut id, mut status, mut version) = (None, None, None);
     let (mut code, mut backup, mut finished) = (String::new(), String::new(), String::new());
+    let mut signature = String::new();
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
             continue;
@@ -311,6 +316,7 @@ pub fn parse_result(text: &str) -> Option<Outcome> {
             "version" => version = Version::parse(v).map(|_| v.to_owned()),
             "code" => code = v.to_owned(),
             "backup" => backup = v.chars().filter(|c| !c.is_control()).take(300).collect(),
+            "signature" if matches!(v, "verified" | "not_checked") => v.clone_into(&mut signature),
             "finished" => finished = v.chars().filter(char::is_ascii_graphic).take(32).collect(),
             _ => {}
         }
@@ -324,6 +330,7 @@ pub fn parse_result(text: &str) -> Option<Outcome> {
         version: version?,
         code,
         backup,
+        signature,
         finished,
     })
 }
@@ -536,6 +543,13 @@ mod tests {
         assert_eq!(o.backup, "/var/lib/qalaa/update/backups/x");
         let odd = format!("id={id}\nstatus=succeeded\nversion=0.3.0\ncode=whatever\n");
         assert_eq!(parse_result(&odd).unwrap().code, "unknown");
+        let signed = |v: &str| {
+            parse_result(&format!("{text}signature={v}\n"))
+                .unwrap()
+                .signature
+        };
+        assert_eq!(signed("not_checked"), "not_checked");
+        assert_eq!(signed("<b>"), "");
         for bad in [
             String::new(),
             "status=succeeded\nversion=0.3.0\n".to_owned(),

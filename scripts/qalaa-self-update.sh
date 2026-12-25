@@ -7,6 +7,7 @@
 #   sh scripts/qalaa-self-update.sh
 #
 # Settings (environment, all optional):
+#   QALAA_REQUIRE_COSIGN     1: refuse to update when cosign is not installed
 #   QALAA_UPDATE_DIR         where the panel writes "request"      (/var/lib/qalaa/update)
 #   QALAA_UPDATE_RESULT_DIR  root-owned: "result", "backups"       (/var/lib/qalaa-update)
 #   QALAA_ENV_FILE           the panel's environment file          (/etc/qalaa/qalaa.env)
@@ -27,6 +28,7 @@ NIL_ID=00000000-0000-0000-0000-000000000000
 ID=$NIL_ID
 VERSION=0.0.0
 BACKUP=""
+SIGNATURE=""
 WORK=""
 ACTIVE=0
 PREV=""
@@ -41,8 +43,8 @@ trap cleanup EXIT
 write_result() {
   tmp="$OUT_DIR/result-new"
   rm -f "$tmp"
-  printf 'id=%s\nstatus=%s\nversion=%s\ncode=%s\nbackup=%s\nfinished=%s\n' \
-    "$ID" "$1" "$VERSION" "$2" "$BACKUP" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+  printf 'id=%s\nstatus=%s\nversion=%s\ncode=%s\nbackup=%s\nsignature=%s\nfinished=%s\n' \
+    "$ID" "$1" "$VERSION" "$2" "$BACKUP" "$SIGNATURE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
   chmod 644 "$tmp"
   mv -f "$tmp" "$OUT_DIR/result"
 }
@@ -261,6 +263,10 @@ if [ "$CURRENT" = "$VERSION" ]; then
   fail not_newer
 fi
 
+if [ "${QALAA_REQUIRE_COSIGN:-0}" = "1" ] && ! command -v cosign >/dev/null 2>&1; then
+  fail cosign_missing
+fi
+
 # 1. back up the database before anything else changes
 DB_URL="$(env_value QALAA_DATABASE_URL)"
 if [ -z "$DB_URL" ]; then
@@ -283,6 +289,21 @@ curl -fsSL --proto '=https' --tlsv1.2 --max-time 600 -o "$WORK/archive" \
   "$BASE/$REQ_TAG/$EXPECTED_ASSET" || fail download_failed
 curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$WORK/sums" \
   "$BASE/$REQ_TAG/SHA256SUMS" || fail download_failed
+# The signature proves the list came from this repository's release workflow for this tag.
+# HOME: systemd gives a system service none, and cosign keeps its trust root under it.
+if command -v cosign >/dev/null 2>&1; then
+  curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$WORK/sums.sigstore.json" \
+    "$BASE/$REQ_TAG/SHA256SUMS.sigstore.json" || fail download_failed
+  HOME="$WORK" cosign verify-blob \
+    --bundle "$WORK/sums.sigstore.json" \
+    --certificate-identity "https://github.com/robustusforeal/qalaa/.github/workflows/release.yml@refs/tags/$REQ_TAG" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+    "$WORK/sums" >/dev/null 2>&1 || fail signature_mismatch
+  SIGNATURE=verified
+else
+  SIGNATURE=not_checked
+  echo "WARNING: cosign is not installed, so the release signature was NOT checked." >&2
+fi
 LISTED="$(awk -v f="$EXPECTED_ASSET" '$2 == f || $2 == "*" f {print $1; exit}' "$WORK/sums")"
 [ -n "$LISTED" ] || fail checksum_missing
 ACTUAL="$(sha256sum "$WORK/archive" | awk '{print $1}')"

@@ -1637,6 +1637,11 @@ update.code.not_newer
 update.code.request_invalid
 update.code.busy
 update.code.unknown
+update.code.cosign_missing
+update.code.signature_mismatch
+update.last.signature
+update.signature.verified
+update.signature.not_checked
 scan.title
 scan.intro
 scan.no_scanner

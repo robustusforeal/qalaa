@@ -112,6 +112,7 @@ const DYNAMIC_PREFIXES: &[&str] = &[
     "sessions.",
     "template.",
     "update.code.",
+    "update.signature.",
     "usage.range.",
 ];
 

@@ -34,6 +34,10 @@ systemd runs as root on the host does the work.
    If the backup fails, nothing else happens.
 3. Downloads the archive and `SHA256SUMS` from the GitHub release of that tag over `https`,
    and refuses the archive unless its sha256 equals both the request and the release list.
+   When `cosign` is installed it also checks the signature of `SHA256SUMS` against the release
+   workflow of that tag and stops if that fails. Without `cosign` the update goes on and the
+   page says the signature was not checked; set `QALAA_REQUIRE_COSIGN=1` in
+   `/etc/qalaa/update.env` to refuse instead.
 4. Unpacks it, runs the new `qalaa-web --version` and checks it names the requested version.
 5. Keeps the old `qalaa-web` and `qalaa-proxy`, then replaces them with an atomic rename each.
 6. Restarts the `qalaa` unit and polls `qalaa-web --healthcheck` (the `/healthz` route) for up
