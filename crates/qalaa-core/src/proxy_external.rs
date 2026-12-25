@@ -86,6 +86,7 @@ fn has_access_rules(r: &Route) -> bool {
         || !r.block.is_empty()
         || r.hsts.is_some()
         || r.redirect.is_some()
+        || r.canary.is_some()
 }
 
 fn sorted(cfg: &RouteConfig) -> Vec<&Route> {

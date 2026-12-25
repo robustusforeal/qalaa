@@ -7,11 +7,14 @@
 //! written beside it and compared byte for byte.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::proxy_config::{CONFIG_PATH, ConfigError, Drift, RouteConfig, drift, sha256_hex};
+use crate::proxy_config::{
+    CONFIG_PATH, ConfigError, Drift, LOADED_PATH, RouteConfig, drift, sha256_hex,
+};
 use crate::proxy_external::{ReverseProxy, first_unsupported};
 use crate::proxy_store::{self as store, ConfigRow};
 use crate::runtime::{Runtime, RuntimeError};
@@ -97,6 +100,27 @@ async fn restore<R: Runtime>(rt: &R, prev: &ConfigRow, mode: ReverseProxy, entry
     {
         let _ = rt.write_file(path, text.as_bytes()).await;
     }
+}
+
+/// Whether the running proxy took over the route file with this hash. A file on the server
+/// is not proof: a proxy that cannot read it keeps its old routes and says so only in its
+/// own log. A proxy from before rollouts never writes the answer at all.
+pub async fn confirm_loaded<R: Runtime>(
+    rt: &R,
+    sha256: &str,
+    attempts: u32,
+    pause: Duration,
+) -> Result<bool, RuntimeError> {
+    for n in 0..attempts {
+        if n > 0 {
+            tokio::time::sleep(pause).await;
+        }
+        let loaded = rt.read_file(LOADED_PATH).await?;
+        if loaded.is_some_and(|l| l.trim() == sha256) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `overrides` maps an app to the container it is being switched to.
