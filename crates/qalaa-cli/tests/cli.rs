@@ -881,3 +881,33 @@ async fn a_failed_deployment_with_json_still_fails_but_carries_the_final_json() 
     };
     assert!(matches!(e, CliError::DeploymentFailed { json: None, .. }));
 }
+
+#[tokio::test]
+async fn a_failed_or_timed_out_wait_still_names_the_deployment() {
+    let c = cred();
+    let failed = r#"{"deployment":{"id":"d-9","status":"failed","error_code":"health_check"}}"#;
+    let running = r#"{"deployment":{"id":"d-9","status":"running"}}"#;
+    for (answer, extra) in [(failed, "--json"), (running, "--timeout=1")] {
+        let m = mock(vec![
+            (
+                "POST /api/v1/apps/app-1/deploy",
+                vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+            ),
+            (
+                "GET /api/v1/apps/app-1/deployments/d-9",
+                vec![(200, answer)],
+            ),
+        ])
+        .await;
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_qalaa"));
+        cmd.args(args(&format!(
+            "deploy app-1 --digest {DIGEST} --wait {extra}"
+        )))
+        .env("QALAA_URL", format!("http://{}", m.addr))
+        .env("QALAA_TOKEN", &c);
+        let out = cmd.output().await.unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("deployment d-9 accepted"), "{err}");
+    }
+}

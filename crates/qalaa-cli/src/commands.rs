@@ -119,6 +119,8 @@ async fn started(
     }
     let mut answer = v.clone();
     if let Some(timeout) = wait {
+        // Said before waiting, so a failed or timed out wait still leaves the id behind.
+        eprintln!("deployment {dep} accepted, waiting");
         answer = wait_for(
             client,
             &format!("{app_path}/deployments/{}", id(dep)?),

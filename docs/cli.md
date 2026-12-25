@@ -108,6 +108,9 @@ dep=$(qalaa deploy "$APP_ID" --digest "$DIGEST" --key "$CI_PIPELINE_ID" --wait) 
 
 GitHub Actions users can use the [deploy action](../.github/actions/deploy/README.md) to call the same API and fail the job when a deployment fails.
 
+With `--wait`, the deployment id is written to stderr as soon as the panel accepts it, so a
+job that fails or times out can still run `qalaa status APP ID`.
+
 ## Gaps
 
 - **`logs`**: the API now has `GET /api/v1/apps/{id}/logs` (see [api.md](api.md)), but the CLI has no `qalaa logs` command yet.
