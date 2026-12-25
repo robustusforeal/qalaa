@@ -30,10 +30,27 @@ pub enum CliError {
     },
     #[error("{0}")]
     Failed(String),
+    /// The answer did not come from the API: a redirect, or a body that is not JSON.
+    #[error("{}", not_api(.0))]
+    NotApi(u16),
     /// A waited deployment ended as `failed`. `json` is the final answer, set only with
     /// `--json`: `main` prints it on stdout and still exits 1.
     #[error("the deployment failed ({code})")]
     DeploymentFailed { code: String, json: Option<String> },
+}
+
+fn not_api(status: &u16) -> String {
+    if (300..400).contains(status) {
+        format!(
+            "the panel address answered with a redirect ({status}), which is not followed: \
+             check QALAA_URL (https, host and path)"
+        )
+    } else {
+        format!(
+            "this does not look like the Qalaa API (status {status}): check QALAA_URL, and \
+             whether a proxy in front of the panel is failing"
+        )
+    }
 }
 
 impl CliError {

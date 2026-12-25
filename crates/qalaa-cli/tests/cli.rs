@@ -929,3 +929,26 @@ async fn logs_prints_clean_lines_and_sends_the_tail() {
         assert_eq!(parse(&args(bad)).unwrap_err().exit_code(), 2, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn redirects_and_pages_that_are_not_the_api_say_so() {
+    let c = cred();
+    for (status, body, want) in [
+        (301, "", "redirect"),
+        (
+            200,
+            "<html>login</html>",
+            "does not look like the Qalaa API",
+        ),
+        (
+            502,
+            "<html>bad gateway</html>",
+            "does not look like the Qalaa API",
+        ),
+    ] {
+        let m = mock(vec![("GET /api/v1/apps", vec![(status, body)])]).await;
+        let e = go(&m, &c, "apps").await.unwrap_err();
+        assert!(e.to_string().contains(want), "{status}: {e}");
+        assert_eq!(e.exit_code(), 1);
+    }
+}

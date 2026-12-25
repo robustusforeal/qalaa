@@ -156,7 +156,7 @@ const MAX_POLL_FAILURES: u32 = 3;
 fn is_transient(e: &CliError) -> bool {
     match e {
         CliError::Network(_) => true,
-        CliError::Api { status, .. } => *status >= 500,
+        CliError::Api { status, .. } | CliError::NotApi(status) => *status >= 500,
         _ => false,
     }
 }
