@@ -15,6 +15,7 @@ use qalaa_core::proxy_config::{CONFIG_PATH, RouteConfig};
 use qalaa_core::proxy_external::{CADDYFILE_PATH, ReverseProxy, render_caddyfile};
 use qalaa_core::proxy_store::{self as store, AddDomain};
 use qalaa_core::runtime::{Health, Runtime, RuntimeError};
+use qalaa_core::stack_store::{self, Status};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -343,4 +344,48 @@ async fn a_caddy_server_gets_a_caddyfile_that_follows_the_routes() {
         apply(&pool, &rt, server, &none).await.unwrap_err(),
         ApplyError::Unsupported(h) if h == a
     ));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_stack_stays_routed_while_it_redeploys_and_after_a_failed_redeploy() {
+    let pool = pool().await;
+    let (_, server) = new_app(&pool, &[]).await;
+    let app = Uuid::new_v4();
+    let name = format!("s{}", &app.simple().to_string()[..12]);
+    stack_store::create(
+        &pool,
+        &stack_store::NewStack {
+            id: app,
+            name: &name,
+            server_id: server,
+            env_enc: &[],
+            compose: "services: {}\n",
+        },
+    )
+    .await
+    .unwrap();
+    let host = verified_domain(&pool, app).await;
+    let domain = store::list_domains(&pool, app).await.unwrap()[0].id;
+    stack_store::add_route(&pool, domain, app, "web", 80)
+        .await
+        .unwrap();
+    let routed = async |status| {
+        stack_store::set_status(&pool, app, status, None, None)
+            .await
+            .unwrap();
+        let entries = store::server_routes(&pool, server, &HashMap::new())
+            .await
+            .unwrap();
+        entries.iter().any(|e| e.host == host)
+    };
+
+    // The first deploy has nothing to serve yet, also when it fails.
+    assert!(!routed(Status::Deploying).await);
+    assert!(!routed(Status::Failed).await);
+    assert!(routed(Status::Running).await);
+    assert!(routed(Status::Deploying).await);
+    assert!(routed(Status::Failed).await);
+    assert!(!routed(Status::Stopped).await);
+    assert!(!routed(Status::Deploying).await);
 }
