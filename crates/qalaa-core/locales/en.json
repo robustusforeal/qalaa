@@ -951,6 +951,7 @@
   "activity.col.action": "Action",
   "activity.col.resource": "Resource",
   "activity.col.outcome": "Outcome",
+  "activity.detail": "Details",
   "activity.outcome.success": "Succeeded",
   "activity.outcome.denied": "Denied",
   "activity.outcome.failure": "Failed",
