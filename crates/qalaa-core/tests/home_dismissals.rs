@@ -85,3 +85,34 @@ async fn a_dismissed_item_comes_back_when_the_problem_changes() {
         1
     );
 }
+
+/// A caller may choose any key, so only a rollback no user asked for counts as automatic.
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_key_that_looks_automatic_does_not_flag_a_users_deploy() {
+    let pool = pool().await;
+    let (app, _) = new_app(&pool, &[]).await;
+    let listed = |by: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO deployments (id, app_id, digest, status, idempotency_key, requested_by)
+                 VALUES ($1, $2, $3, 'succeeded', 'auto-release-' || $1, $4)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(app)
+            .bind(format!("sha256:{}", "a".repeat(64)))
+            .bind(by)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let facts = load_facts(&pool, 1_800_000_000).await.unwrap();
+            let id = app.to_string();
+            problems(&facts)
+                .iter()
+                .any(|p| p.kind == Attention::DeployFailed && p.key().ends_with(&id))
+        }
+    };
+    assert!(!listed(Uuid::new_v4()).await);
+    assert!(listed(Uuid::nil()).await);
+}

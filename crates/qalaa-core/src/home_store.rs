@@ -74,11 +74,13 @@ pub async fn load_facts(pool: &PgPool, now: i64) -> Result<Facts, sqlx::Error> {
         })
         .collect();
 
+    let bad_deploys = failed_deploys(pool).await?;
     let apps = apps::list_apps(pool)
         .await?
         .into_iter()
         .map(|a| AppFact {
             ok: ok.get(&a.id).copied(),
+            failed_deploy: bad_deploys.get(&a.id).copied(),
             id: a.id,
             name: a.name,
         })
@@ -118,6 +120,24 @@ pub async fn load_facts(pool: &PgPool, now: i64) -> Result<Facts, sqlx::Error> {
         monitors_up,
         uptime_pct: uptime_30_days(pool).await?,
     })
+}
+
+/// Apps whose newest finished deployment failed, or is the automatic rollback of a bad one
+/// (key `auto-`, asked for by no user: a caller may pick such a key too). A deployment still
+/// running changes nothing yet.
+async fn failed_deploys(pool: &PgPool) -> Result<HashMap<Uuid, Uuid>, sqlx::Error> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT app_id, id FROM (
+             SELECT DISTINCT ON (app_id) app_id, id, status, idempotency_key, requested_by
+             FROM deployments
+             WHERE status IN ('succeeded', 'failed') ORDER BY app_id, created_at DESC
+         ) newest WHERE status = 'failed'
+             OR (starts_with(idempotency_key, 'auto-') AND requested_by = $1)",
+    )
+    .bind(Uuid::nil())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Unix time of the newest sample that said "up", per target. Raw samples first, then the

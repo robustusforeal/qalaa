@@ -39,6 +39,8 @@ pub struct PanelCounts {
     pub deliveries: Vec<(String, String, i64)>,
     /// Seconds since the last successful backup finished; `None` when there is none.
     pub backup_age_secs: Option<f64>,
+    /// Seconds since the monitor last finished reading a server; `None` when it is not run.
+    pub monitor_age_secs: Option<f64>,
 }
 
 /// The stored metrics that are exposed, each with its help text. The gauge is named
@@ -291,6 +293,15 @@ pub fn render(latest: &[LatestSample], names: &Names, counts: &PanelCounts) -> S
         );
         let _ = writeln!(out, "qalaa_last_successful_backup_age_seconds {age}");
     }
+    if let Some(age) = counts.monitor_age_secs.filter(|a| a.is_finite()) {
+        family(
+            &mut out,
+            "qalaa_monitor_last_round_age_seconds",
+            "gauge",
+            "Seconds since the monitor last finished a reading.",
+        );
+        let _ = writeln!(out, "qalaa_monitor_last_round_age_seconds {age}");
+    }
     out
 }
 
@@ -413,6 +424,7 @@ mod tests {
                 ("a b".into(), "ok".into(), 9),
             ],
             backup_age_secs: Some(3600.0),
+            monitor_age_secs: Some(42.0),
         };
         let page = render(&[], &names(), &counts);
         assert!(page.contains("qalaa_deployments{status=\"failed\"} 2\n"));
@@ -420,6 +432,7 @@ mod tests {
         assert!(page.contains("# TYPE qalaa_alert_deliveries gauge\n"));
         assert!(page.contains("qalaa_alert_deliveries{channel=\"email\",result=\"ok\"} 5\n"));
         assert!(page.contains("qalaa_last_successful_backup_age_seconds 3600\n"));
+        assert!(page.contains("qalaa_monitor_last_round_age_seconds 42\n"));
         assert!(!page.contains("x\"y") && !page.contains("a b"));
         let none = render(&[], &names(), &PanelCounts::default());
         assert_eq!(none, "");
@@ -432,6 +445,7 @@ mod tests {
             deployments: vec![("succeeded".into(), 1)],
             deliveries: vec![("email".into(), "ok".into(), 1)],
             backup_age_secs: Some(1.5),
+            monitor_age_secs: Some(1.0),
         };
         let page = render(&latest, &names(), &counts);
         assert!(page.ends_with('\n'));

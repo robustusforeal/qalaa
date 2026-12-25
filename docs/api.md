@@ -187,6 +187,7 @@ One gauge per stored metric, named `qalaa_<metric>` (for example `qalaa_cpu_pct`
 | `qalaa_deployments{status}` | Deployments on record, by status |
 | `qalaa_alert_deliveries{channel,result}` | A gauge, not a counter: retained alert deliveries (a resend or history cleanup can lower it) by channel (`email`, the channel kinds, `outgoing`) and result (`ok`, `failed`) |
 | `qalaa_last_successful_backup_age_seconds` | Seconds since the last successful backup finished; absent when there is none |
+| `qalaa_monitor_last_round_age_seconds` | Seconds since the monitor last finished reading a server. Alert on it from outside the panel: a stopped monitor sends nothing itself |
 
 Create a token for a user with the Owner or Admin role (or Viewer, who may view monitoring) without an app limit, put it in a file readable only by Prometheus, and add:
 

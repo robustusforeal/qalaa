@@ -890,9 +890,13 @@ async fn metrics_get(
     let latest = mstore::latest(&st.pool)
         .await
         .map_err(|e| internal("samples", e))?;
-    let counts = mstore::panel_counts(&st.pool)
+    let mut counts = mstore::panel_counts(&st.pool)
         .await
         .map_err(|e| internal("counts", e))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    counts.monitor_age_secs = st.monitor_age(now).map(|s| s as f64);
     let names = Names {
         servers: servers.into_iter().map(|s| (s.id, s.name)).collect(),
         apps: app_list

@@ -952,8 +952,10 @@ mod tests {
     fn a_build_or_push_past_the_deadline_is_stopped_and_exits_as_a_time_out() {
         let script = build_push(&plan()).unwrap().script;
         let tail = &script[script.find("end=$((").unwrap()..];
-        let tail = tail.replace(&format!("+ {REMOTE_BUILD_SECS}))"), "+ 1))");
-        let run = |docker: &str| {
+        // Only the case that must time out gets a short deadline: the clock counts whole
+        // seconds, so one second can pass before even a command that fails at once.
+        let run = |secs: u64, docker: &str| {
+            let tail = tail.replace(&format!("+ {REMOTE_BUILD_SECS}))"), &format!("+ {secs}))"));
             let t = std::env::temp_dir().join(format!("qalaa-t-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&t).unwrap();
             std::fs::write(t.join("docker"), format!("#!/bin/sh\n{docker}\n")).unwrap();
@@ -966,8 +968,11 @@ mod tests {
             std::fs::remove_dir_all(&t).unwrap();
             status.code().unwrap()
         };
-        assert_eq!(run("exit 0"), 0);
-        assert_eq!(run("exit 3"), 3);
-        assert_eq!(run("exec sleep 20"), i32::try_from(EXIT_TIMEOUT).unwrap());
+        assert_eq!(run(60, "exit 0"), 0);
+        assert_eq!(run(60, "exit 3"), 3);
+        assert_eq!(
+            run(1, "exec sleep 20"),
+            i32::try_from(EXIT_TIMEOUT).unwrap()
+        );
     }
 }

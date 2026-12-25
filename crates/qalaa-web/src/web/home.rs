@@ -220,7 +220,7 @@ fn item_html(l: Locale, csrf: &str, p: &Problem) -> String {
         "<li class=\"attn-item\"><span>{who}{}{metric}</span>\
          <span class=\"attn-act\"><a href=\"{}\">{}</a>{dismiss}</span></li>",
         esc(&t(l, p.kind.key())),
-        p.kind.href(),
+        esc(&p.href()),
         esc(&t(l, "home.review"))
     )
 }

@@ -32,6 +32,8 @@ pub struct AppFact {
     pub name: String,
     /// The newest stored health probe result, `None` when the app is not probed.
     pub ok: Option<bool>,
+    /// The newest finished deployment, when it failed or is an automatic rollback.
+    pub failed_deploy: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +146,14 @@ impl Problem {
         }
     }
 
+    /// Where the fix is.
+    pub fn href(&self) -> String {
+        match self.kind {
+            Attention::DeployFailed => format!("/apps/{}", self.id),
+            kind => kind.href().to_owned(),
+        }
+    }
+
     /// Identifies the item across page views. A dismissal is stored under it.
     pub fn key(&self) -> String {
         format!("{}:{}", self.kind.code(), self.id)
@@ -213,6 +223,16 @@ pub fn problems(f: &Facts) -> Vec<Problem> {
             &s.id.to_string(),
             began.to_string(),
         ));
+    }
+    for a in &f.apps {
+        if let Some(d) = a.failed_deploy {
+            out.push(Problem::new(
+                Attention::DeployFailed,
+                &a.name,
+                &a.id.to_string(),
+                d.to_string(),
+            ));
+        }
     }
     for t in &f.targets {
         if let Some(b) = t.failed_backup {
@@ -309,6 +329,7 @@ mod tests {
                 id: id(10),
                 name: "web".into(),
                 ok: Some(true),
+                failed_deploy: None,
             }],
             targets: vec![TargetFact {
                 id: id(20),
@@ -345,6 +366,7 @@ mod tests {
                 id: id(10),
                 name: "web".into(),
                 ok: None,
+                failed_deploy: None,
             }],
             ..Facts::default()
         };
@@ -443,6 +465,20 @@ mod tests {
         let b = cert_end_day(4.0, now + 86_400);
         assert_eq!(a, b);
         assert_ne!(a, cert_end_day(80.0, now));
+    }
+
+    #[test]
+    fn a_failed_deploy_is_listed_with_a_link_and_dismissed_per_failure() {
+        let mut f = healthy();
+        f.apps[0].failed_deploy = Some(id(40));
+        let first = problems(&f);
+        assert_eq!(first[0].kind, Attention::DeployFailed);
+        assert_eq!(first[0].href(), format!("/apps/{}", id(10)));
+        let mut dismissed = HashMap::new();
+        dismissed.insert(first[0].key(), first[0].fingerprint.clone());
+        assert!(visible(problems(&f), &dismissed).is_empty());
+        f.apps[0].failed_deploy = Some(id(41));
+        assert_eq!(visible(problems(&f), &dismissed).len(), 1);
     }
 
     #[test]

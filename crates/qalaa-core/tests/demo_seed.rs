@@ -70,10 +70,10 @@ async fn the_seed_fills_the_demo_and_can_run_again() {
     );
     assert!(count(&pool, "SELECT count(*) FROM audit_log").await >= 100);
 
-    // The home page has one or two things that need attention, and 30 days of uptime.
+    // The home page has one to three things that need attention, and 30 days of uptime.
     let facts = home_store::load_facts(&pool, now).await.unwrap();
     let items = home_cards::problems(&facts);
-    assert!((1..=2).contains(&items.len()), "{} items", items.len());
+    assert!((1..=3).contains(&items.len()), "{} items", items.len());
     let uptime = facts.uptime_pct.expect("30 days of uptime");
     assert!(uptime > 95.0 && uptime <= 100.0, "{uptime}");
     assert_eq!(

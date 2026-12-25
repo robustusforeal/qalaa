@@ -266,6 +266,9 @@ fn server_section(
     out
 }
 
+/// Past this without a finished reading the page warns that the monitor has stopped.
+const STALLED_SECS: i64 = 300;
+
 pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
         return r;
@@ -297,6 +300,15 @@ pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<C
         .collect();
 
     let mut body = links(l);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    if st.monitor_age(now).is_some_and(|age| age > STALLED_SECS) {
+        body.push_str(&format!(
+            "<p role=\"alert\" class=\"err\">{}</p>",
+            esc(&t(l, "monitoring.stalled"))
+        ));
+    }
     if firing.is_empty() {
         body.push_str(&format!("<p>{}</p>", esc(&t(l, "monitoring.firing.none"))));
     } else {
