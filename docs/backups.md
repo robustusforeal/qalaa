@@ -149,7 +149,8 @@ Rows older than 365 days leave the database in a separate step, through the func
 not inside a verified export (with every earlier export verified too), and it writes its own
 `audit.prune` audit row. This is the only delete path: the `audit_log` trigger still rejects
 every other `UPDATE`, `DELETE` and `TRUNCATE`. The application database role should have no
-`DELETE` privilege on `audit_log` and only `EXECUTE` on that function.
+`DELETE` privilege on `audit_log` and only `EXECUTE` on that function: see
+[hardening.md](hardening.md#a-restricted-database-role).
 
 **For the archive to be immutable, turn on Object Lock or versioning on the bucket.** If
 Object Lock is enabled on the bucket, enter the retention days in the storage settings and

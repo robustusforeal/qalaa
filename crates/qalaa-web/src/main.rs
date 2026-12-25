@@ -55,7 +55,7 @@ mod server {
     async fn reset_2fa(user: &str) -> Result<(), Box<dyn std::error::Error>> {
         let url = Secret::load("QALAA_DATABASE_URL")?;
         let pool = qalaa_core::db::connect(&url).await?;
-        qalaa_core::db::migrate(&pool).await?;
+        qalaa_core::db::migrate_at_start(&pool).await?;
         let token = web::reset_second_factor(&pool, user).await?;
         println!(
             "Two-factor sign-in of '{user}' was cleared. Its recovery codes and sessions were deleted.\n\
@@ -107,7 +107,7 @@ mod server {
         let mut lock = None;
         if !check {
             lock = Some(only_instance(&url).await?);
-            qalaa_core::db::migrate(&pool).await?;
+            qalaa_core::db::migrate_at_start(&pool).await?;
         }
         let mode = if check {
             rotate::Mode::Check
@@ -258,6 +258,9 @@ Required variables:
   QALAA_DATABASE_URL or QALAA_DATABASE_URL_FILE
   QALAA_SECRET_KEY or QALAA_SECRET_KEY_FILE
 
+Optional: QALAA_MIGRATE_DATABASE_URL or _FILE, a second credential for migrations only,
+so the panel itself can run as a restricted role. See docs/hardening.md.
+
 See docs/configuration.md for everything else.";
 
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -312,7 +315,7 @@ See docs/configuration.md for everything else.";
         } else {
             Some(only_instance(&url).await?)
         };
-        qalaa_core::db::migrate(&pool).await?;
+        qalaa_core::db::migrate_at_start(&pool).await?;
         web::load_appearance(&pool).await?;
 
         if seeding {
