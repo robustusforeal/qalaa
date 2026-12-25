@@ -184,6 +184,8 @@ END
 $$;
 SQL
   pg_restore --no-owner -f - "$2" >>"$3" || return 1
+  # a pg_restore from Postgres 17 or later sets this, and an older server rejects it
+  sed -i '1,/^COPY /s/^SET transaction_timeout = 0;$//' "$3" || return 1
   with_db "$1" psql -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$3" >/dev/null
 }
 

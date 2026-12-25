@@ -30,6 +30,8 @@ newer="CREATE TABLE rollouts (id serial PRIMARY KEY, app int REFERENCES apps (id
 q "$newer"
 q "UPDATE apps SET name = 'after'"
 
+# a client newer than the server writes settings the server does not know
+pg_restore() { echo 'SET transaction_timeout = 0;'; command pg_restore "$@"; }
 restore_database "$url" "$work/dump" "$work/restore.sql" || fail "restore failed"
 [ "$(q 'SELECT count(*) FROM _sqlx_migrations')" = 1 ] || fail "migrations were not rewound"
 [ "$(q 'SELECT name FROM apps')" = before ] || fail "data was not restored"
