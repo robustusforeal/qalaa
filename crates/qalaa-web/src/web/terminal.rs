@@ -342,10 +342,15 @@ pub async fn terminal_get(
          <pre id=\"term\" tabindex=\"0\" aria-label=\"{label}\" aria-describedby=\"term-help\" data-ws=\"/terminal/{sid}/{name}/ws\" \
          data-csrf=\"{csrf}\" data-closed=\"{closed}\"></pre>\
          <p id=\"term-help\" class=\"muted\" tabindex=\"-1\">{help}</p>\
+         <form id=\"term-line\" hidden><label>{command} <input id=\"term-input\" dir=\"ltr\" \
+         autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" \
+         enterkeyhint=\"send\"></label> <button type=\"submit\">{send}</button></form>\
          <script src=\"/terminal/term.js\"></script>",
         banner = esc(&t(l, "terminal.banner")),
         label = esc(&t(l, "terminal.label")),
         help = esc(&t(l, "terminal.keys_help")),
+        command = esc(&t(l, "terminal.command")),
+        send = esc(&t(l, "terminal.send")),
         name = esc(&name),
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "terminal.closed")),

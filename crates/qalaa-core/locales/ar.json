@@ -2048,5 +2048,7 @@
   "done.share_saved": "تم حفظ نسبة الزيارات.",
   "done.volume_added": "تمت إضافة وحدة التخزين.",
   "done.volume_removed": "تم حذف وحدة التخزين.",
-  "done.approval_requested": "النشر في انتظار الموافقة."
+  "done.approval_requested": "النشر في انتظار الموافقة.",
+  "terminal.command": "سطر الأوامر",
+  "terminal.send": "إرسال"
 }

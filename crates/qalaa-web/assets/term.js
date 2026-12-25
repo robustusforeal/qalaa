@@ -227,6 +227,8 @@
     var decoder = new window.TextDecoder("utf-8");
     var encoder = new window.TextEncoder();
     var open = false;
+    var input = document.getElementById("term-input");
+    var touch = window.matchMedia("(pointer: coarse)").matches;
 
     function send(text) {
       if (open && ws.readyState === window.WebSocket.OPEN) {
@@ -237,7 +239,7 @@
     ws.onopen = function () {
       ws.send(csrf);
       open = true;
-      pre.focus();
+      (touch ? input : pre).focus();
     };
     ws.onmessage = function (ev) {
       if (typeof ev.data === "string") {
@@ -247,6 +249,7 @@
     };
     ws.onclose = function () {
       open = false;
+      document.getElementById("term-line").hidden = true;
       note(pre.getAttribute("data-closed") || "closed");
     };
 
@@ -286,8 +289,18 @@
         send(data.replace(/\r?\n/g, "\r"));
       }
     });
+    // A <pre> cannot open an on-screen keyboard, so touch devices type into a line below it.
     pre.addEventListener("click", function () {
-      pre.focus();
+      (touch ? input : pre).focus();
+    });
+    var form = document.getElementById("term-line");
+    // No name on the input: a submit without this script would put nothing in the URL.
+    form.hidden = false;
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      send(input.value + "\r");
+      input.value = "";
+      input.focus();
     });
   }
 
