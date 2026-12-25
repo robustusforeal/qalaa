@@ -7,10 +7,11 @@ mod common;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{new_app, pool};
 use qalaa_core::deploy::{ContainerSpec, HealthTarget};
-use qalaa_core::proxy_apply::{Applied, ApplyError, apply, confirm_loaded};
+use qalaa_core::proxy_apply::{Applied, ApplyError, apply, confirm_loaded, restore_applied};
 use qalaa_core::proxy_config::{CONFIG_PATH, LOADED_PATH, RouteConfig};
 use qalaa_core::proxy_external::{CADDYFILE_PATH, ReverseProxy, render_caddyfile};
 use qalaa_core::proxy_store::{self as store, AddDomain};
@@ -23,6 +24,8 @@ use uuid::Uuid;
 #[derive(Default)]
 struct FileServer {
     file: Mutex<Option<String>>,
+    /// The first read after a write never returns: the connection hangs.
+    hang_after_write: AtomicBool,
     /// Read back something else than what was written.
     garble_reads: bool,
     /// Every other path (the file an external proxy reads).
@@ -79,6 +82,9 @@ impl Runtime for FileServer {
         Ok(())
     }
     async fn read_file(&self, path: &str) -> Result<Option<String>, RuntimeError> {
+        if self.hang_after_write.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         let f = if path == CONFIG_PATH {
             self.content()
         } else {
@@ -401,4 +407,39 @@ async fn a_stack_stays_routed_while_it_redeploys_and_after_a_failed_redeploy() {
     assert!(routed(Status::Failed).await);
     assert!(!routed(Status::Stopped).await);
     assert!(!routed(Status::Deploying).await);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_switch_that_hangs_after_the_write_is_put_back() {
+    let pool = pool().await;
+    let (app, server) = new_app(&pool, &[]).await;
+    verified_domain(&pool, app).await;
+    store::set_current_container(&pool, app, "web-old")
+        .await
+        .unwrap();
+    let rt = FileServer::default();
+    apply(&pool, &rt, server, &HashMap::new()).await.unwrap();
+    let before = rt.content().unwrap();
+
+    rt.hang_after_write.store(true, Ordering::SeqCst);
+    let new = HashMap::from([(app, "web-new".to_owned())]);
+    let cut = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        apply(&pool, &rt, server, &new),
+    )
+    .await;
+    assert!(cut.is_err());
+    assert!(rt.content().unwrap().contains("web-new"));
+
+    // While the server still hangs nothing is confirmed, so the container must stay.
+    let stuck = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        restore_applied(&pool, &rt, server),
+    )
+    .await;
+    assert!(stuck.is_err());
+    rt.hang_after_write.store(false, Ordering::SeqCst);
+    restore_applied(&pool, &rt, server).await.unwrap();
+    assert_eq!(rt.content().unwrap(), before);
 }

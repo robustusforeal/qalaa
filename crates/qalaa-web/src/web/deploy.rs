@@ -12,7 +12,7 @@ use qalaa_core::apps::{self, AppRecord, Begin, Finish};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo};
-use qalaa_core::deploy_flow::{self, Plan, ScanPlan, Switch, Timing};
+use qalaa_core::deploy_flow::{self, Plan, ScanPlan, Switch, SwitchError, Timing};
 use qalaa_core::role::Role;
 use qalaa_core::scan::{Mode, Scanned, Severity};
 use qalaa_core::scan_store;
@@ -503,6 +503,28 @@ pub(super) async fn reapply(
     }
 }
 
+/// The label of a switch whose previous routes could not be confirmed.
+pub(super) const UNRESTORED: &str = "unrestored";
+
+/// After a failed or cut off apply: rewrites the previous routes, and says so when that
+/// cannot be confirmed. The caller holds the server's proxy lock.
+async fn put_back(
+    st: &AppState,
+    docker: &SshDocker,
+    server: Uuid,
+    (label, why): (&'static str, String),
+) -> (&'static str, String) {
+    let back = proxy_apply::restore_applied(&st.pool, docker, server);
+    match tokio::time::timeout(PROXY_TIMEOUT, back).await {
+        Ok(Ok(())) => (label, why),
+        Ok(Err(e)) => (UNRESTORED, format!("{why}; putting the routes back: {e}")),
+        Err(_) => (
+            UNRESTORED,
+            format!("{why}; putting the routes back timed out"),
+        ),
+    }
+}
+
 async fn apply_and_record(
     st: &AppState,
     docker: &SshDocker,
@@ -529,8 +551,11 @@ async fn apply_and_record(
     .await;
     let applied = match done {
         Ok(Ok(a)) => a,
-        Ok(Err(e)) => return Err(("failed", e.to_string())),
-        Err(_) => return Err(("timeout", "timed out".into())),
+        Ok(Err(e)) => return Err(put_back(st, docker, server, ("failed", e.to_string())).await),
+        Err(_) => {
+            let why = ("timeout", "timed out".to_owned());
+            return Err(put_back(st, docker, server, why).await);
+        }
     };
     // Recorded now, not only when the deploy finishes, so a proxy change made by
     // another app on this server a moment later already sees the new container.
@@ -538,7 +563,7 @@ async fn apply_and_record(
     Ok((format!("{applied:?}"), recorded))
 }
 impl Switch for ProxySwitch<'_> {
-    async fn switch_to(&self, container: &str) -> Result<(), String> {
+    async fn switch_to(&self, container: &str) -> Result<(), SwitchError> {
         if self.hold {
             return Ok(());
         }
@@ -556,7 +581,11 @@ impl Switch for ProxySwitch<'_> {
             }
             Err((label, why)) => {
                 self.audit_apply(&resource, Outcome::Failure, label).await;
-                Err(why)
+                Err(if label == UNRESTORED {
+                    SwitchError::Unsure(why)
+                } else {
+                    SwitchError::NotSwitched(why)
+                })
             }
         }
     }
