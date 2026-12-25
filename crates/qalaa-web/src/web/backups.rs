@@ -1382,6 +1382,28 @@ pub async fn audit_run_post(State(st): State<AppState>, Extension(cx): Extension
     redirect("/backups/audit")
 }
 
+/// The line a delete page shows before backup history goes with the row. A failed
+/// count shows the generic error rather than hiding the warning.
+pub(super) async fn lost_backups(pool: &sqlx::PgPool, l: Locale, app: Uuid) -> String {
+    match qalaa_core::backups::backup_count(pool, app).await {
+        Ok(n) => lost_backups_line(l, n),
+        Err(e) => {
+            tracing::error!("count backups failed: {e}");
+            alert(l, "error.internal")
+        }
+    }
+}
+
+pub(super) fn lost_backups_line(l: Locale, n: i64) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    format!(
+        "<p role=\"alert\" class=\"err\">{}</p>",
+        esc(&t(l, "backups.delete.lost").replace("{n}", &n.to_string()))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1487,6 +1509,20 @@ mod tests {
         }
         for k in keys {
             assert!(ar.contains_key(&k) && en.contains_key(&k), "missing {k}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod lost_backups_tests {
+    use super::*;
+
+    #[test]
+    fn a_delete_page_states_how_many_backups_go_and_says_nothing_for_none() {
+        for l in [Locale::En, Locale::Ar] {
+            assert!(lost_backups_line(l, 0).is_empty());
+            let line = lost_backups_line(l, 3);
+            assert!(line.contains('3') && line.contains("role=\"alert\""));
         }
     }
 }

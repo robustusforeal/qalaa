@@ -447,6 +447,7 @@
   "builds.deploy.started": "Started",
   "builds.deploy.failed": "Could not start",
   "nav.backups": "Backups",
+  "backups.delete.lost": "Finished backups that leave the panel with this delete: {n}. Their files stay in the storage bucket, but the panel can no longer list, download or restore them.",
   "backups.title": "Backups",
   "backups.intro": "Each target is a database container or a Docker volume on a managed server. The panel copies it on a schedule, encrypts the copy before it leaves the panel, and uploads it to the object store, so the store never sees plaintext. Restore drills restore the latest copy into a temporary container to prove that it works.",
   "backups.storage.title": "Backup storage",
