@@ -2062,5 +2062,14 @@
   "done.share_saved": "تم حفظ نسبة الزيارات.",
   "done.volume_added": "تمت إضافة وحدة التخزين.",
   "done.volume_removed": "تم حذف وحدة التخزين.",
-  "done.approval_requested": "النشر في انتظار الموافقة."
+  "done.approval_requested": "النشر في انتظار الموافقة.",
+  "terminal.command": "سطر الأوامر",
+  "terminal.send": "إرسال",
+  "progress.title": "التقدّم",
+  "progress.follow": "تابع التقدّم (تتحدّث تلك الصفحة تلقائيًا)",
+  "progress.deploy": "آخر نشر",
+  "progress.build": "آخر بناء",
+  "progress.running": "تتحدّث هذه الصفحة كل بضع ثوانٍ حتى ينتهي العمل.",
+  "progress.idle": "لا يوجد عمل قيد التشغيل.",
+  "progress.back": "العودة إلى التطبيق"
 }

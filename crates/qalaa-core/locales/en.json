@@ -2062,5 +2062,14 @@
   "done.share_saved": "Traffic share saved.",
   "done.volume_added": "Volume added.",
   "done.volume_removed": "Volume removed.",
-  "done.approval_requested": "The deploy waits for approval."
+  "done.approval_requested": "The deploy waits for approval.",
+  "terminal.command": "Command line",
+  "terminal.send": "Send",
+  "progress.title": "Progress",
+  "progress.follow": "Follow progress (that page updates by itself)",
+  "progress.deploy": "Latest deploy",
+  "progress.build": "Latest build",
+  "progress.running": "This page updates every few seconds until the work ends.",
+  "progress.idle": "Nothing is running.",
+  "progress.back": "Back to the app"
 }
