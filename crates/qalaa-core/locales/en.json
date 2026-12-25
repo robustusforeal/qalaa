@@ -1924,6 +1924,8 @@
   "stacks.delete.warning": "The containers and the networks of the stack are removed. This cannot be undone.",
   "stacks.delete.keep_volumes": "Named volumes and the files under the stack folder stay on the server unless you tick the box below.",
   "stacks.delete.remove_volumes": "Also delete the named volumes (the data is lost for good)",
+  "stacks.delete.records": "DNS records the panel created for this stack's domains:",
+  "stacks.delete.remove_records": "Also delete these DNS records",
   "stacks.delete.confirm_label": "Type the stack name to confirm",
   "stacks.delete.submit": "Remove the stack",
   "stacks.delete.mismatch": "The name you typed does not match",

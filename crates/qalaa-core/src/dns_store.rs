@@ -117,6 +117,32 @@ pub async fn record_of(
     .transpose()
 }
 
+/// The domains of `app` whose record the panel created, with what was written, by name.
+pub async fn records_of(
+    pool: &PgPool,
+    app: Uuid,
+) -> Result<Vec<(Uuid, String, Created)>, sqlx::Error> {
+    sqlx::query(
+        "SELECT d.id, d.hostname, r.zone_id, r.record_id, r.record_type, r.content
+           FROM dns_records r JOIN domains d ON d.id = r.domain_id
+          WHERE d.app_id = $1 ORDER BY d.hostname",
+    )
+    .bind(app)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|r| {
+        let created = Created {
+            zone_id: r.try_get("zone_id")?,
+            record_id: r.try_get("record_id")?,
+            kind: r.try_get("record_type")?,
+            content: r.try_get("content")?,
+        };
+        Ok((r.try_get("id")?, r.try_get("hostname")?, created))
+    })
+    .collect()
+}
+
 /// The domains of `app` whose record the panel created.
 pub async fn domains_with_record(pool: &PgPool, app: Uuid) -> Result<HashSet<Uuid>, sqlx::Error> {
     sqlx::query_scalar(

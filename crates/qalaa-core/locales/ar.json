@@ -1924,6 +1924,8 @@
   "stacks.delete.warning": "تُزال حاويات الحزمة وشبكاتها. لا يمكن التراجع عن ذلك.",
   "stacks.delete.keep_volumes": "تبقى الأقراص المسماة والملفات تحت مجلد الحزمة على الخادم ما لم تحدد المربع أدناه.",
   "stacks.delete.remove_volumes": "احذف الأقراص المسماة أيضًا (تضيع البيانات نهائيًا)",
+  "stacks.delete.records": "سجلات DNS التي أنشأتها اللوحة لنطاقات هذه الحزمة:",
+  "stacks.delete.remove_records": "حذف سجلات DNS هذه أيضًا",
   "stacks.delete.confirm_label": "اكتب اسم الحزمة للتأكيد",
   "stacks.delete.submit": "إزالة الحزمة",
   "stacks.delete.mismatch": "الاسم الذي كتبته غير مطابق",
