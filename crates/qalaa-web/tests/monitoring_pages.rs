@@ -491,6 +491,7 @@ async fn the_terminal_pages_wait_for_a_confirmation_and_then_open() {
     assert!(html.contains("aria-describedby=\"term-help\"") && html.contains("id=\"term-help\""));
     // Touch devices type into a line under the terminal; it has no name, so it never reaches a URL.
     assert!(html.contains("id=\"term-input\"") && !html.contains("name=\"term-input\""));
+    assert!(html.contains("<noscript><p>This page needs JavaScript."));
     assert!(html.contains("Press Ctrl+M to leave the terminal"));
     sqlx::query("DELETE FROM servers WHERE id = $1")
         .bind(server)
@@ -614,6 +615,7 @@ async fn has_recording(pool: &PgPool, id: Uuid) -> bool {
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn deleting_a_recording_needs_a_confirmation_and_keeps_the_session_row() {
+    // The long-list test below empties terminal_sessions.
     let _one = ONE_AT_A_TIME.lock().await;
     let f = setup().await;
     let id = Uuid::new_v4();

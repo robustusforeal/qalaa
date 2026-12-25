@@ -201,7 +201,7 @@ pub async fn logs_get(
     };
     let inner = format!(
         "{note}{download_link}\
-         <p><button type=\"button\" id=\"logs-follow\" data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button> \
+         <p><button type=\"button\" id=\"logs-follow\" hidden data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button> \
          <button type=\"button\" id=\"logs-new\" class=\"quiet\" hidden>{new_lines}</button></p>\
          <pre id=\"logs\" class=\"mono\" dir=\"ltr\" tabindex=\"0\" aria-label=\"{label}\" \
          data-ws=\"/apps/{id}/logs/ws\" data-csrf=\"{csrf}\" data-closed=\"{closed}\">{text}</pre>\

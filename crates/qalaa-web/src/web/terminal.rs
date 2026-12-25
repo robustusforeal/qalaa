@@ -345,12 +345,13 @@ pub async fn terminal_get(
          <form id=\"term-line\" hidden><label>{command} <input id=\"term-input\" dir=\"ltr\" \
          autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" \
          enterkeyhint=\"send\"></label> <button type=\"submit\">{send}</button></form>\
-         <script src=\"/terminal/term.js\"></script>",
+         <noscript><p>{noscript}</p></noscript><script src=\"/terminal/term.js\"></script>",
         banner = esc(&t(l, "terminal.banner")),
         label = esc(&t(l, "terminal.label")),
         help = esc(&t(l, "terminal.keys_help")),
         command = esc(&t(l, "terminal.command")),
         send = esc(&t(l, "terminal.send")),
+        noscript = esc(&t(l, "terminal.noscript")),
         name = esc(&name),
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "terminal.closed")),
@@ -834,7 +835,7 @@ pub async fn replay_get(
          <p><a href=\"/terminal-sessions/{id}/cast\" download=\"session-{id}.cast\">{}</a></p>\
          <pre id=\"term\" aria-label=\"{label}\" data-cast=\"/terminal-sessions/{id}/cast\" \
          data-closed=\"{closed}\" data-failed=\"{failed}\"></pre>\
-         <script src=\"/terminal/term.js\"></script>",
+         <noscript><p>{noscript}</p></noscript><script src=\"/terminal/term.js\"></script>",
         esc(&row.server_name),
         esc(&row.container),
         esc(&row.username),
@@ -843,6 +844,7 @@ pub async fn replay_get(
         label = esc(&t(l, "terminal.label")),
         closed = esc(&t(l, "terminal.replay.end")),
         failed = esc(&t(l, "terminal.replay.failed")),
+        noscript = esc(&t(l, "terminal.noscript")),
     );
     with_terminal_csp(page(l, StatusCode::OK, "terminal.replay", &nav(&cx), &body))
 }

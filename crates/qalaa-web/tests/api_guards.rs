@@ -269,3 +269,22 @@ async fn an_anonymous_visitor_is_sent_to_login_from_the_token_page() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(resp.headers()[header::LOCATION], "/login");
 }
+
+#[tokio::test]
+async fn an_unknown_address_is_answered_in_the_visitors_language() {
+    for (accept, lang, dir) in [("en", "en", "ltr"), ("ar", "ar", "rtl")] {
+        let req = Request::get("/no-such-page")
+            .header(header::ACCEPT_LANGUAGE, accept)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app(state()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&body);
+        assert!(
+            html.contains(&format!("lang=\"{lang}\" dir=\"{dir}\"")),
+            "{html}"
+        );
+        assert!(html.contains("href=\"/\""), "a way home");
+    }
+}

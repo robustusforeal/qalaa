@@ -16,6 +16,8 @@ systemd runs as root on the host does the work.
 - The checksum of the archive comes from the release data of the same list (the `digest` of
   the asset `qalaa-X.Y.Z-linux-<arch>.tar.gz`). A release without it cannot be installed from
   the page.
+- A request that the host has not taken after 5 minutes is reported on the page and can be
+  cancelled there.
 - "Update now" writes `request` into `QALAA_UPDATE_DIR` (default `/var/lib/qalaa/update`) and
   records `update.request` in the audit log. The request holds the version, the archive name
   and its sha256, built by the panel from the saved release list, never from the form.
@@ -47,6 +49,10 @@ The panel's own user cannot make the script write outside its result folder: the
 the backups live in a folder owned by root, apart from the folder the panel writes to.
 
 ## Install on the host
+
+`install.sh` does not set this up. Until you do, the page says that no update script is
+installed and offers no button. The files are in the release tarball (and in the
+repository): unpack it and run these from its folder, as root.
 
 ```sh
 install -m 0755 scripts/qalaa-self-update.sh /usr/local/sbin/qalaa-self-update

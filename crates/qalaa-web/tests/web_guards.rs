@@ -351,6 +351,7 @@ async fn viewer_gets_403_on_every_write() {
             "enabled=1&base=app.example.com".to_owned(),
         ),
         (format!("/apps/{id}/previews/1/remove"), String::new()),
+        (format!("/apps/{id}/builds/{id}/cancel"), String::new()),
         (
             format!("/apps/{id}/builds/run"),
             "commit=abc&key=abcdefgh".to_owned(),
@@ -373,6 +374,7 @@ async fn viewer_gets_403_on_every_write() {
             "/settings/update/apply".to_owned(),
             "tag=v9.9.9&confirm=yes".to_owned(),
         ),
+        ("/settings/update/cancel".to_owned(), String::new()),
         ("/servers/key/new".to_owned(), "confirm=yes".to_owned()),
         ("/servers/key/test".to_owned(), String::new()),
         ("/servers/key/switch".to_owned(), "force=yes".to_owned()),
@@ -539,6 +541,7 @@ async fn only_the_owner_reaches_the_panel_update() {
         for (path, body) in [
             ("/settings/update", "prereleases=yes"),
             ("/settings/update/apply", "tag=v9.9.9&confirm=yes"),
+            ("/settings/update/cancel", ""),
         ] {
             assert_eq!(
                 status(as_role(role), post(path, body)).await,

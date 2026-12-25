@@ -13,6 +13,7 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::deploy::{Expect, HealthTarget};
 use qalaa_core::health_store;
+use qalaa_core::monitor::outbox;
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::usage::app_samples;
@@ -27,7 +28,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::audit;
-use super::monitor_notify::{Notice, spawn_notify};
+use super::monitor_notify::{Notice, notify};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -71,6 +72,9 @@ async fn worker(st: AppState) {
                     p.hourly_deleted
                 ),
                 Err(e) => tracing::error!("metrics retention failed: {e}"),
+            }
+            if let Err(e) = outbox::prune(&st.pool).await {
+                tracing::error!("alert queue retention failed: {e}");
             }
             expire_recordings(&st).await;
         }
@@ -443,12 +447,13 @@ pub fn evaluate(
 }
 
 /// Runs the alert rules over these observations. Also used by the job and security workers.
-/// Fails only when the rules or the alert state cannot be read, before anything is written,
-/// so the caller can safely try again.
+/// Fails when the rules or the state cannot be read, or when an alert could not be stored.
+/// The state of that alert is then left as it was, so the caller can safely try again.
 pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<(), sqlx::Error> {
     let rules = mstore::list_rules(&st.pool).await?;
     let mut states = mstore::load_states(&st.pool).await?;
     let (events, mut changed) = evaluate(&rules, &mut states, obs, now);
+    let mut failed = None;
     // History first: if the panel stops right here the alert may repeat, never vanish.
     for e in &events {
         let h = mstore::NewHistory {
@@ -462,23 +467,32 @@ pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<
             threshold: e.rule.threshold,
         };
         match mstore::add_history(&st.pool, &h).await {
-            Ok(id) => spawn_notify(
-                st,
-                Notice {
-                    history_id: id,
-                    firing: e.fire,
-                    metric: e.obs.metric.to_owned(),
-                    severity: e.rule.severity.as_str().to_owned(),
-                    target: e.obs.target.clone(),
-                    label: e.obs.label.clone(),
-                    value: Some(e.obs.value),
-                    threshold: e.rule.threshold,
-                },
-            ),
+            Ok(id) => {
+                let queued = notify(
+                    st,
+                    Notice {
+                        history_id: id,
+                        firing: e.fire,
+                        metric: e.obs.metric.to_owned(),
+                        severity: e.rule.severity.as_str().to_owned(),
+                        target: e.obs.target.clone(),
+                        label: e.obs.label.clone(),
+                        value: Some(e.obs.value),
+                        threshold: e.rule.threshold,
+                    },
+                )
+                .await;
+                if let Err(err) = queued {
+                    tracing::error!("monitoring: alert notification not queued: {err}");
+                    changed.retain(|k| *k != (e.rule.id, e.obs.target.clone()));
+                    failed = Some(err);
+                }
+            }
             Err(err) => {
                 // The state is left as it was, so the next observation raises the event again.
                 tracing::error!("monitoring: alert history not written: {err}");
                 changed.retain(|k| *k != (e.rule.id, e.obs.target.clone()));
+                failed = Some(err);
             }
         }
     }
@@ -489,7 +503,7 @@ pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<
             tracing::error!("monitoring: alert state not saved: {e}");
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

@@ -20,6 +20,8 @@ use qalaa_core::deploy::AppName;
 use qalaa_core::hook::{EventKind, identify};
 use qalaa_core::previews::is_preview;
 
+use uuid::Uuid;
+
 use super::actions;
 use super::common::audit;
 use super::ctx::pick_ip;
@@ -173,6 +175,7 @@ pub async fn git_post(
                 }),
             )
             .await;
+            supersede(&st, cfg.app_id, id).await;
             st.build_wake.notify_one();
             (StatusCode::ACCEPTED, "queued")
         }
@@ -182,6 +185,27 @@ pub async fn git_post(
             tracing::error!("hook: enqueue failed: {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
+    }
+}
+
+/// A newer push replaces the webhook builds still waiting, so stale commits are not built
+/// and deployed one after another. A failure only leaves them queued.
+pub(super) async fn supersede(st: &AppState, app: Uuid, newest: Uuid) {
+    match builds::supersede_queued(&st.pool, app, newest).await {
+        Ok(skipped) => {
+            for build in skipped {
+                audit(
+                    st,
+                    None,
+                    actions::BUILD_SUPERSEDE,
+                    &format!("app:{app}"),
+                    Outcome::Success,
+                    serde_json::json!({ "build": build, "by": newest }),
+                )
+                .await;
+            }
+        }
+        Err(e) => tracing::error!("older queued builds of app {app} not skipped: {e}"),
     }
 }
 
