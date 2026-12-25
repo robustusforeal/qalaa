@@ -25,7 +25,9 @@ use super::deploy::refused;
 use super::html::{alert, esc, field, form, page, redirect, submit, submit_danger};
 use super::lang_switch;
 use super::monitor_notify::{Hook, SystemResolver, new_secret_hex, send_channel_test, send_test};
+use super::monitoring::utc_text;
 use super::state::AppState;
+use qalaa_core::monitor::outbox;
 
 fn flag(l: Locale, key: &str) -> String {
     format!("<p>{}</p>", esc(&t(l, key)))
@@ -207,6 +209,43 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
     Ok(out)
 }
 
+/// The notifications that were given up on in the last week. Empty when there are none.
+fn failures_block(l: Locale, rows: &[outbox::Failed]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let heads: String = [
+        "monitoring.col.time",
+        "alerts.failed.channel",
+        "monitoring.col.event",
+        "monitoring.col.metric",
+        "monitoring.col.target",
+        "alerts.failed.reason",
+    ]
+    .iter()
+    .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
+    .collect();
+    let body: String = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "<tr><td><span dir=\"ltr\">{}</span></td><td>{}</td><td>{}</td><td>{}</td>\
+                 <td><code>{}</code></td><td dir=\"ltr\">{}</td></tr>",
+                esc(&utc_text(r.at)),
+                esc(&r.channel),
+                esc(&t(l, &format!("monitoring.event.{}", r.event))),
+                esc(&t(l, &format!("metric.{}", r.metric))),
+                esc(&r.label),
+                esc(&r.error),
+            )
+        })
+        .collect();
+    format!(
+        "<h2>{}</h2><table><tr>{heads}</tr>{body}</table>",
+        esc(&t(l, "alerts.failed.title"))
+    )
+}
+
 async fn render(
     st: &AppState,
     cx: &Ctx,
@@ -233,12 +272,19 @@ async fn render(
         return internal(l);
     };
     let error = error.map(|k| alert(l, k)).unwrap_or_default();
+    let failed = match outbox::recent_failures(&st.pool).await {
+        Ok(rows) => failures_block(l, &rows),
+        Err(e) => {
+            tracing::error!("failed notifications not read: {e}");
+            alert(l, "error.internal")
+        }
+    };
     page(
         l,
         status,
         "alerts.title",
         &nav(cx),
-        &format!("{error}{notes}{email}{hook}{chat}"),
+        &format!("{error}{notes}{failed}{email}{hook}{chat}"),
     )
 }
 

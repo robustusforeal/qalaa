@@ -1605,6 +1605,9 @@ update.apply.confirm
 update.invalid
 update.changed
 update.write_failed
+update.no_updater
+update.stale
+update.cancel
 update.settings.title
 update.settings.prereleases
 update.settings.save

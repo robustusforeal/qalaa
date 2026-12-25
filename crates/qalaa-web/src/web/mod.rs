@@ -173,10 +173,15 @@ pub fn routes() -> Router<AppState> {
             get(update::get).post(update::settings_post),
         )
         .route("/settings/update/apply", post(update::apply_post))
+        .route("/settings/update/cancel", post(update::cancel_post))
         .route("/apps/{id}/progress", get(progress::get))
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
+        .route(
+            "/apps/{id}/builds/{build}/cancel",
+            post(builds::cancel_post),
+        )
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
         .route("/apps/{id}/previews", get(previews::get))
         .route(
@@ -475,7 +480,9 @@ pub fn hook_routes() -> Router<AppState> {
 /// bearer token and never reads a cookie.
 pub fn app(state: AppState) -> Router {
     let demo = state.cfg.demo;
+    // Before the layers, so an unknown address gets the same language and headers as a page.
     let router = routes()
+        .fallback(unknown_path)
         .layer(middleware::from_fn_with_state(state.clone(), ctx::ctx_mw))
         .merge(hook_routes())
         .merge(api::routes())
@@ -492,6 +499,12 @@ pub use domain_recheck::Recheck as DomainRecheck;
 /// loop that repeats it.
 pub async fn remove_closing_previews(state: &AppState) {
     previews::remove_closing(state).await;
+}
+
+async fn unknown_path(
+    axum::extract::Extension(cx): axum::extract::Extension<Ctx>,
+) -> axum::response::Response {
+    common::not_found(cx.locale)
 }
 
 /// Starts the build worker. Call once, after migrations.
@@ -532,6 +545,7 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
             "{stale} terminal session(s) were interrupted by the last stop and are closed"
         );
     }
+    monitor_notify::start_sender(state.clone());
     autorollback::resume(&state).await?;
     tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);

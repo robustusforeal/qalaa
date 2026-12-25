@@ -5,13 +5,11 @@ mod server {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use leptos::prelude::*;
     use qalaa_core::auth::crypto::SecretBox;
     use qalaa_core::demo;
     use qalaa_core::logging::{self, LogFormat};
     use qalaa_core::rotate;
     use qalaa_core::secret::{Secret, SecretError};
-    use qalaa_web::shell;
     use qalaa_web::web::{self, AppState, Config};
 
     /// Logs to stdout through the redaction filter, as text or as one JSON object per line.
@@ -357,20 +355,6 @@ See docs/configuration.md for everything else.";
 
         web::announce_setup_token(&pool, &bind).await?;
 
-        // file_and_error_handler renders Leptos without leptos_axum's route-list step,
-        // which is what normally sets the executor. Without it every 404 render panics.
-        any_spawner::Executor::init_tokio()
-            .map_err(|e| format!("cannot set the Leptos executor: {e:?}"))?;
-
-        let leptos = LeptosOptions::builder()
-            .output_name("qalaa-web")
-            .site_addr(addr)
-            .build();
-        let not_found = axum::Router::new()
-            .fallback(leptos_axum::file_and_error_handler::<LeptosOptions, _>(
-                shell,
-            ))
-            .with_state(leptos);
         let demo = cfg.demo;
         let alerts = if demo {
             web::Alerts::disabled()
@@ -391,7 +375,7 @@ See docs/configuration.md for everything else.";
         if demo {
             tokio::spawn(demo::tasks::run(state.pool.clone(), state.vault.clone()));
         }
-        let app = web::app(state).fallback_service(not_found);
+        let app = web::app(state);
 
         tracing::info!("listening on {addr}");
         let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();

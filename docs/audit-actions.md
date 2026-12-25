@@ -152,6 +152,8 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `build.enqueue` | A build was queued. |
 | `build.run` | A build started. |
 | `build.finish` | A build ended. |
+| `build.cancel` | A user cancelled a queued build. |
+| `build.supersede` | A queued build was skipped because a newer push arrived. |
 | `hook.rejected` | A push webhook was rejected. See [builds.md](builds.md). |
 | `preview.settings_set` | The pull request preview settings of an app were changed. See [previews.md](previews.md). |
 | `preview.create` | A preview was created for a pull request. |
