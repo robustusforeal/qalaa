@@ -7,6 +7,7 @@ pub mod autorollback;
 pub mod backup;
 pub mod build;
 pub mod build_flow;
+pub mod build_source;
 pub mod cleanup;
 pub mod cron;
 pub mod database;

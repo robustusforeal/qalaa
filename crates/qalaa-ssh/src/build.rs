@@ -11,6 +11,7 @@ use crate::SshDocker;
 use crate::buildcmd::{self, EXIT_TIMEOUT, MARK_RESTORED};
 use crate::cmd::Start;
 
+const INSPECT_LIMIT: Duration = Duration::from_secs(3 * 60);
 const FETCH_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Build and push together: a large image on a slow link takes a while.
 const BUILD_LIMIT: Duration = Duration::from_secs(45 * 60);
@@ -49,9 +50,24 @@ impl SshDocker {
     }
 }
 
+impl SshDocker {
+    /// A shallow clone of the plan's branch and a look at it, for the "detect" button. It
+    /// returns what `BuildHost::inspect_source` returns. No commit is needed and no build
+    /// folder is touched.
+    pub async fn detect_source(&self, plan: &BuildPlan) -> Result<String, StepError> {
+        self.build_step(buildcmd::detect(plan), INSPECT_LIMIT + CHECK_SLACK)
+            .await
+    }
+}
+
 impl BuildHost for SshDocker {
     async fn fetch_source(&self, plan: &BuildPlan) -> Result<String, StepError> {
         self.build_step(buildcmd::fetch(plan), FETCH_LIMIT).await
+    }
+
+    async fn inspect_source(&self, plan: &BuildPlan) -> Result<String, StepError> {
+        self.build_step(buildcmd::inspect(plan), INSPECT_LIMIT)
+            .await
     }
 
     async fn build_push(&self, plan: &BuildPlan) -> Result<Pushed, StepError> {

@@ -64,6 +64,7 @@ pub const PROXY_APPLY: &str = "proxy.apply";
 pub const PROXY_MODE_SET: &str = "proxy.mode_set";
 pub const AUTHZ_DENIED: &str = "authz.denied";
 pub const BUILD_CONFIG: &str = "build.config";
+pub const BUILD_DETECT: &str = "build.detect";
 pub const BUILD_ENQUEUE: &str = "build.enqueue";
 pub const BUILD_RUN: &str = "build.run";
 pub const BUILD_FINISH: &str = "build.finish";

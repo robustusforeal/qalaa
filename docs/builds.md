@@ -42,6 +42,7 @@ git push -> POST /hooks/git/<app>   (HMAC-SHA256, replay-safe, rate limited)
    | Build folder | Optional. A folder inside the repository used as the build context. Empty means the repository root. |
    | Dockerfile path | Optional. A file inside the repository, given from the repository root (not from the build folder). Empty means `Dockerfile` in the build folder. |
    | Fetch submodules | Off by default. See below. |
+   | Install, build and start commands | Optional. Used only when the repository has no Dockerfile. See [Building without a Dockerfile](#building-without-a-dockerfile). |
 
    Both paths must be relative: no `..`, no leading `/` or `-`, no `//`, only letters,
    digits and `. _ / ~ + -`, at most 200 characters. A path that is refused is shown with an
@@ -63,6 +64,68 @@ git push -> POST /hooks/git/<app>   (HMAC-SHA256, replay-safe, rate limited)
    All three send a JSON body with `ref` (for example `refs/heads/main`) and `after` (the new
    commit id). Qalaa reads only those two fields, and a deleted branch (an all-zero `after`)
    builds nothing. GitLab's token is not bound to the body, so use HTTPS for the hook URL.
+
+## Building without a Dockerfile
+
+A repository that has a Dockerfile keeps using it, exactly as described above. When the
+Dockerfile that the build would use (the *Dockerfile path*, or `Dockerfile` or `dockerfile`
+in the *Build folder*) is missing, which includes a configured path that does not exist, Qalaa looks at the build folder instead, detects the language and makes
+a Dockerfile itself. The image then goes through the same build, push, check, migration
+dry-run and promote steps as any other.
+
+| Found in the build folder | Language | Base image | Install | Build | Start |
+|---------------------------|----------|------------|---------|-------|-------|
+| `package.json` | Node.js | `node:<major>-slim`, the major from `engines.node` (16 to 24), else 22 | `npm ci` with `package-lock.json`, `corepack enable && pnpm install --frozen-lockfile` with `pnpm-lock.yaml`, `corepack enable && yarn install` with `yarn.lock`, else `npm install` | `run build` when the `build` script exists | `start` script, else `node <main>`, else `node index.js`, `server.js` or `app.js` |
+| `go.mod` | Go | `golang:<major.minor>-alpine` (from the `go` line, 1.18 to 1.26, else 1.23), copied into `alpine:3.20` | `go mod download` | `go build -o /out/app .` | `/app/app` |
+| `composer.json` | PHP | `php:<major.minor>-cli` (from `require.php`, else 8.3) | `composer install --no-dev ...` | none | PHP's built-in web server on `public/` if `public/index.php` exists, else the folder |
+| `requirements.txt` or `pyproject.toml` | Python | `python:3.12-slim` | `pip install -r requirements.txt`, or `pip install .` | none | Django, FastAPI, Flask or `main.py`/`app.py`, see the plan |
+| `index.html` (or `public/index.html`) | Static site | `nginxinc/nginx-unprivileged:1.27-alpine` | none | none | nginx |
+
+The first match in this order wins: Node.js, Go, PHP, Python, static site. The framework
+(Next.js, Express, Django, Laravel and others) is read from the dependency files and is
+shown in the plan; it only changes the default start command.
+
+**The plan.** The app's *Builds* page has a *Build plan* section with two columns: what was
+detected, and what the next build will use. *Detect now* clones the branch on the builder
+(shallow, nothing is built or pushed) and saves the result, so the plan can be read before
+the first build. Every build without a Dockerfile detects again and saves the result for the
+app, so the page always shows the last one. The build log starts its build step with a
+*build plan* section that names the language, version, every command and which of them the
+app settings overrode, or says that the repository's Dockerfile was used.
+
+**Overriding.** The build settings have an install, a build and a start command. An empty
+field keeps the detected command, and the detected one is shown in the field as a hint. Write
+`true` in the install or build field to skip that step. The overrides are saved per app and
+audited with the build settings (`build.config`, which records which of the three are set).
+A static site has no commands, so overrides do nothing there. A Go build must write its
+binary to `/out/app`, because that is the file the final image runs.
+
+**What the generated Dockerfile does.**
+
+- Official base images with a pinned version, no `latest`.
+- The app runs as a non-root user: `node`, `www-data`, or a new `app` user (Python, Go),
+  and `nginx` for the static image. The install and build steps run as root, so an app
+  cannot write to its own folder at run time. Write to a volume instead.
+- `PORT` is set (3000 for Node.js, 8000 for Python, 8080 for the others), but a command you
+  write yourself, or a `start` script of the repository, does not have to use it. Make the
+  app listen on the configured port, and set the app's internal port in Qalaa to the same
+  number.
+- `.git` is excluded from the image: the files are copied through a first build stage that
+  deletes it, so it is in no layer. The copied files are made readable for the non-root
+  user. Other files in the build folder are copied, so a `.env` file in the repository ends
+  up in the image, as it would with a hand-written Dockerfile. A static site publishes every
+  file of its folder.
+- Each command is written as a JSON string in the exec form (`RUN ["sh","-c","..."]`).
+  A quote or backslash in a command is escaped and a line break is refused, so a command
+  can never add a Dockerfile instruction of its own.
+
+**Limits.** Detection reads only the build folder, two levels deep, and the files named in
+the table (at most 64 KiB each). It does not read monorepo workspaces, does not guess
+databases or other services, and does not run the repository's code. The Django, Flask and
+PHP defaults use development-grade servers: set a start command with Gunicorn, or a
+production server of your choice, for real traffic. If nothing is detected, or a start
+command cannot be found, the build stops before building with the code `plan_failed`, and
+the log says what to add.
 
 ## What the webhook does and refuses
 

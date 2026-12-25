@@ -128,7 +128,8 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 
 | Action | When it is written |
 |--------|--------------------|
-| `build.config` | The build settings of an app were changed. See [builds.md](builds.md). |
+| `build.config` | The build settings of an app were changed, including which build plan commands are overridden. See [builds.md](builds.md). |
+| `build.detect` | The branch of an app was inspected to detect its build plan (*Detect now*). See [builds.md](builds.md). |
 | `build.enqueue` | A build was queued. |
 | `build.run` | A build started. |
 | `build.finish` | A build ended. |
