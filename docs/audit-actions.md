@@ -48,6 +48,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `2fa.enrol` | A user enrolled a second factor. |
 | `user.invite` | An invitation was created. |
 | `user.invite_accept` | An invitation was accepted. |
+| `user.invite_revoke` | The Owner cancelled an unused invitation. |
 | `invite.mail_sent` | The invitation mail was sent. |
 | `invite.mail_failed` | The invitation mail could not be sent. |
 | `user.role_change` | A user's role was changed. |

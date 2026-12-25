@@ -417,6 +417,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/users", get(users::users_get))
         .route("/users/invite", post(users::invite_post))
+        .route(
+            "/users/invites/{id}/revoke",
+            post(users::invite_revoke_post),
+        )
         .route("/users/{id}/role", post(users::role_post))
         .route("/users/{id}/disable", post(users::disable_post))
         .route("/users/{id}/enable", post(users::enable_post))

@@ -414,6 +414,46 @@ async fn invites_are_single_use_and_expire() {
     );
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_owner_lists_and_revokes_pending_invites() {
+    let e = env().await;
+    let (owner, secret) = make_user(&e, "owner1", Role::Owner).await;
+    for (token, ttl) in [("live-invite", 3600.0), ("stale-invite", -60.0)] {
+        store::create_invite(&e.pool, owner, Role::Admin, &hash_token(token), ttl)
+            .await
+            .unwrap();
+    }
+    let pending = store::list_pending_invites(&e.pool).await.unwrap();
+    assert_eq!(pending.len(), 1, "expired invites are not listed");
+    let id = pending[0].id;
+
+    let mut c = full_login(&e, "owner1", &secret).await;
+    let page = c.get("/users").await;
+    let action = format!("/users/invites/{id}/revoke");
+    assert!(page.body.contains(&action));
+    assert!(!page.body.contains("live-invite"));
+    assert_eq!(c.post(&action, &[]).await.location(), "/users");
+    assert_eq!(
+        c.post(&action, &[]).await.status,
+        StatusCode::NOT_FOUND,
+        "already revoked"
+    );
+
+    let gone = Client::new(&e.state).get("/invite/live-invite").await;
+    let unknown = Client::new(&e.state).get("/invite/no-such-invite").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.status, gone.status);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'user.invite_revoke' AND resource = $1",
+    )
+    .bind(format!("invite:{id}"))
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(

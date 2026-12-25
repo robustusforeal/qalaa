@@ -16,6 +16,7 @@ pub const PASSWORD_CHANGE: &str = "user.password_change";
 pub const TOTP_ENROL: &str = "2fa.enrol";
 pub const INVITE_CREATE: &str = "user.invite";
 pub const INVITE_ACCEPT: &str = "user.invite_accept";
+pub const INVITE_REVOKE: &str = "user.invite_revoke";
 pub const ROLE_CHANGE: &str = "user.role_change";
 pub const SERVER_ADD: &str = "server.add";
 pub const SERVER_REMOVE: &str = "server.remove";

@@ -280,6 +280,7 @@ async fn viewer_gets_403_on_every_write() {
             "digest=sha256:x&key=abcdefgh".to_owned(),
         ),
         ("/users/invite".to_owned(), "role=viewer".to_owned()),
+        (format!("/users/invites/{id}/revoke"), String::new()),
         (format!("/users/{id}/role"), "role=admin".to_owned()),
         (
             format!("/apps/{id}/rollback"),
