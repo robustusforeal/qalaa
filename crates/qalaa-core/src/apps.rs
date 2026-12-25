@@ -95,6 +95,14 @@ pub enum CreateOutcome {
     NoServer,
 }
 
+/// Whether an app of this name exists. `create_app` still decides; this only spares work.
+pub async fn name_taken(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apps WHERE name = $1)")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+}
+
 pub async fn create_app(pool: &PgPool, a: &NewApp<'_>) -> Result<CreateOutcome, sqlx::Error> {
     let r = sqlx::query(
         "INSERT INTO apps (id, name, server_id, image_repo, pinned_digest, internal_port, health_path, env_enc)
