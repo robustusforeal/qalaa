@@ -1,6 +1,7 @@
+#![cfg(unix)]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 //! The panel binary on a real database: a second one on the same database changes nothing and
-//! says why.
+//! says why, and SIGTERM stops the first one cleanly.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -62,8 +63,21 @@ async fn a_second_panel_and_a_rotation_are_refused_while_one_runs() {
         .output()
         .unwrap();
 
-    first.kill().unwrap();
-    first.wait().unwrap();
+    // SIGTERM ends it cleanly and well within Docker's 10 seconds.
+    let asked = std::time::Instant::now();
+    let kill = Command::new("kill").arg(first.id().to_string()).status();
+    assert!(kill.unwrap().success());
+    let exit = loop {
+        if let Some(status) = first.try_wait().unwrap() {
+            break Some(status);
+        }
+        if asked.elapsed().as_secs() >= 9 {
+            first.kill().unwrap();
+            first.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     std::fs::remove_dir_all(keys).unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DROP DATABASE {name} WITH (FORCE)"
@@ -72,6 +86,7 @@ async fn a_second_panel_and_a_rotation_are_refused_while_one_runs() {
     .await
     .unwrap();
 
+    assert!(exit.is_some_and(|s| s.success()), "SIGTERM: {exit:?}");
     for out in [second, rotation] {
         assert!(!out.status.success());
         let err = String::from_utf8_lossy(&out.stderr);
