@@ -628,6 +628,7 @@
   "metric.server_up": "إمكانية الوصول إلى الخادم (1 تعني نعم)",
   "metric.backup_failed": "فشل النسخ الاحتياطي",
   "metric.drill_failed": "فشل اختبار الاستعادة",
+  "metric.restore_failed": "فشلت الاستعادة",
   "metric.audit_export_failed": "فشل تصدير سجل التدقيق",
   "metric.tls_days_left": "الأيام المتبقية لشهادة TLS",
   "severity.warning": "تحذير",
