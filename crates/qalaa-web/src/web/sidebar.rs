@@ -242,6 +242,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/settings/2fa",
+                key: "nav.two_factor",
+                icon: "M7 3h10v18H7zM11 18h2",
+                needs: None,
+                also: &[],
+            },
+            Link {
                 href: "/settings/language",
                 key: "nav.language_page",
                 icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
@@ -456,6 +463,7 @@ mod tests {
             "/settings/tokens",
             "/settings/sessions",
             "/settings/password",
+            "/settings/2fa",
             "/settings/language",
             "/home",
             "/databases",
@@ -524,6 +532,7 @@ mod tests {
             "/monitoring",
             "/settings/sessions",
             "/settings/password",
+            "/settings/2fa",
             "/settings/language",
         ] {
             assert!(h.contains(&format!("href=\"{shown}\"")), "{shown}");

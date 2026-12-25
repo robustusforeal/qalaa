@@ -528,6 +528,109 @@ async fn a_wrong_code_or_a_reload_keeps_the_same_enrolment_secret() {
     assert_eq!(done.status, StatusCode::OK);
 }
 
+/// The value of the hidden `pending` field on the confirm page.
+fn pending_field(body: &str) -> String {
+    let rest = body.split_once("name=\"pending\" value=\"").unwrap().1;
+    rest.split('"').next().unwrap().to_owned()
+}
+
+/// The secret the confirm page prints, decoded from RFC 4648 base32.
+fn shown_secret(body: &str) -> Vec<u8> {
+    let rest = body.split_once("secret=").unwrap().1;
+    let (mut bits, mut n, mut out) = (0u32, 0, Vec::new());
+    for c in rest.chars().take_while(char::is_ascii_alphanumeric) {
+        let v = match c {
+            'A'..='Z' => u32::from(c) - u32::from('A'),
+            _ => u32::from(c) - u32::from('2') + 26,
+        };
+        bits = ((bits << 5) | v) & 0xfff;
+        n += 5;
+        if n >= 8 {
+            n -= 8;
+            out.push(u8::try_from((bits >> n) & 0xff).unwrap());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_user_replaces_their_authenticator_and_recovery_codes() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "mover", Role::Viewer).await;
+    // Each sign-in spends a time step, so the replay guard is reset between them.
+    let reset = "UPDATE users SET totp_last_step = 0";
+    let mut other = full_login(&e, "mover", &secret).await;
+    sqlx::query(reset).execute(&e.pool).await.unwrap();
+    let mut c = full_login(&e, "mover", &secret).await;
+    sqlx::query(reset).execute(&e.pool).await.unwrap();
+    assert!(
+        c.get("/settings/2fa")
+            .await
+            .body
+            .contains("<strong>0</strong>")
+    );
+
+    let code = totp::code_now(&secret).unwrap();
+    let wrong = [
+        ("action", "codes"),
+        ("current", "nope"),
+        ("code", code.as_str()),
+    ];
+    assert_eq!(
+        c.post("/settings/2fa", &wrong).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let right = [
+        ("action", "replace"),
+        ("current", pw()),
+        ("code", code.as_str()),
+    ];
+    let shown = c.post("/settings/2fa", &right).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    let pending = pending_field(&shown.body);
+    let fresh = shown_secret(&shown.body);
+
+    let stored = || async {
+        let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
+        e.state
+            .vault
+            .open(&u.totp_secret_enc.unwrap(), id.as_bytes())
+            .unwrap()
+    };
+    assert_eq!(stored().await, secret, "nothing changes before the confirm");
+
+    let bad = [("pending", pending.as_str()), ("code", "not-a-code")];
+    assert_eq!(
+        c.post("/settings/2fa/confirm", &bad).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let forged = [("pending", "00ff"), ("code", code.as_str())];
+    assert_eq!(
+        c.post("/settings/2fa/confirm", &forged).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Another session of the same user cannot confirm it.
+    other.get("/settings/2fa").await;
+    let new_code = totp::code_now(&fresh).unwrap();
+    let form = [("pending", pending.as_str()), ("code", new_code.as_str())];
+    assert_eq!(
+        other.post("/settings/2fa/confirm", &form).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let done = c.post("/settings/2fa/confirm", &form).await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert_eq!(stored().await, fresh);
+    assert_eq!(store::recovery_codes_left(&e.pool, id).await.unwrap(), 10);
+    assert_eq!(
+        other.get("/settings/2fa").await.location(),
+        "/login",
+        "other sessions end"
+    );
+    assert_eq!(c.get("/settings/2fa").await.status, StatusCode::OK);
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(

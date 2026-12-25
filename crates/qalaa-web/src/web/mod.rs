@@ -25,6 +25,7 @@ mod demo;
 mod deploy;
 mod dns;
 mod dns_http;
+mod domain_recheck;
 mod domains;
 mod health;
 mod healthz;
@@ -77,6 +78,7 @@ mod status;
 mod templates;
 mod terminal;
 mod tokens;
+mod two_factor;
 mod update;
 mod usage;
 mod users;
@@ -403,6 +405,8 @@ pub fn routes() -> Router<AppState> {
             get(tokens::get).post(tokens::create_post),
         )
         .route("/settings/tokens/{id}/revoke", post(tokens::revoke_post))
+        .route("/settings/2fa", get(two_factor::get).post(two_factor::post))
+        .route("/settings/2fa/confirm", post(two_factor::confirm_post))
         .route("/settings/sessions", get(sessions::get))
         .route(
             "/settings/sessions/end-others",
@@ -466,6 +470,8 @@ pub fn app(state: AppState) -> Router {
     router
 }
 
+pub use domain_recheck::Recheck as DomainRecheck;
+
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
     build_worker::start(state).await
@@ -504,6 +510,7 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
         );
     }
     autorollback::resume(&state).await?;
+    tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);
     Ok(())
 }

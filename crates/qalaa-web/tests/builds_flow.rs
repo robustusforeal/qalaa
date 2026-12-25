@@ -12,6 +12,7 @@ use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::builds::{self, BuildFinish, Enqueued};
 use qalaa_core::hook::signature_header;
 use qalaa_core::i18n::Locale;
+use qalaa_core::proxy_store;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
 use qalaa_core::{db, previews, secret::Secret, volumes_store};
@@ -568,6 +569,43 @@ async fn a_second_preview_on_a_busy_builder_is_refused() {
 
     drop(running);
     assert!(f.st.try_preview(f.server).is_some(), "freed when done");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_unverified_domain_is_verified_once_its_dns_points_at_the_server() {
+    let f = setup().await;
+    // `localhost` resolves to the server's address; the other name never resolves.
+    sqlx::query("UPDATE servers SET host = '127.0.0.1' WHERE id = $1")
+        .bind(f.server)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM domains WHERE hostname = 'localhost'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (good, bad) = (Uuid::new_v4(), Uuid::new_v4());
+    let missing = format!("{}.invalid", bad.simple());
+    for (id, host) in [(good, "localhost"), (bad, missing.as_str())] {
+        let added = proxy_store::add_domain(&f.pool, id, f.app, host)
+            .await
+            .unwrap();
+        assert_eq!(added, proxy_store::AddDomain::Added);
+    }
+
+    qalaa_web::web::DomainRecheck::default().pass(&f.st).await;
+
+    let (pool, app) = (&f.pool, f.app);
+    let verified = |id| async move {
+        proxy_store::get_domain(pool, app, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .verified
+    };
+    assert!(verified(good).await);
+    assert!(!verified(bad).await);
 }
 
 #[tokio::test]

@@ -835,6 +835,8 @@ pub struct StorageForm {
     access_key: String,
     #[serde(default)]
     secret_key: String,
+    #[serde(default)]
+    move_ack: Option<String>,
 }
 
 fn valid_host_part(s: &str) -> bool {
@@ -881,10 +883,29 @@ pub async fn storage_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     storage_page(&v, StatusCode::OK, None).await
 }
 
+/// Shown while there are backups that a change of endpoint or bucket would leave behind.
+fn move_warning(l: Locale, stored: i64) -> String {
+    if stored == 0 {
+        return String::new();
+    }
+    format!(
+        "<p>{}</p><p><label><input type=\"checkbox\" name=\"move_ack\" value=\"1\"> {}</label></p>",
+        esc(&t(l, "backups.storage.move_warning")),
+        esc(&t(l, "backups.storage.move_ack")),
+    )
+}
+
 async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
     let (st, cx, l) = (v.st, v.cx, v.cx.locale);
     let s = match backups::get_storage(&st.pool).await {
         Ok(s) => s,
+        Err(e) => {
+            tracing::error!("storage page: {e}");
+            return internal(l);
+        }
+    };
+    let stored = match backups::stored_backups(&st.pool).await {
+        Ok(n) => n,
         Err(e) => {
             tracing::error!("storage page: {e}");
             return internal(l);
@@ -974,6 +995,7 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "",
                 &format!("maxlength=\"256\" autocomplete=\"new-password\" {ltr}")
             ),
+            move_warning(l, stored),
             submit(l, "backups.storage.save"),
         ]
         .concat();
@@ -1028,6 +1050,26 @@ pub async fn storage_post(
             &v,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("backups.invalid.storage"),
+        )
+        .await;
+    }
+    let moved = match (
+        backups::get_storage(&st.pool).await,
+        backups::stored_backups(&st.pool).await,
+    ) {
+        (Ok(old), Ok(n)) => {
+            n > 0 && old.is_some_and(|o| o.endpoint != endpoint || o.bucket != f.bucket.trim())
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!("save backup storage: {e}");
+            return internal(cx.locale);
+        }
+    };
+    if moved && f.move_ack.is_none() {
+        return storage_page(
+            &v,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("backups.storage.move_required"),
         )
         .await;
     }

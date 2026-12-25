@@ -87,6 +87,39 @@ pub async fn set_verified(pool: &PgPool, app: Uuid, id: Uuid) -> Result<bool, sq
         == 1)
 }
 
+/// A domain still waiting for its DNS, with the server it must point to.
+pub struct Unverified {
+    pub id: Uuid,
+    pub app_id: Uuid,
+    pub hostname: String,
+    pub server_id: Uuid,
+}
+
+/// Unverified domains added less than `max_age_secs` ago.
+pub async fn list_unverified(
+    pool: &PgPool,
+    max_age_secs: i64,
+) -> Result<Vec<Unverified>, sqlx::Error> {
+    sqlx::query(
+        "SELECT d.id, d.app_id, d.hostname, a.server_id FROM domains d
+         JOIN apps a ON a.id = d.app_id
+         WHERE NOT d.verified AND d.created_at > now() - make_interval(secs => $1::double precision)",
+    )
+    .bind(max_age_secs)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(Unverified {
+            id: r.try_get("id")?,
+            app_id: r.try_get("app_id")?,
+            hostname: r.try_get("hostname")?,
+            server_id: r.try_get("server_id")?,
+        })
+    })
+    .collect()
+}
+
 pub async fn get_domain(
     pool: &PgPool,
     app: Uuid,

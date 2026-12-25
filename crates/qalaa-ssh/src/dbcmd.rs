@@ -61,13 +61,21 @@ pub fn start(run: &DbRun<'_>) -> Result<Start, RuntimeError> {
         .collect();
     let file = quote(&format!("/dev/shm/qalaa-db-{}.env", run.name));
     // No -p: the database is reachable only from containers on the shared network.
+    // A failed start is cleaned up here, on the server, where it is known that neither the
+    // container nor the volume existed before. The panel, which may only have seen the
+    // connection drop, never removes them for a failed start. Absence is read from a listing:
+    // a listing that fails ends the script, where a failed `inspect` would look like "absent".
     let script = format!(
-        "f={file}; umask 077; cat > \"$f\" && \
-         {{ docker volume inspect {v} >/dev/null 2>&1 && {{ rm -f \"$f\"; exit {EXIT_VOLUME_EXISTS}; }}; true; }} && \
-         {{ docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null; }} && \
+        "f={file}; umask 077; trap 'rm -f \"$f\"' EXIT; cat > \"$f\" || exit 1; \
+         vs=$(docker volume ls -q -f name={v}) || exit; \
+         if printf '%s\\n' \"$vs\" | grep -qx {v}; then exit {EXIT_VOLUME_EXISTS}; fi; \
+         cs=$(docker ps -a --format '{{{{.Names}}}}' -f name={c}) || exit; \
+         if printf '%s\\n' \"$cs\" | grep -qx {c}; then echo 'the container name is already in use' >&2; exit 125; fi; \
+         docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null || exit; \
          docker run -d --name {c} --network {NETWORK} --restart unless-stopped \
          --label qalaa.managed=true --label qalaa.database={engine} \
-         -v {v}:{data} {user}--env-file \"$f\" {img}{args}; rc=$?; rm -f \"$f\"; exit $rc",
+         -v {v}:{data} {user}--env-file \"$f\" {img}{args} || \
+         {{ rc=$?; docker rm -f {c} >/dev/null 2>&1; docker volume rm {v} >/dev/null 2>&1; exit $rc; }}",
         engine = e.as_str(),
         data = quote(e.data_dir()),
     );
@@ -169,6 +177,66 @@ mod tests {
         assert!(s.contains("REDIS_PASSWORD"));
         let p = run(Engine::Postgres, "pg").unwrap().script;
         assert!(!p.contains("--user"));
+    }
+
+    /// Runs the start script with `docker` replaced by a shell function that reports every
+    /// call, so what a failed start removes can be seen.
+    #[cfg(target_os = "linux")]
+    fn start_with_fake_docker(name: &str, fake: &str) -> (Option<i32>, String) {
+        let script = run(Engine::Postgres, name).unwrap().script;
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "exec 3>&2; docker() {{ echo \"docker $*\" >&3; {fake}; }}; {script}"
+            ))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_start_removes_only_what_it_created() {
+        let gone = |log: &str| log.contains("docker rm ") || log.contains("docker volume rm ");
+
+        let kept = r#"case "$1 $2" in "volume ls") echo qalaa-db-kept-data;; esac"#;
+        let (code, log) = start_with_fake_docker("kept", kept);
+        assert_eq!(code, i32::try_from(EXIT_VOLUME_EXISTS).ok());
+        assert!(!gone(&log), "{log}");
+
+        let taken = r#"case "$1" in ps) echo qalaa-db-taken;; esac"#;
+        let (code, log) = start_with_fake_docker("taken", taken);
+        assert_eq!(code, Some(125));
+        assert!(log.contains("already in use") && !gone(&log), "{log}");
+
+        // Docker cannot say what exists, or the env file cannot be written: nothing is removed.
+        for broken in [
+            r#"case "$1 $2" in "volume ls") return 1;; esac; if [ "$1" = run ]; then return 7; fi"#,
+            r#"if [ "$1" = ps ] || [ "$1" = run ]; then return 7; fi"#,
+        ] {
+            let (code, log) = start_with_fake_docker("unsure", broken);
+            assert!(code != Some(0) && !gone(&log), "{log}");
+            assert!(!log.contains("docker run"), "{log}");
+        }
+        let (code, log) = start_with_fake_docker("nofile", "true; }; cat() { return 1");
+        assert!(code == Some(1) && !gone(&log), "{log}");
+
+        let (code, log) =
+            start_with_fake_docker("broken", r#"if [ "$1" = run ]; then return 7; fi"#);
+        assert_eq!(code, Some(7));
+        assert!(log.contains("docker rm -f qalaa-db-broken\n"), "{log}");
+        assert!(
+            log.contains("docker volume rm qalaa-db-broken-data\n"),
+            "{log}"
+        );
+
+        let (code, log) = start_with_fake_docker("fine", "true");
+        assert_eq!(code, Some(0));
+        assert!(!gone(&log), "{log}");
     }
 
     #[test]
