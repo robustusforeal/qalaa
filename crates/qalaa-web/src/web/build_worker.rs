@@ -3,7 +3,7 @@
 //! through the build state machine, and records the result. The database allows one
 //! running build per app, so two builds of one app never overlap.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qalaa_core::apps::{self, AppRecord, Begin};
@@ -15,9 +15,12 @@ use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow, PlanLook, Pla
 use qalaa_core::deploy::{AppName, Digest, ImageRepo};
 use qalaa_core::secret::Secret;
 use qalaa_core::store::{self, ServerRecord};
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::actions;
+use super::alerts::{self, FailureAlert, Kind};
 use super::approvals::{self, Verdict};
 use super::common::audit;
 use super::deploy::{Job, run_job};
@@ -25,6 +28,10 @@ use super::servers::docker_of;
 use super::state::AppState;
 
 const IDLE_POLL: Duration = Duration::from_secs(5);
+const BUSY_RETRY: Duration = Duration::from_secs(10);
+/// How long a finished build waits for a busy app before its auto deploy is given up.
+// shortcut: the wait lives in memory, a panel restart ends it; persist it if that happens.
+const BUSY_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// Marks builds a stopped panel left running as failed, then starts the worker.
 pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
@@ -46,8 +53,7 @@ async fn worker(st: AppState) {
             Ok(Some(row)) => {
                 let st = st.clone();
                 tokio::spawn(async move {
-                    run_build(&st, row).await;
-                    drop(permit);
+                    run_build(&st, row, permit).await;
                 });
             }
             Ok(None) => {
@@ -73,7 +79,7 @@ fn refuse(code: &'static str, why: impl Into<String>) -> Refused {
     Refused(code, why.into())
 }
 
-pub(super) async fn run_build(st: &AppState, row: BuildRow) {
+pub(super) async fn run_build(st: &AppState, row: BuildRow, slot: OwnedSemaphorePermit) {
     let resource = format!("app:{}", row.app_id);
     // Taken before the settings are read, so a preview started later counts as newer.
     let look = builds::next_plan_look(&st.pool).await;
@@ -85,6 +91,9 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow) {
                 app_id: app.id,
                 build: row.id,
                 requested_by: row.requested_by,
+                slot: Mutex::new(Some(slot)),
+                retry: BUSY_RETRY,
+                limit: BUSY_LIMIT,
             };
             let out = build_flow::run(&docker, &deployer, &plan).await;
             // The plan detected for a repository without a Dockerfile is kept for the app,
@@ -268,10 +277,61 @@ struct AutoDeploy<'a> {
     build: Uuid,
     /// Who queued the build, when a person did. They cannot approve its deploy.
     requested_by: Option<Uuid>,
+    /// The build's concurrency slot, given back while waiting for a busy app.
+    slot: Mutex<Option<OwnedSemaphorePermit>>,
+    retry: Duration,
+    limit: Duration,
+}
+
+enum Attempt {
+    Done(Launch),
+    Busy(Box<(AppRecord, ServerRecord)>),
 }
 
 impl Deployer for AutoDeploy<'_> {
+    /// Waits while another deploy, a restart or a recovery holds the app. The build stays
+    /// `running` meanwhile, so a newer build of the app cannot deploy before this one.
     async fn deploy(&self, digest: &Digest) -> Result<Launch, String> {
+        let deadline = Instant::now() + self.limit;
+        loop {
+            let busy = match self.attempt(digest).await? {
+                Attempt::Done(launch) => return Ok(launch),
+                Attempt::Busy(busy) => busy,
+            };
+            if Instant::now() >= deadline {
+                let (app, server) = *busy;
+                let why = "the app stayed busy, so the new image was not deployed".to_owned();
+                self.alert_dropped(app, server, digest, &why);
+                return Err(why);
+            }
+            if let Ok(mut slot) = self.slot.lock() {
+                slot.take();
+            }
+            tokio::time::sleep(self.retry).await;
+        }
+    }
+}
+
+impl AutoDeploy<'_> {
+    fn alert_dropped(&self, app: AppRecord, server: ServerRecord, digest: &Digest, why: &str) {
+        let env = apps::open_env(&self.st.vault, app.id, &app.env_enc).unwrap_or_default();
+        alerts::spawn_failure(
+            self.st,
+            FailureAlert {
+                kind: Kind::Deploy,
+                app_id: app.id,
+                app: app.name,
+                server: server.name,
+                digest: digest.as_str().to_owned(),
+                code: "deploy_busy".into(),
+                error: why.to_owned(),
+            },
+            env,
+        );
+    }
+
+    /// One try, with the app, its server and the deploy rules read afresh.
+    async fn attempt(&self, digest: &Digest) -> Result<Attempt, String> {
         let st = self.st;
         let app = apps::get_app(&st.pool, self.app_id)
             .await
@@ -290,7 +350,7 @@ impl Deployer for AutoDeploy<'_> {
         match approvals::check(st, app.id, digest, user, None, false, &key).await {
             Ok(Verdict::Go) => {}
             Ok(Verdict::Frozen) => return Err("deploys of this app are frozen right now".into()),
-            Ok(Verdict::Pending(_)) => return Ok(Launch::Waiting),
+            Ok(Verdict::Pending(_)) => return Ok(Attempt::Done(Launch::Waiting)),
             Ok(Verdict::OtherPending) => {
                 return Err("another deploy of this app already waits for approval".into());
             }
@@ -319,12 +379,104 @@ impl Deployer for AutoDeploy<'_> {
                     rollback_of: None,
                 };
                 tokio::spawn(run_job(st.clone(), job));
-                Ok(Launch::Started)
+                Ok(Attempt::Done(Launch::Started))
             }
-            Ok(Begin::Replay(_)) => Ok(Launch::Started),
+            Ok(Begin::Replay(_)) => Ok(Attempt::Done(Launch::Started)),
             Ok(Begin::KeyReuse) => Err("the deploy key was used for another digest".into()),
-            Ok(Begin::Busy) => Err("another deploy of this app is running".into()),
+            Ok(Begin::Busy) => Ok(Attempt::Busy(Box::new((app, server)))),
             Err(e) => Err(format!("deploy not started: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use qalaa_core::apps::{CreateOutcome, NewApp};
+    use qalaa_core::auth::crypto::SecretBox;
+    use qalaa_core::db;
+
+    use super::*;
+    use crate::web::Config;
+
+    const OLD: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NEW: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// An app whose one deploy slot is taken by a pending deployment.
+    async fn busy_app() -> (AppState, Uuid, Uuid) {
+        let url =
+            std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
+        let pool = db::connect(&Secret::new(url)).await.expect("connect");
+        db::migrate(&pool).await.expect("migrate");
+        let key = [Uuid::new_v4(), Uuid::new_v4()].map(|u| u.into_bytes());
+        let vault = SecretBox::from_key_bytes(key.as_flattened()).unwrap();
+        let st = AppState::new(pool.clone(), vault, Config::default());
+        let tag = Uuid::new_v4().simple().to_string();
+        let rec = ServerRecord {
+            id: Uuid::nil(),
+            name: format!("srv-{tag}"),
+            host: "203.0.113.7".into(),
+            port: 22,
+            ssh_user: "deploy".into(),
+            ssh_key_path: "/k".into(),
+            host_key_fingerprint: "SHA256:test".into(),
+        };
+        assert!(store::add_server(&pool, &rec).await.unwrap());
+        let servers = store::list_server_records(&pool).await.unwrap();
+        let server = servers.iter().find(|s| s.name == rec.name).unwrap().id;
+        let app = Uuid::new_v4();
+        let env = apps::seal_env(&st.vault, app, &[]).unwrap();
+        let new = NewApp {
+            id: app,
+            name: &format!("app-{}", &tag[..12]),
+            server_id: server,
+            image_repo: "registry.example/web",
+            digest: OLD,
+            port: 8080,
+            health_path: "/",
+            env_enc: &env,
+        };
+        let made = apps::create_app(&pool, &new).await.unwrap();
+        assert_eq!(made, CreateOutcome::Created);
+        let held = apps::begin_deployment(&pool, app, OLD, "held-by-a-person", Uuid::nil()).await;
+        let Ok(Begin::Started(held)) = held else {
+            panic!("the first deploy starts");
+        };
+        (st, app, held)
+    }
+
+    fn auto(st: &AppState, app: Uuid, limit: Duration) -> AutoDeploy<'_> {
+        AutoDeploy {
+            st,
+            app_id: app,
+            build: Uuid::new_v4(),
+            requested_by: None,
+            slot: Mutex::new(None),
+            retry: Duration::from_millis(50),
+            limit,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_busy_app_delays_the_auto_deploy_and_gives_up_after_the_limit() {
+        let (st, app, held) = busy_app().await;
+        let new = Digest::parse(NEW).unwrap();
+
+        let gave_up = auto(&st, app, Duration::from_millis(200))
+            .deploy(&new)
+            .await;
+        assert!(gave_up.is_err_and(|why| why.contains("busy")));
+
+        let waiting = auto(&st, app, Duration::from_secs(30));
+        let free = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            sqlx::query("UPDATE deployments SET status = 'failed' WHERE id = $1")
+                .bind(held)
+                .execute(&st.pool)
+                .await
+                .unwrap();
+        };
+        let (launched, ()) = tokio::join!(waiting.deploy(&new), free);
+        assert_eq!(launched, Ok(Launch::Started));
     }
 }
