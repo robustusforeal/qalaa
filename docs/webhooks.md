@@ -57,6 +57,13 @@ compare in constant time, and refuse a timestamp that is too old. To drop repeat
 `X-Qalaa-Delivery`: the panel retries on failure, so a receiver that was slow can see one
 delivery twice.
 
+## Testing and editing
+
+**Send a test** posts one delivery with the event `webhook.test`, signed like any other, and it
+shows in the history. **Edit** changes the events and, if you type one, the address. The secret
+and the history are kept. Deliveries already finished keep showing the address they went to; one
+still waiting for a retry goes to the new address.
+
 ## Delivery
 
 Nothing waits for the receiver. The event is queued from its own task, so a slow or dead
@@ -75,7 +82,7 @@ address never delays a deploy, a backup or a page.
   **Send again**, which posts the same body with the same delivery id.
 - A delivery that failed for good is written to the audit log (`webhook.delivery_failed`).
   Adding, removing and sending again are audited too (`webhook.add`, `webhook.delete`,
-  `webhook.resend`). The audit rows hold the event names, never the address or the secret.
+  `webhook.resend`, `webhook.update`, `webhook.test`). The audit rows hold the event names, never the address or the secret.
 - A delivery left "sending" by a restart is picked up when the panel starts, with the tries it
   has left and the same delivery id. One older than a day is marked failed instead.
 - History is kept 30 days, with the hourly metrics. Removing a webhook removes its history.
@@ -84,7 +91,7 @@ address never delays a deploy, a backup or a page.
 
 - Plain `http` addresses, and private or loopback addresses, are refused. There is no setting to
   allow them: the panel is the one that connects, so this stays a hard rule.
-- No pausing a webhook, no editing its events or address: remove it and add it again.
+- No pausing a webhook: remove it and add it again.
 - No per-app filter: an event is sent for every app and server.
 - A receiver can get one delivery twice if the panel stops between its answer and the record of
   it: deduplicate on `X-Qalaa-Delivery`.

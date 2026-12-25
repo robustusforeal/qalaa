@@ -193,6 +193,39 @@ pub async fn list(pool: &PgPool) -> Result<Vec<HookView>, sqlx::Error> {
         .collect()
 }
 
+/// Changes the events and, when one is given, the address. The secret and the history stay,
+/// and finished deliveries keep showing the address they went to. A pending one goes to the
+/// new address.
+pub async fn update(
+    pool: &PgPool,
+    id: Uuid,
+    url: Option<&str>,
+    events: &[String],
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE webhook_deliveries d SET sent_url = w.url FROM outgoing_webhooks w
+         WHERE w.id = $1 AND d.webhook_id = w.id AND d.sent_url IS NULL
+           AND d.status <> 'pending' AND w.url <> $2",
+    )
+    .bind(id)
+    .bind(url)
+    .execute(&mut *tx)
+    .await?;
+    let found = sqlx::query(
+        "UPDATE outgoing_webhooks SET url = coalesce($2, url), events = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(url)
+    .bind(events)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    tx.commit().await?;
+    Ok(found)
+}
+
 /// Removes the webhook and, with it, its delivery history.
 pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query("DELETE FROM outgoing_webhooks WHERE id = $1")
@@ -330,7 +363,8 @@ pub async fn claim_pending(pool: &PgPool) -> Result<Vec<(Job, u32)>, sqlx::Error
 pub async fn begin_resend(pool: &PgPool, id: Uuid) -> Result<Option<Job>, sqlx::Error> {
     let row = sqlx::query(
         "UPDATE webhook_deliveries
-         SET status = 'pending', attempts = 0, last_code = NULL, last_error = '', updated_at = now()
+         SET status = 'pending', attempts = 0, last_code = NULL, last_error = '', sent_url = NULL,
+             updated_at = now()
          WHERE id = $1
            AND (status = 'failed'
                 OR (status = 'pending' AND updated_at < now() - make_interval(secs => $2::float8)))
@@ -367,7 +401,7 @@ pub struct DeliveryRow {
 
 pub async fn list_deliveries(pool: &PgPool, limit: i64) -> Result<Vec<DeliveryRow>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT d.id, w.url, d.event, d.attempts, d.last_code, d.last_error,
+        "SELECT d.id, coalesce(d.sent_url, w.url) AS url, d.event, d.attempts, d.last_code, d.last_error,
                 CASE WHEN d.status = 'pending' AND d.updated_at < now() - make_interval(secs => $2::float8)
                      THEN 'failed' ELSE d.status END AS status,
                 extract(epoch FROM d.updated_at)::bigint AS at
