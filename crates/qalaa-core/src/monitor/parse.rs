@@ -166,6 +166,13 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
         push(Entity::Server, "mem_free_mb", avail / 1024.0);
     }
     for l in get("disk").iter().take(MAX_ITEMS) {
+        // Listed even without a usable size: it is still there.
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if let Some(mount) = f.get(5..).map(|m| m.join(" "))
+            && mount_ok(&mount)
+        {
+            push(Entity::Disk(mount), "mount_listed", 1.0);
+        }
         if let Some((mount, pct, free_kb)) = disk(l) {
             // Only the root mount: it is what an install is checked against.
             if mount == "/" {
@@ -210,6 +217,9 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
         // The fourth field (`OOMKilled`) is optional: a line without it still counts.
         if let [name, state, restarts, rest @ ..] = &f[..] {
             let name = name.trim_start_matches('/');
+            if container_name_ok(name) {
+                push(Entity::Container(name.into()), "container_listed", 1.0);
+            }
             if container_name_ok(name)
                 && let Ok(r) = restarts.trim().parse::<u32>()
             {
@@ -489,6 +499,17 @@ mod tests {
     fn identical_cpu_counters_give_no_cpu_sample() {
         let out = "@@stat1\ncpu 1 1 1 1 1 0 0 0\n@@stat2\ncpu 1 1 1 1 1 0 0 0\n";
         assert!(parse_snapshot(out, 0).is_empty());
+    }
+
+    #[test]
+    fn a_mount_or_container_with_unreadable_figures_is_still_listed() {
+        let v = parse_snapshot(
+            "@@disk\ntmpfs 0 0 0 - /run/empty\nok\n@@ctr\n/web|running|?|false\nok\n",
+            0,
+        );
+        let listed = |e: Entity| v.iter().any(|s| s.entity == e);
+        assert!(listed(Entity::Disk("/run/empty".into())));
+        assert!(listed(Entity::Container("web".into())));
     }
 
     #[test]

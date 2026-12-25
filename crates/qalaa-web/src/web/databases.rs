@@ -721,6 +721,10 @@ pub async fn delete_post(
             Some("databases.delete.failed"),
         );
     }
+    // The delete takes the rules scoped to its app with it.
+    let Some(_held) = super::monitor_worker::end_alerts_of(&st, id).await else {
+        return internal(cx.locale);
+    };
     match store_db::delete(&st.pool, id).await {
         Ok(_) => {
             audit(
