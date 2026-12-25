@@ -232,7 +232,7 @@ QALAA_TRUST_PROXY=true
 QALAA_PUBLIC_URL=https://your.domain
 ```
 
-That file is for script installs. With Docker, pass both as `-e` flags to `docker run` (for example `-e QALAA_TRUST_PROXY=true -e QALAA_PUBLIC_URL=https://your.domain`), then remove and recreate the container. A plain restart keeps the old environment. The panel SSH key lives in the `/var/lib/qalaa/ssh` mount from the `docker run` above. A container that was started without that mount keeps the key inside itself, and removing it deletes the key. Before you remove such a container, copy the key out: `sudo install -d -o 65532 -m 700 /var/lib/qalaa/ssh`, then `sudo docker cp qalaa:/var/lib/qalaa/ssh/. /var/lib/qalaa/ssh/` and `sudo chown -R 65532 /var/lib/qalaa/ssh`.
+That file is for script installs. With Docker, pass both as `-e` flags to `docker run` (for example `-e QALAA_TRUST_PROXY=true -e QALAA_PUBLIC_URL=https://your.domain`), then remove and recreate the container. A plain restart keeps the old environment. The panel SSH key lives in the `/var/lib/qalaa/ssh` mount from the `docker run` above. A named volume (`-v qalaa-state:/var/lib/qalaa`) works too and needs no `chown`. A container that was started with neither keeps the key in an unnamed volume that a new container does not pick up, and `docker rm -v` deletes it. Before you remove such a container, copy the key out: `sudo install -d -o 65532 -m 700 /var/lib/qalaa/ssh`, then `sudo docker cp qalaa:/var/lib/qalaa/ssh/. /var/lib/qalaa/ssh/` and `sudo chown -R 65532 /var/lib/qalaa/ssh`.
 
 ### nginx
 
