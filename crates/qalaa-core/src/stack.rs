@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_yaml::{Mapping, Value};
 
+use crate::limits::within_size;
 use crate::volumes::parse_mount_path;
 
 /// Every i18n key a refusal can carry. A test checks that each one exists in both catalogs.
@@ -220,14 +221,14 @@ pub fn required_vars(yaml: &str) -> Vec<String> {
 }
 
 fn parse(text: &str) -> Result<Mapping, Refusal> {
-    if text.len() > MAX_BYTES {
+    let Some(data) = within_size(text.as_bytes(), MAX_BYTES) else {
         return Err(no(
             "stack.refused.too_big",
             format!("{} KiB", MAX_BYTES / 1024),
         ));
-    }
+    };
     let mut v: Value =
-        serde_yaml::from_str(text).map_err(|e| no("stack.refused.yaml", e.to_string()))?;
+        serde_yaml::from_slice(data).map_err(|e| no("stack.refused.yaml", e.to_string()))?;
     // Anchors with `<<` are common in compose files: resolve them before checking.
     v.apply_merge()
         .map_err(|e| no("stack.refused.yaml", e.to_string()))?;
