@@ -600,8 +600,23 @@ async fn an_app_with_a_preview_cannot_be_deleted() {
     let refused = previews::create(&f.pool, &new).await.unwrap();
     assert_eq!(refused, previews::Created::Deleting);
     lock.rollback().await.unwrap();
-    let created = previews::create(&f.pool, &new).await.unwrap();
-    assert_eq!(created, previews::Created::Done);
+    // The other order: a deletion waits for a creation already under way. The config
+    // row is held so the creation stalls after taking its side of the lock.
+    let mut holder = f.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM app_preview_config WHERE app_id = $1 FOR UPDATE")
+        .bind(f.app)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let pause = std::time::Duration::from_millis(300);
+    let (created, ()) = tokio::join!(previews::create(&f.pool, &new), async {
+        tokio::time::sleep(pause).await;
+        let mut lock = std::pin::pin!(volumes_store::lock_for_delete(&f.pool, f.app));
+        assert!(tokio::time::timeout(pause, &mut lock).await.is_err());
+        holder.rollback().await.unwrap();
+        lock.await.unwrap().rollback().await.unwrap();
+    });
+    assert_eq!(created.unwrap(), previews::Created::Done);
 
     let router = routes()
         .layer(Extension(ctx(Role::Admin)))
