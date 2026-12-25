@@ -36,8 +36,9 @@ App page, **Automatic rollback** (Owner and Administrator). It is off by default
 
 - The signal is the monitor's health probe of the app, not the share of 5xx answers: the proxy
   does not count answers per route yet.
-- Setting changes apply from the next deploy. The watch lives in memory: if the panel restarts
-  during the window the watch ends and the deploy stays as it is.
+- Setting changes apply from the next deploy. A watch survives a panel restart or update: it
+  goes on with the time it has left. If that time ran out while the panel was down, the deploy
+  stays as it is and the audit log says the watch was dropped.
 - If another deploy holds the app when the rollback is due, the rollback is skipped and audited
   as denied.
 - A rollback needs an earlier successful deployment and its image on the server.

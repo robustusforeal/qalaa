@@ -519,6 +519,7 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
             "{stale} terminal session(s) were interrupted by the last stop and are closed"
         );
     }
+    autorollback::resume(&state).await?;
     tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);
     Ok(())
