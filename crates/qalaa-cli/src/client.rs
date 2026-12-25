@@ -65,7 +65,9 @@ impl Client {
             .text()
             .await
             .map_err(|e| CliError::Network(describe(&e)))?;
-        let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let Ok(json) = serde_json::from_str::<Value>(&text) else {
+            return Err(CliError::NotApi(status));
+        };
         if (200..300).contains(&status) {
             return Ok((status, json));
         }
