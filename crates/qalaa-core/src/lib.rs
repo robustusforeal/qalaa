@@ -108,6 +108,7 @@ pub mod proxy_apply;
 pub mod proxy_store;
 #[cfg(feature = "db")]
 pub mod reconcile;
+#[cfg(feature = "db")]
 pub mod recovery_store;
 #[cfg(feature = "db")]
 pub mod rotate;
