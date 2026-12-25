@@ -13,6 +13,7 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo};
 use qalaa_core::deploy_flow::{self, Plan, ScanPlan, Switch, SwitchError, Timing};
+use qalaa_core::reconcile::{self, Interrupted};
 use qalaa_core::role::Role;
 use qalaa_core::scan::{Mode, Scanned, Severity};
 use qalaa_core::scan_store;
@@ -41,6 +42,8 @@ use qalaa_core::i18n::Locale;
 
 /// Longest the proxy step may take: one write and one read over SSH.
 const PROXY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Between rounds of settling interrupted deploys.
+const RECONCILE_PAUSE: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 pub struct DeployForm {
@@ -500,6 +503,43 @@ pub(super) async fn reapply(
         Ok(Ok(a)) => Ok(format!("{a:?}")),
         Ok(Err(e)) => Err(("failed", e.to_string())),
         Err(_) => Err(("timeout", "timed out".into())),
+    }
+}
+
+/// Settles what deploys cut off by the last stop left behind, retrying while a server
+/// cannot be reached. Nothing new is added until the next start, so it ends when done.
+pub async fn reconcile_interrupted(st: AppState) {
+    loop {
+        match reconcile::pending(&st.pool).await {
+            Ok(rows) if rows.is_empty() => return,
+            Ok(rows) => {
+                for row in rows {
+                    settle_one(&st, &row).await;
+                }
+            }
+            Err(e) => tracing::error!("interrupted deploys not read: {e}"),
+        }
+        tokio::time::sleep(RECONCILE_PAUSE).await;
+    }
+}
+
+async fn settle_one(st: &AppState, row: &Interrupted) {
+    let server = match store::get_server(&st.pool, row.server).await {
+        Ok(Some(s)) => s,
+        other => {
+            tracing::error!(app = %row.app, result = ?other, "server of an interrupted deploy unreadable");
+            return;
+        }
+    };
+    let _one_at_a_time = st.proxy_locks.lock(row.server).await;
+    let docker = docker_of(&server);
+    let done = tokio::time::timeout(PROXY_TIMEOUT, reconcile::settle(&st.pool, &docker, row)).await;
+    match done {
+        Ok(Ok(())) => {
+            tracing::info!(app = %row.app, deployment = %row.deployment, "interrupted deploy settled")
+        }
+        Ok(Err(e)) => tracing::warn!(app = %row.app, "interrupted deploy not settled yet: {e}"),
+        Err(_) => tracing::warn!(app = %row.app, "interrupted deploy not settled yet: timed out"),
     }
 }
 

@@ -515,7 +515,8 @@ async fn finish(
 pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query(
         "UPDATE deployments SET status = 'failed', error_code = 'interrupted',
-                error = 'the panel stopped during this deploy', finished_at = now()
+                error = 'the panel stopped during this deploy', finished_at = now(),
+                reconcile = status = 'running'
          WHERE status IN ('pending', 'running')
            AND id NOT IN (SELECT deployment_id FROM rollouts)",
     )

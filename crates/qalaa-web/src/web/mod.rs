@@ -92,6 +92,7 @@ pub use appearance::load as load_appearance;
 pub use auth::reset_second_factor;
 pub use common::parent_page;
 pub use ctx::{Authed, Ctx, Side, cookie, origin_ok, pick_ip};
+pub use deploy::reconcile_interrupted;
 pub use healthz::probe as healthcheck;
 pub use state::{AppState, Config};
 
