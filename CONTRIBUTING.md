@@ -42,7 +42,7 @@ cargo test --workspace -- --include-ignored
 
 ## What CI checks
 
-Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, the minimum supported Rust version (MSRV), ShellCheck on `install.sh`, `scripts/proxy-update.sh`, `deploy/demo/check.sh`, `scripts/e2e/deploy.sh` and `scripts/install-test.sh` (which also runs: the installer must keep an existing sealing key), `cargo deny` (licenses and sources) and a secret scan, and on pull requests a build of both Docker images. The `End to end` workflow runs a real deploy (see [docs/development.md](docs/development.md)). The `Audit` workflow checks advisories separately. Run the commands above before you push.
+Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, the minimum supported Rust version (MSRV), ShellCheck on `install.sh`, `scripts/proxy-update.sh`, `deploy/demo/check.sh`, `scripts/e2e/deploy.sh`, the self-update script and its tests (`scripts/self-update-test.sh` also runs it against stubbed tools) and `scripts/install-test.sh` (which also runs: the installer must keep an existing sealing key), `cargo deny` (licenses and sources) and a secret scan, and on pull requests a build of both Docker images. The `End to end` workflow runs a real deploy (see [docs/development.md](docs/development.md)). The `Audit` workflow checks advisories separately. Run the commands above before you push.
 
 ## Minimum supported Rust version
 

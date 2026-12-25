@@ -33,6 +33,7 @@ WORK=""
 ACTIVE=0
 PREV=""
 
+# shellcheck disable=SC2329 # called by the trap
 cleanup() {
   if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
   if [ "$ACTIVE" -eq 1 ]; then rm -f "$OUT_DIR/active"; fi
