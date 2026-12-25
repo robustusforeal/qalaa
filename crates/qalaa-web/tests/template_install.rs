@@ -175,9 +175,19 @@ async fn a_server_short_of_room_is_marked_in_the_template_form() {
     let (status, page) = send(&st, Role::Admin, get()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(option(&page).contains("4096 MB"), "{page}");
+    assert!(option(&page).contains("20000 MB"), "{page}");
     assert!(!option(&page).contains("may not fit"), "{page}");
 
     let samples = [sample(Entity::Server, "mem_free_mb", 1.0)];
+    insert_samples(&st.pool, server, &samples).await.unwrap();
+    let (_, page) = send(&st, Role::Admin, get()).await;
+    assert!(option(&page).contains("may not fit"), "{page}");
+
+    // Enough memory again, so only the disk can be what is short.
+    let samples = [
+        sample(Entity::Server, "mem_free_mb", 4096.0),
+        sample(root(), "disk_free_mb", 1.0),
+    ];
     insert_samples(&st.pool, server, &samples).await.unwrap();
     let (_, page) = send(&st, Role::Admin, get()).await;
     assert!(option(&page).contains("may not fit"), "{page}");

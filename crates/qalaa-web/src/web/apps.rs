@@ -307,7 +307,15 @@ struct Room {
 
 /// Free RAM and root disk per server from the last ten minutes of samples. Without samples,
 /// or if they cannot be read, the form simply shows no figures: installing still works.
-async fn free_room(pool: &sqlx::PgPool, servers: &[ServerRecord]) -> HashMap<Uuid, Room> {
+async fn free_room(
+    pool: &sqlx::PgPool,
+    servers: &[ServerRecord],
+    template: &str,
+) -> HashMap<Uuid, Room> {
+    // Only a template form shows figures.
+    if templates::find(template).is_none() {
+        return HashMap::new();
+    }
     let latest = match qalaa_core::monitor::store::latest(pool).await {
         Ok(l) => l,
         Err(e) => {
@@ -443,7 +451,7 @@ pub async fn new_get(
             &alert(cx.locale, "apps.no_servers"),
         ),
         Ok(s) => {
-            let room = free_room(&st.pool, &s).await;
+            let room = free_room(&st.pool, &s, q.template.trim()).await;
             new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref(), &room)
         }
         Err(e) => {
@@ -469,17 +477,20 @@ pub async fn new_post(
             return internal(cx.locale);
         }
     };
-    let room = free_room(&st.pool, &servers).await;
-    let again = |status, key| new_form(&cx, status, &servers, Some(key), Some(&f), &room);
+    // The figures are read only when the form comes back, never on the way to a create.
+    let again = async |status, key| {
+        let room = free_room(&st.pool, &servers, &f.template).await;
+        new_form(&cx, status, &servers, Some(key), Some(&f), &room)
+    };
     let v = match validate(&f) {
         Ok(v) => v,
-        Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
+        Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k).await,
     };
     let mut v = v;
     if let Some(tpl) = v.template {
         match tpl.complete_env(&v.env, || new_token().ok()) {
             Ok(env) => v.env = env,
-            Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
+            Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k).await,
         }
     }
     // Last, so that a form with a mistake never waits for a server.
@@ -488,24 +499,26 @@ pub async fn new_post(
         (None, Some(tpl)) => {
             match apps::name_taken(&st.pool, v.name.as_str()).await {
                 Ok(false) => {}
-                Ok(true) => return again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
+                Ok(true) => return again(StatusCode::CONFLICT, "apps.invalid.duplicate").await,
                 Err(e) => {
                     tracing::error!("app name lookup failed: {e}");
                     return internal(cx.locale);
                 }
             }
             let Some(server) = servers.iter().find(|s| s.id == v.server) else {
-                return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server");
+                return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server").await;
             };
             match docker_of(server).resolve_digest(&v.repo, tpl.tag).await {
                 Ok(d) => (d, Some(tpl.tag)),
                 Err(e) => {
                     tracing::warn!("digest of {}:{} not resolved: {e}", tpl.repo, tpl.tag);
-                    return again(StatusCode::BAD_GATEWAY, "apps.digest.unresolved");
+                    return again(StatusCode::BAD_GATEWAY, "apps.digest.unresolved").await;
                 }
             }
         }
-        (None, None) => return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.digest"),
+        (None, None) => {
+            return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.digest").await;
+        }
     };
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &v.env) else {
@@ -537,7 +550,7 @@ pub async fn new_post(
                 if let Err(e) = volumes_store::delete_app(&st.pool, id, None).await {
                     tracing::error!("app {id} left behind after a volume failure: {e}");
                 }
-                return again(StatusCode::CONFLICT, "volumes.conflict.taken");
+                return again(StatusCode::CONFLICT, "volumes.conflict.taken").await;
             }
             let keys: Vec<&str> = v.env.iter().map(|(k, _)| k.as_str()).collect();
             audit(
@@ -557,9 +570,11 @@ pub async fn new_post(
             }
             redirect(&format!("/apps/{id}"))
         }
-        Ok(CreateOutcome::DuplicateName) => again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
+        Ok(CreateOutcome::DuplicateName) => {
+            again(StatusCode::CONFLICT, "apps.invalid.duplicate").await
+        }
         Ok(CreateOutcome::NoServer) => {
-            again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server")
+            again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server").await
         }
         Err(e) => {
             tracing::error!("create app failed: {e}");
