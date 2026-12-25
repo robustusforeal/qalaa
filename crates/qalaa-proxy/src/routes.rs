@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
+use crate::files::write_atomic;
 use qalaa_core::proxy_config::{MAX_FILE_BYTES, Route, RouteConfig, Upstream, sha256_hex};
 
 pub struct Active {
@@ -84,6 +85,18 @@ impl RouteStore {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Writes the hash of the active route file, which the panel reads to know that this
+    /// proxy serves what it wrote. Nothing is written before a file was loaded.
+    pub fn acknowledge(&self, path: &Path) {
+        let active = self.current();
+        if active.sha256.is_empty() {
+            return;
+        }
+        if let Err(e) = write_atomic(path, active.sha256.as_bytes(), false) {
+            tracing::error!("loaded routes not acknowledged: {e}");
+        }
     }
 
     /// Validates `text` and swaps it in only if valid.
@@ -202,6 +215,23 @@ mod tests {
         assert_eq!(s.reload(&path), Reload::Missing);
         assert_eq!(s.current().version(), 2);
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_loaded_file_is_acknowledged() {
+        let dir = std::env::temp_dir().join(format!("qalaa-ack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("loaded.sha256");
+        let s = RouteStore::new();
+        s.acknowledge(&path);
+        assert!(!path.exists());
+
+        let text = file(1, "a.example.com", "web-1:8080");
+        s.load_text(&text);
+        s.load_text("garbage");
+        s.acknowledge(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), sha256_hex(&text));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
