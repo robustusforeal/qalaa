@@ -262,7 +262,7 @@ async fn begin(
     .bind(app)
     .fetch_optional(&mut *tx)
     .await?;
-    if leased == Some(true) {
+    if leased == Some(true) || restoring(&mut tx, app).await? {
         return Ok(Begin::Busy);
     }
     // A recovery replaces the server's containers, so a rollout on them is over.
@@ -324,6 +324,18 @@ async fn begin(
     }
 }
 
+/// A restore writes into the app's data: no container of it may be started meanwhile.
+/// Read under the app row lock, which `backups::start_restore` takes too.
+async fn restoring(db: &mut sqlx::PgConnection, app: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM restores r JOIN backup_targets t ON t.id = r.target_id
+                         WHERE t.app_id = $1 AND r.status = 'running')",
+    )
+    .bind(app)
+    .fetch_one(db)
+    .await
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RestartAdmit {
     /// The app is leased to this restart until `end_restart` or the lease runs out.
@@ -359,7 +371,11 @@ pub async fn begin_restart(
     .fetch_one(&mut *tx)
     .await?;
     // On this transaction, so no second pool connection is taken while it is open.
-    if leased || deploying || crate::recovery_store::app_reserved(&mut *tx, app).await? {
+    if leased
+        || deploying
+        || restoring(&mut tx, app).await?
+        || crate::recovery_store::app_reserved(&mut *tx, app).await?
+    {
         return Ok(RestartAdmit::Busy);
     }
     sqlx::query("UPDATE apps SET restart_until = now() + $2::double precision * interval '1 second' WHERE id = $1")

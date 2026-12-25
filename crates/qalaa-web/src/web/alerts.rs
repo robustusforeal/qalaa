@@ -27,6 +27,10 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 pub enum Kind {
     Deploy,
     Rollback,
+    /// A build failed, or could not start the deploy it was set to start.
+    Build,
+    /// A stack deploy failed. `app_id` names the stack.
+    StackDeploy,
     Test,
     /// A scheduled or manual backup failed. pp_id and pp name the backup target.
     BackupFailed,
@@ -41,6 +45,8 @@ impl Kind {
         match self {
             Kind::Deploy => "mail.subject.deploy_failed",
             Kind::Rollback => "mail.subject.rollback_failed",
+            Kind::Build => "mail.subject.build_failed",
+            Kind::StackDeploy => "mail.subject.deploy_failed",
             Kind::Test => "mail.subject.test",
             Kind::BackupFailed => "mail.subject.backup_failed",
             Kind::DrillFailed => "mail.subject.drill_failed",
@@ -135,7 +141,8 @@ pub fn compose(
     let link = match a.kind {
         Kind::BackupFailed | Kind::DrillFailed => format!("{base}/backups"),
         Kind::AuditExportFailed => format!("{base}/backups/audit"),
-        Kind::Deploy | Kind::Rollback | Kind::AutoRollback | Kind::Test => {
+        Kind::StackDeploy => format!("{base}/stacks/{}", a.app_id),
+        Kind::Deploy | Kind::Rollback | Kind::Build | Kind::AutoRollback | Kind::Test => {
             format!("{base}/apps/{}", a.app_id)
         }
     };
@@ -473,7 +480,8 @@ pub fn spawn_send(st: &AppState, alert: FailureAlert, mail: Mail) {
             Kind::Test => "alerts".to_owned(),
             Kind::BackupFailed | Kind::DrillFailed => format!("backup-target:{}", alert.app_id),
             Kind::AuditExportFailed => "audit-export".to_owned(),
-            Kind::Deploy | Kind::Rollback | Kind::AutoRollback => {
+            Kind::StackDeploy => format!("stack:{}", alert.app_id),
+            Kind::Deploy | Kind::Rollback | Kind::Build | Kind::AutoRollback => {
                 format!("app:{}", alert.app_id)
             }
         };
@@ -792,5 +800,16 @@ mod tests {
         ] {
             assert!(ar.contains_key(k) && en.contains_key(k), "{k}");
         }
+    }
+
+    #[test]
+    fn a_stack_alert_links_to_the_stack() {
+        let mut a = alert();
+        a.kind = Kind::StackDeploy;
+        let mail = compose(&a, Locale::En, Some("https://panel.example"), &[]);
+        assert!(
+            mail.body
+                .contains(&format!("https://panel.example/stacks/{}", a.app_id))
+        );
     }
 }

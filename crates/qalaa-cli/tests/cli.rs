@@ -881,3 +881,82 @@ async fn a_failed_deployment_with_json_still_fails_but_carries_the_final_json() 
     };
     assert!(matches!(e, CliError::DeploymentFailed { json: None, .. }));
 }
+
+#[tokio::test]
+async fn a_failed_or_timed_out_wait_still_names_the_deployment() {
+    let c = cred();
+    let failed = r#"{"deployment":{"id":"d-9","status":"failed","error_code":"health_check"}}"#;
+    let running = r#"{"deployment":{"id":"d-9","status":"running"}}"#;
+    for (answer, extra) in [(failed, "--json"), (running, "--timeout=1")] {
+        let m = mock(vec![
+            (
+                "POST /api/v1/apps/app-1/deploy",
+                vec![(202, r#"{"deployment":{"id":"d-9"}}"#)],
+            ),
+            (
+                "GET /api/v1/apps/app-1/deployments/d-9",
+                vec![(200, answer)],
+            ),
+        ])
+        .await;
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_qalaa"));
+        cmd.args(args(&format!(
+            "deploy app-1 --digest {DIGEST} --wait {extra}"
+        )))
+        .env("QALAA_URL", format!("http://{}", m.addr))
+        .env("QALAA_TOKEN", &c);
+        let out = cmd.output().await.unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("deployment d-9 accepted"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn logs_prints_clean_lines_and_sends_the_tail() {
+    let c = cred();
+    let logs =
+        r#"{"app":"app-1","tail":5,"truncated":false,"lines":["one\u001b]0;x\u0007","a\tb\r"]}"#;
+    let m = mock(vec![
+        ("GET /api/v1/apps?name=web", vec![(200, APPS)]),
+        ("GET /api/v1/apps/app-1/logs?tail=5", vec![(200, logs)]),
+    ])
+    .await;
+    let out = go(&m, &c, "logs web --tail 5").await;
+    // "web" has the shape of an id, so it is asked for as one first (the mock answers 404).
+    assert_eq!(out.unwrap(), "one]0;x\na\tb\n");
+    for bad in ["logs web --tail 0", "logs web --tail 2001", "logs"] {
+        assert_eq!(parse(&args(bad)).unwrap_err().exit_code(), 2, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn redirects_and_pages_that_are_not_the_api_say_so() {
+    let c = cred();
+    for (status, body, want) in [
+        (301, "", "redirect"),
+        (
+            200,
+            "<html>login</html>",
+            "does not look like the Qalaa API",
+        ),
+        (
+            502,
+            "<html>bad gateway</html>",
+            "does not look like the Qalaa API",
+        ),
+    ] {
+        let m = mock(vec![("GET /api/v1/apps", vec![(status, body)])]).await;
+        let e = go(&m, &c, "apps").await.unwrap_err();
+        assert!(e.to_string().contains(want), "{status}: {e}");
+        assert_eq!(e.exit_code(), 1);
+    }
+}
+
+#[test]
+fn help_works_after_any_command() {
+    for line in ["deploy --help", "status web -h", "login --help", "logs -h"] {
+        assert_eq!(parse(&args(line)).unwrap(), Command::Help, "{line}");
+    }
+    assert!(parse(&args("nope --help")).is_err());
+}

@@ -244,6 +244,10 @@ and every value is HTML-escaped. The page has no form, link to the panel, script
 
 How it is measured:
 
+- **Unreachable server.** When a server cannot be read two rounds in a row, each app of it that
+  is on the page counts a failed probe every round until the server answers again: it shows as
+  an outage, lowers the uptime and fires its health alert. One lost round counts nothing. These
+  probes are not stored as samples, so automatic rollback does not act on them.
 - **State.** The newest `app_health_ok` sample. A sample older than 5 minutes, or none, shows
   as "no recent data", never as operational.
 - **Uptime.** The monitor counts every health probe of a chosen app into one row per UTC day

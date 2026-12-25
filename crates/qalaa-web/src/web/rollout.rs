@@ -25,7 +25,7 @@ use super::apps::short;
 use super::autorollback;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
-use super::deploy::{Job, apply_routes, reapply, reapply_confirmed, refused};
+use super::deploy::{Job, UNRESTORED, apply_routes, reapply, reapply_confirmed, refused};
 use super::html::{app_done, esc, form, submit, submit_danger};
 use super::servers::docker_of;
 use super::state::AppState;
@@ -130,6 +130,7 @@ pub(super) async fn start(
             // later change of this server's routes with it.
             if let Err((_, why)) = reapply(st, docker, job.app.server_id).await {
                 tracing::error!(%app, "routes without the rollout not applied: {why}");
+                return Err((UNRESTORED, format!("{}; {why}", e.1)));
             }
             Err(e)
         }

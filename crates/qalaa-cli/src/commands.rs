@@ -64,6 +64,18 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
                 None => app_status(&v),
             })
         }
+        Command::Logs { app, tail, json } => {
+            let (app, _) = resolve_app(&client, &app).await?;
+            let tail = tail.map(|n| n.to_string());
+            let query: Vec<(&str, &str)> = tail.iter().map(|n| ("tail", n.as_str())).collect();
+            let v = client
+                .get_with(&format!("/apps/{app}/logs"), &query)
+                .await?;
+            if json {
+                return Ok(format!("{v}\n"));
+            }
+            Ok(log_text(&v))
+        }
         Command::Deploy {
             app,
             digest,
@@ -119,6 +131,8 @@ async fn started(
     }
     let mut answer = v.clone();
     if let Some(timeout) = wait {
+        // Said before waiting, so a failed or timed out wait still leaves the id behind.
+        eprintln!("deployment {dep} accepted, waiting");
         answer = wait_for(
             client,
             &format!("{app_path}/deployments/{}", id(dep)?),
@@ -142,7 +156,7 @@ const MAX_POLL_FAILURES: u32 = 3;
 fn is_transient(e: &CliError) -> bool {
     match e {
         CliError::Network(_) => true,
-        CliError::Api { status, .. } => *status >= 500,
+        CliError::Api { status, .. } | CliError::NotApi(status) => *status >= 500,
         _ => false,
     }
 }
@@ -361,6 +375,23 @@ fn short_digest(d: &str) -> &str {
     } else {
         d
     }
+}
+
+/// The lines of a log answer. Control characters (but tab) are dropped: a container must not
+/// be able to drive the terminal that reads its log.
+fn log_text(v: &Value) -> String {
+    let lines = v["lines"].as_array().map(Vec::as_slice).unwrap_or_default();
+    lines
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|l| {
+            let clean: String = l
+                .chars()
+                .filter(|c| *c == '\t' || !c.is_control())
+                .collect();
+            clean + "\n"
+        })
+        .collect()
 }
 
 fn field<'a>(v: &'a Value, path: &[&str]) -> &'a str {

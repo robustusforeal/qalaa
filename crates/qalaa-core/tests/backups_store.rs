@@ -6,6 +6,7 @@
 mod common;
 
 use common::{new_app, pool};
+use qalaa_core::apps;
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::backups::{self, BackupDone, NewExport, NewStorage, TargetInput, validate_target};
 use sqlx::PgPool;
@@ -647,4 +648,67 @@ async fn a_volume_target_keeps_its_pause_setting_and_reads_the_apps_container() 
             .unwrap()
             .pause_app
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_restore_and_a_deploy_or_restart_of_one_app_never_overlap() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let target = new_target(&pool, 1_000).await;
+    let app: Uuid = sqlx::query_scalar("SELECT app_id FROM backup_targets WHERE id = $1")
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let source = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO backups (id, target_id, status, trigger, finished_at)
+         VALUES ($1, $2, 'succeeded', 'manual', now())",
+    )
+    .bind(source)
+    .bind(target)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let user = Uuid::new_v4();
+    let deploy = async |key| {
+        apps::begin_deployment(&pool, app, common::DIGEST_A, key, user)
+            .await
+            .unwrap()
+    };
+
+    let apps::Begin::Started(running) = deploy("key-before-1").await else {
+        panic!("deploy starts");
+    };
+    assert_eq!(
+        backups::start_restore(&pool, target, source, user)
+            .await
+            .unwrap(),
+        None
+    );
+    sqlx::query("UPDATE deployments SET status = 'failed' WHERE id = $1")
+        .bind(running)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (restore, _) = backups::start_restore(&pool, target, source, user)
+        .await
+        .unwrap()
+        .expect("restore starts once the deploy is over");
+    assert_eq!(deploy("key-during-1").await, apps::Begin::Busy);
+    assert_eq!(
+        apps::begin_restart(&pool, app, 60).await.unwrap(),
+        apps::RestartAdmit::Busy
+    );
+    assert!(
+        backups::finish_restore(&pool, restore, Ok(()))
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        deploy("key-after-12").await,
+        apps::Begin::Started(_)
+    ));
 }

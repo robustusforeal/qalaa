@@ -56,6 +56,12 @@ impl Window {
     }
 }
 
+/// Whether older lines of an app were left unread: the byte cap cut them, or the read came
+/// back with every line it may hold.
+pub fn cut_short(bytes_cut: bool, text: &str) -> bool {
+    bytes_cut || text.lines().count() >= PER_APP_LINES as usize
+}
+
 /// Drops control characters, trims and cuts to `MAX_TEXT`. `None` when nothing is left.
 pub fn normalize_text(raw: &str) -> Option<String> {
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
@@ -149,6 +155,14 @@ mod tests {
         assert!(out.windows(2).all(|w| w[0].at >= w[1].at));
         let (few, more) = merge(vec![mk(1)]);
         assert!(few.len() == 1 && !more);
+    }
+
+    #[test]
+    fn a_read_that_fills_the_line_cap_counts_as_cut_short() {
+        let full = "line\n".repeat(PER_APP_LINES as usize);
+        assert!(cut_short(false, &full));
+        assert!(!cut_short(false, "line\n"));
+        assert!(cut_short(true, ""));
     }
 
     #[test]

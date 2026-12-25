@@ -89,17 +89,26 @@ impl Failure {
     }
 }
 
-/// Points the proxy at a container that already passed its health check. An `Err` carries
-/// an operator-facing reason without secrets and means the proxy still serves the old one.
+/// Why the proxy was not moved. Both carry an operator-facing reason without secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchError {
+    /// The proxy still serves the old container: the new one can be removed.
+    NotSwitched(String),
+    /// The old routes could not be confirmed, so the server may point at the new
+    /// container: it must stay.
+    Unsure(String),
+}
+
+/// Points the proxy at a container that already passed its health check.
 pub trait Switch: Send + Sync {
-    fn switch_to(&self, container: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn switch_to(&self, container: &str) -> impl Future<Output = Result<(), SwitchError>> + Send;
 }
 
 /// For apps that no proxy fronts.
 pub struct NoSwitch;
 
 impl Switch for NoSwitch {
-    async fn switch_to(&self, _container: &str) -> Result<(), String> {
+    async fn switch_to(&self, _container: &str) -> Result<(), SwitchError> {
         Ok(())
     }
 }
@@ -249,15 +258,20 @@ async fn deploy_pulled<R: Runtime, S: Switch>(
 
     // Traffic moves only now, after the health check, and the old container is stopped
     // only after the proxy confirmed the move.
-    if let Err(why) = switch.switch_to(&plan.spec.name).await {
-        return abandon(
-            rt,
-            plan,
-            timing,
-            Failure::ProxySwitch,
-            format!("proxy not switched: {why}"),
-        )
-        .await;
+    match switch.switch_to(&plan.spec.name).await {
+        Ok(()) => {}
+        Err(SwitchError::NotSwitched(why)) => {
+            let msg = format!("proxy not switched: {why}");
+            return abandon(rt, plan, timing, Failure::ProxySwitch, msg).await;
+        }
+        Err(SwitchError::Unsure(why)) => {
+            let msg = format!(
+                "proxy not switched: {why}; the previous routes could not be confirmed, so \
+                 container {} was left running",
+                plan.spec.name
+            );
+            return failed(Failure::ProxySwitch, msg, None);
+        }
     }
 
     let mut note = None;
@@ -357,6 +371,7 @@ mod tests {
         fail_start: bool,
         fail_stop: bool,
         fail_switch: bool,
+        unsure_switch: bool,
         fail_restart: bool,
         /// What the scanner prints, or `None` for a scan that cannot run.
         scan_out: Option<String>,
@@ -372,6 +387,7 @@ mod tests {
                 fail_start: false,
                 fail_stop: false,
                 fail_switch: false,
+                unsure_switch: false,
                 fail_restart: false,
             }
         }
@@ -451,10 +467,13 @@ mod tests {
 
     /// Logs into the same list as the runtime, so the order of both can be checked.
     impl Switch for Fake {
-        async fn switch_to(&self, c: &str) -> Result<(), String> {
+        async fn switch_to(&self, c: &str) -> Result<(), SwitchError> {
             self.log(format!("switch {c}"));
+            if self.unsure_switch {
+                return Err(SwitchError::Unsure("timed out".into()));
+            }
             if self.fail_switch {
-                return Err("write refused".into());
+                return Err(SwitchError::NotSwitched("write refused".into()));
             }
             Ok(())
         }
@@ -717,6 +736,20 @@ mod tests {
         assert!(rt.did("remove new"));
         let calls = rt.calls();
         assert!(pos(&calls, "logs new") < pos(&calls, "remove new"));
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_switch_keeps_both_containers() {
+        let mut rt = Fake::new(vec![Health::Healthy]);
+        rt.unsure_switch = true;
+        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
+        assert_eq!(out.result, Err(Failure::ProxySwitch));
+        assert!(
+            out.detail
+                .unwrap()
+                .contains("container new was left running")
+        );
+        assert!(!rt.did("remove new") && !rt.did("stop old") && !rt.did("remove old"));
     }
 
     /// A rollback is this same flow with an older digest in the plan: pull it, start it,

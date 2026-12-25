@@ -14,6 +14,7 @@ Usage:
   qalaa logout                            remove the saved login (file and keychain)
   qalaa apps [--json]                     list apps
   qalaa status APP [DEPLOYMENT] [--json]  an app with its latest deployments, or one deployment
+  qalaa logs APP [--tail N] [--json]      the last log lines of the running container
   qalaa deploy APP --digest sha256:HEX [--key KEY] [--wait [--timeout SECS]] [--json]
   qalaa rollback APP --deployment ID [--key KEY] [--wait [--timeout SECS]] [--json]
   qalaa --version                         print the version of this tool (also -V)
@@ -41,6 +42,11 @@ pub enum Command {
     Status {
         app: String,
         deployment: Option<String>,
+        json: bool,
+    },
+    Logs {
+        app: String,
+        tail: Option<u16>,
         json: bool,
     },
     Deploy {
@@ -139,6 +145,13 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     let Some((cmd, rest)) = args.split_first() else {
         return Ok(Command::Help);
     };
+    let known = matches!(
+        cmd.as_str(),
+        "login" | "logout" | "apps" | "status" | "logs" | "deploy" | "rollback"
+    );
+    if known && rest.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Command::Help);
+    }
     match cmd.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" => Ok(Command::Version),
@@ -173,6 +186,24 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
             Ok(Command::Status {
                 app: pos[0].clone(),
                 deployment: pos.get(1).cloned(),
+                json: p.flag("json"),
+            })
+        }
+        "logs" => {
+            let p = split(rest, &["tail"], &["json"])?;
+            let pos = p.positionals(1, 1, "APP")?;
+            let tail = p
+                .value("tail")
+                .map(|t| {
+                    t.parse::<u16>()
+                        .ok()
+                        .filter(|n| (1..=2000).contains(n))
+                        .ok_or_else(|| CliError::Usage("--tail is a number from 1 to 2000".into()))
+                })
+                .transpose()?;
+            Ok(Command::Logs {
+                app: pos[0].clone(),
+                tail,
                 json: p.flag("json"),
             })
         }

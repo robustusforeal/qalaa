@@ -108,9 +108,14 @@ dep=$(qalaa deploy "$APP_ID" --digest "$DIGEST" --key "$CI_PIPELINE_ID" --wait) 
 
 GitHub Actions users can use the [deploy action](../.github/actions/deploy/README.md) to call the same API and fail the job when a deployment fails.
 
+With `--wait`, the deployment id is written to stderr as soon as the panel accepts it, so a
+job that fails or times out can still run `qalaa status APP ID`.
+
+`qalaa logs APP [--tail N]` prints the last lines of the running container (N from 1 to 2000),
+with control characters removed; `--json` gives the API answer. It needs an Admin or Owner token.
+
 ## Gaps
 
-- **`logs`**: the API now has `GET /api/v1/apps/{id}/logs` (see [api.md](api.md)), but the CLI has no `qalaa logs` command yet.
 - **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
 - **Binaries**: not signed separately on macOS or Windows (no notarization or Authenticode). The checksum list is signed, see [release.md](release.md). The installer script does not install `qalaa`.
 - **OS keychain**: opt-in through the `keychain` feature, see above. The release builds do not include it.
