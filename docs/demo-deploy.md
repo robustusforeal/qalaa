@@ -42,7 +42,7 @@ The password is hex, so it needs no URL escaping. `deploy/demo/.gitignore` exclu
 ## 3. Start it
 
 ```sh
-export QALAA_VERSION=0.1.0-alpha.1                    # a release tag, never latest
+export QALAA_VERSION=0.1.0-alpha.2                    # a release tag, never latest
 export QALAA_PUBLIC_URL=https://demo.example.com
 docker compose up -d
 docker compose ps        # db, panel and probe should become healthy
@@ -79,7 +79,7 @@ The panel reseeds itself at 03:00 UTC while it runs in demo mode, so nothing els
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/qalaa/deploy/demo
-Environment=QALAA_VERSION=0.1.0-alpha.1
+Environment=QALAA_VERSION=0.1.0-alpha.2
 Environment=QALAA_PUBLIC_URL=https://demo.example.com
 ExecStart=/usr/bin/docker compose down -v
 ExecStart=/usr/bin/docker compose up -d

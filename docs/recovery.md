@@ -54,6 +54,10 @@ A stopped panel takes the run up again on start: a step it left running is faile
   targets. Fix the data by hand, then switch each target on again on the backups page. Apps
   left on the lost server are not touched: run the recovery again for them.
 - The lost server is not removed. Remove it from the Servers page once nothing is left on it.
+  If some apps will never be moved, the Owner can use **Forget** there: it removes the server
+  and every app, database and stack on it from the panel without contacting it, after its name
+  is typed. Containers, volumes and DNS records that still exist are left as they are, and
+  backup records stay unless the box to delete them is ticked.
 
 ## Drill against a test server
 

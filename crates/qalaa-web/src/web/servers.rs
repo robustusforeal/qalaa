@@ -221,8 +221,17 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
         } else {
             String::new()
         };
+        let forget = if policy::allowed(a.info.role, Action::ForgetServers) {
+            format!(
+                " <a href=\"/servers/{}/forget\">{}</a>",
+                rec.id,
+                esc(&t(l, "servers.forget.link"))
+            )
+        } else {
+            String::new()
+        };
         rows.push_str(&format!(
-            "<tr><td class=\"nw\">{}{badge}</td><td class=\"mono nw\">{}</td><td class=\"mono nw\">{}</td><td>{}</td>{}<td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover}{edit} {remove}</td></tr>",
+            "<tr><td class=\"nw\">{}{badge}</td><td class=\"mono nw\">{}</td><td class=\"mono nw\">{}</td><td>{}</td>{}<td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover}{edit}{forget} {remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
             rec.port,

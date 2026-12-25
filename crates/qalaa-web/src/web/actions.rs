@@ -24,6 +24,7 @@ pub const INVITE_REVOKE: &str = "user.invite_revoke";
 pub const ROLE_CHANGE: &str = "user.role_change";
 pub const SERVER_ADD: &str = "server.add";
 pub const SERVER_REMOVE: &str = "server.remove";
+pub const SERVER_FORGET: &str = "server.forget";
 pub const SSH_KEY_GENERATE: &str = "server.ssh_key_generate";
 pub const SSH_KEY_ROTATE_CREATE: &str = "server.ssh_key_rotate_create";
 pub const SSH_KEY_ROTATE_TEST: &str = "server.ssh_key_rotate_test";

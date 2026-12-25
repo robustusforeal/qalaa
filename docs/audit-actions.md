@@ -70,6 +70,7 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `server.add` | A server was added. |
 | `server.edit` | A server's address was changed. |
 | `server.remove` | A server was removed. |
+| `server.forget` | A lost server was forgotten with everything on it. |
 | `server.builder` | A server was set or unset as a builder. |
 | `server.ssh_key_generate` | The panel SSH key was created. |
 | `server.ssh_key_rotate_create` | A new panel key was staged. |

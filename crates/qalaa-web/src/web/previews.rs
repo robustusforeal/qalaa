@@ -408,6 +408,12 @@ async fn remove(
             return (StatusCode::INTERNAL_SERVER_ERROR, "removal failed");
         }
     };
+    // Nobody is asked here, so the records stay.
+    if let Err(e) = qalaa_core::backups::keep_records(&mut *ending.tx, app.id).await {
+        tracing::error!("previews: backup records not kept: {e}");
+        failed("database").await;
+        return SERVER_ERROR;
+    }
     match volumes_store::delete_app(&mut *ending.tx, app.id, app.current_container.as_deref()).await
     {
         Ok(true) => {

@@ -12,6 +12,7 @@ Each row is one `Action` in `policy.rs`. "Yes" means the role passes `allowed`.
 |--------|----------------|:-----:|:-----:|:------:|
 | `ViewServers` | See the server list and server pages | Yes | Yes | Yes |
 | `ManageServers` | Add, change and remove servers | Yes | Yes | No |
+| `ForgetServers` | Forget a lost server with everything on it | Yes | No | No |
 | `ManageUsers` | Invite, disable and reset users | Yes | No | No |
 | `ViewApps` | See apps and their deployments | Yes | Yes | Yes |
 | `ManageApps` | Create apps and deploy them | Yes | Yes | No |
