@@ -79,7 +79,7 @@ async fn refuse(
         actions::LOGIN_FAILURE,
         "login",
         Outcome::Failure,
-        serde_json::json!({ "method": "oidc", "reason": reason, "account": email }),
+        serde_json::json!({ "method": "oidc", "reason": reason, "account": email, "ip": cx.ip }),
     )
     .await;
     let r = login_page(st, cx, status, Some("login.oidc_error")).await;
@@ -117,7 +117,7 @@ pub async fn start_get(
                 actions::LOGIN_RATE_LIMITED,
                 "login",
                 Outcome::Denied,
-                serde_json::json!({ "method": "oidc", "account": "oidc" }),
+                serde_json::json!({ "method": "oidc", "account": "oidc", "ip": cx.ip }),
             )
             .await;
         }
@@ -339,7 +339,7 @@ pub async fn callback_get(
         actions::LOGIN_SUCCESS,
         "login",
         Outcome::Success,
-        serde_json::json!({ "method": "oidc" }),
+        serde_json::json!({ "method": "oidc", "ip": cx.ip }),
     )
     .await;
     signed_in(&st, &cx, session)

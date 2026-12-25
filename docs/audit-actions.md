@@ -29,6 +29,8 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 
 ### Sign-in and accounts
 
+Sign-in, second factor, recovery, invite-accept and logout rows carry the client address as `ip` in the `detail`.
+
 | Action | When it is written |
 |--------|--------------------|
 | `setup.owner_created` | The first Owner is created on `/setup`. |

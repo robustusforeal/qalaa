@@ -960,7 +960,7 @@ pub async fn accept_post(
                 actions::INVITE_ACCEPT,
                 &format!("user:{id}"),
                 Outcome::Success,
-                serde_json::json!({ "role": role.as_str() }),
+                serde_json::json!({ "role": role.as_str(), "ip": cx.ip }),
             )
             .await;
             match start_session(&st, id, Stage::Enrol, None).await {
@@ -975,7 +975,7 @@ pub async fn accept_post(
                 actions::INVITE_ACCEPT,
                 "invites",
                 Outcome::Failure,
-                serde_json::json!({}),
+                serde_json::json!({ "ip": cx.ip }),
             )
             .await;
             invalid_invite(cx.locale)
