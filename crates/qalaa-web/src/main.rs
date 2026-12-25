@@ -66,13 +66,13 @@ mod server {
     /// `qalaa-web reset-password --user NAME`: the way back in for a forgotten password. Run
     /// on the panel host. Writes an audit row and prints a one-time token for
     /// `/reset-password`; nothing else changes until the token is used.
-    async fn reset_password(user: &str) -> Result<(), Box<dyn std::error::Error>> {
+    async fn forgot_sign_in(account: &str) -> Result<(), Box<dyn std::error::Error>> {
         let url = Secret::load("QALAA_DATABASE_URL")?;
         let pool = qalaa_core::db::connect(&url).await?;
         qalaa_core::db::migrate_at_start(&pool).await?;
-        let token = web::issue_reset_token(&pool, user).await?;
+        let token = web::issue_reset_token(&pool, account).await?;
         println!(
-            "Password reset token for '{user}' (works once, valid for one hour):\n\n  {token}\n\n\
+            "Password reset token for '{account}' (works once, valid for one hour):\n\n  {token}\n\n\
              Give it to the user. They open /reset-password on the panel, enter it and choose a new password."
         );
         Ok(())
@@ -197,7 +197,7 @@ mod server {
         PrintVersion,
         PrintHelp,
         Reset2fa(String),
-        ResetPassword(String),
+        ForgotSignIn(String),
         RotateKey {
             old_file: String,
             new_file: String,
@@ -241,7 +241,7 @@ mod server {
                 _ => Cli::Unknown("reset-2fa (usage: reset-2fa --user NAME)".into()),
             },
             Some("reset-password") => match args {
-                [_, flag, user] if flag.as_str() == "--user" => Cli::ResetPassword(user.clone()),
+                [_, flag, user] if flag.as_str() == "--user" => Cli::ForgotSignIn(user.clone()),
                 _ => Cli::Unknown("reset-password (usage: reset-password --user NAME)".into()),
             },
             None | Some("demo-seed") => Cli::Run,
@@ -289,11 +289,11 @@ See docs/configuration.md for everything else.";
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut reset_user = None;
         let mut rotation = None;
-        let mut password_user = None;
+        let mut forgot_account = None;
         match parse_args(&args) {
             Cli::Run => {}
             Cli::Reset2fa(user) => reset_user = Some(user),
-            Cli::ResetPassword(user) => password_user = Some(user),
+            Cli::ForgotSignIn(user) => forgot_account = Some(user),
             Cli::RotateKey {
                 old_file,
                 new_file,
@@ -324,8 +324,8 @@ See docs/configuration.md for everything else.";
             return reset_2fa(&user).await;
         }
 
-        if let Some(user) = password_user {
-            return reset_password(&user).await;
+        if let Some(user) = forgot_account {
+            return forgot_sign_in(&user).await;
         }
 
         if let Some((old_file, new_file, check)) = rotation {
@@ -469,7 +469,7 @@ mod tests {
         }
         assert_eq!(
             parse_args(&args(&["reset-password", "--user", "boss"])),
-            Cli::ResetPassword("boss".into())
+            Cli::ForgotSignIn("boss".into())
         );
         assert!(matches!(
             parse_args(&args(&["reset-password", "boss"])),
