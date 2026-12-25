@@ -257,6 +257,21 @@ async fn begin(
     if leased == Some(true) {
         return Ok(Begin::Busy);
     }
+    // A recovery replaces the server's containers, so a rollout on them is over.
+    if for_recovery {
+        sqlx::query(
+            "UPDATE deployments SET status = 'failed', error_code = 'rollout_aborted',
+                    finished_at = now()
+             WHERE id IN (SELECT deployment_id FROM rollouts WHERE app_id = $1)",
+        )
+        .bind(app)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM rollouts WHERE app_id = $1")
+            .bind(app)
+            .execute(&mut *tx)
+            .await?;
+    }
     let id = Uuid::new_v4();
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO deployments (id, app_id, digest, status, idempotency_key, requested_by, rollback_of)
@@ -466,7 +481,8 @@ pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query(
         "UPDATE deployments SET status = 'failed', error_code = 'interrupted',
                 error = 'the panel stopped during this deploy', finished_at = now()
-         WHERE status IN ('pending', 'running')",
+         WHERE status IN ('pending', 'running')
+           AND id NOT IN (SELECT deployment_id FROM rollouts)",
     )
     .execute(pool)
     .await?

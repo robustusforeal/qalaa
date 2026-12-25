@@ -28,6 +28,7 @@ Every page in this folder is listed once below. The pages are in English, except
 | [builds.md](builds.md) | Built-in builds, registries and gated promotion. |
 | [deploy-rules.md](deploy-rules.md) | Approval and freeze rules for deploys. |
 | [auto-rollback.md](auto-rollback.md) | Roll back automatically after a bad deploy. |
+| [rollout.md](rollout.md) | Give a new version a share of the requests first. |
 | [image-scanning.md](image-scanning.md) | Scan an image for known vulnerabilities before a deploy, and refuse it by rule. |
 | [templates.md](templates.md) | One-click templates. |
 | [import.md](import.md) | Import apps from another panel. |

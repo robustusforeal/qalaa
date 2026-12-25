@@ -56,6 +56,7 @@ mod registries;
 mod restart;
 mod restore;
 mod rollback;
+mod rollout;
 mod s3;
 mod scan;
 mod scope;
@@ -258,6 +259,9 @@ pub fn routes() -> Router<AppState> {
             post(approvals::refuse_post),
         )
         .route("/apps/{id}/rollback", post(rollback::rollback_post))
+        .route("/apps/{id}/rollout/share", post(rollout::share_post))
+        .route("/apps/{id}/rollout/promote", post(rollout::promote_post))
+        .route("/apps/{id}/rollout/abort", post(rollout::abort_post))
         .route("/apps/{id}/restart", post(restart::restart_post))
         .route(
             "/servers/{id}/edit",
