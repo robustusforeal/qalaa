@@ -18,7 +18,6 @@ pub mod demo;
 pub mod deploy;
 pub mod deploy_gate;
 pub mod egress;
-pub mod forget_store;
 pub mod home;
 pub mod home_cards;
 pub mod home_servers;
@@ -81,6 +80,8 @@ pub mod deploy_gate_store;
 /// The sealed DNS provider token and the records the panel created.
 #[cfg(feature = "db")]
 pub mod dns_store;
+#[cfg(feature = "db")]
+pub mod forget_store;
 #[cfg(feature = "db")]
 pub mod health_store;
 #[cfg(feature = "db")]
