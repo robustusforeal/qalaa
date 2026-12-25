@@ -193,8 +193,12 @@ pub fn message(l: Locale, e: &AlertEvent<'_>) -> String {
         "resolved" => t(l, "channel.msg.resolved"),
         other => other.to_uppercase(),
     };
+    let cause = match e.detail {
+        "" => String::new(),
+        d => format!(" - {}", clean(d, 300)),
+    };
     format!(
-        "{} [{}] {}: {}{}",
+        "{} [{}] {}: {}{}{cause}",
         word,
         clean(e.severity, 20),
         clean(e.label, 200),
@@ -505,6 +509,7 @@ mod tests {
 
     fn ev<'a>(event: &'a str, label: &'a str) -> AlertEvent<'a> {
         AlertEvent {
+            detail: "",
             event,
             id: 1,
             metric: "disk_pct",
@@ -642,6 +647,7 @@ mod tests {
             "FIRING [critical] srv / disk /: disk_pct (91.5, threshold 85.0)"
         );
         let none = AlertEvent {
+            detail: "",
             value: None,
             ..ev("firing", "app")
         };

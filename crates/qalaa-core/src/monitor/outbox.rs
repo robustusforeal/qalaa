@@ -20,6 +20,8 @@ pub struct Message {
     pub threshold: f64,
     /// Unix seconds of the event.
     pub at: i64,
+    /// Why it failed, already redacted.
+    pub detail: String,
 }
 
 /// One channel of one notice that is due.
@@ -39,8 +41,8 @@ pub async fn enqueue(pool: &PgPool, m: &Message, channels: &[&str]) -> Result<Uu
     let channels: Vec<String> = channels.iter().map(|c| (*c).to_owned()).collect();
     sqlx::query(
         "INSERT INTO alert_outbox
-             (notice, history_id, channel, event, metric, severity, target, label, value, threshold, at)
-         SELECT $1, $2, c, $3, $4, $5, $6, $7, $8, $9, $10 FROM unnest($11::text[]) AS c",
+             (notice, history_id, channel, event, metric, severity, target, label, value, threshold, at,\n              detail)
+         SELECT $1, $2, c, $3, $4, $5, $6, $7, $8, $9, $10, $12 FROM unnest($11::text[]) AS c",
     )
     .bind(notice)
     .bind(m.history_id)
@@ -53,6 +55,7 @@ pub async fn enqueue(pool: &PgPool, m: &Message, channels: &[&str]) -> Result<Uu
     .bind(m.threshold)
     .bind(m.at)
     .bind(channels)
+    .bind(&m.detail)
     .execute(pool)
     .await?;
     Ok(notice)
@@ -70,7 +73,7 @@ pub async fn due(pool: &PgPool) -> Result<Vec<Due>, sqlx::Error> {
     .await?;
     sqlx::query(
         "SELECT id, notice, channel, attempts, history_id, event, metric, severity, target,
-                label, value, threshold, at
+                label, value, threshold, at, detail
            FROM alert_outbox o
           WHERE status = 'pending' AND next_at <= now()
             AND NOT EXISTS (SELECT 1 FROM alert_outbox p
@@ -98,6 +101,7 @@ pub async fn due(pool: &PgPool) -> Result<Vec<Due>, sqlx::Error> {
                 value: r.try_get("value")?,
                 threshold: r.try_get("threshold")?,
                 at: r.try_get("at")?,
+                detail: r.try_get("detail")?,
             },
         })
     })

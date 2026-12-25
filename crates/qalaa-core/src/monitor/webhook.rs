@@ -215,6 +215,8 @@ pub struct AlertEvent<'a> {
     pub value: Option<f64>,
     pub threshold: f64,
     pub at: i64,
+    /// Why it failed, already redacted. Empty when the numbers say it all.
+    pub detail: &'a str,
 }
 
 pub fn body(e: &AlertEvent<'_>) -> String {
@@ -228,6 +230,7 @@ pub fn body(e: &AlertEvent<'_>) -> String {
         "value": e.value,
         "threshold": e.threshold,
         "at": e.at,
+        "detail": e.detail,
     })
     .to_string()
 }
@@ -635,6 +638,7 @@ mod tests {
     #[test]
     fn the_body_is_json_with_the_fields_a_receiver_needs() {
         let e = AlertEvent {
+            detail: "",
             event: "firing",
             id: 7,
             metric: "disk_pct",

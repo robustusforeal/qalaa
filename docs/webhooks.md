@@ -20,6 +20,7 @@ address. This is separate from the alert webhook (one address for alerts only, s
 | `deploy.finished` | A deployment succeeded |
 | `deploy.failed` | A deployment of an app or a stack failed |
 | `build.failed` | A build failed, or its automatic deploy could not start |
+| `deploy.auto_rollback` | An automatic rollback started |
 | `backup.failed` | A backup run failed |
 | `monitor.down` | A server is unreachable or an app's health check fails (the alert fires) |
 | `monitor.up` | The same alert resolves |
