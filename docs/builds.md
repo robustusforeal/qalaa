@@ -3,6 +3,11 @@
 Phase 2a. A push to git builds an image on a builder server, checks it, and only then
 promotes it. Nothing is promoted or deployed if any step fails.
 
+If another deploy, a restart or a recovery holds the app when the build passes, the
+auto-deploy waits for it for up to 30 minutes, and newer builds of the app wait behind it. If
+the app is still busy then, the deploy is dropped and the failed deploy alert is sent. A
+panel restart during the wait also ends it.
+
 ```
 git push -> POST /hooks/git/<app>   (HMAC-SHA256, replay-safe, rate limited)
          -> row in `builds` (queued)
