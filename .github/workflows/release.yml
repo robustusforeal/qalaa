@@ -115,6 +115,10 @@ jobs:
           mkdir -p "dist/$name"
           strip target/release/qalaa-web target/release/qalaa-proxy target/release/qalaa
           cp target/release/qalaa-web target/release/qalaa-proxy target/release/qalaa LICENSE README.md "dist/$name/"
+          # The host side of "Update now" and the proxy updater, in the paths the docs use.
+          mkdir -p "dist/$name/scripts" "dist/$name/deploy/systemd"
+          cp scripts/qalaa-self-update.sh scripts/proxy-update.sh "dist/$name/scripts/"
+          cp deploy/systemd/qalaa-update.path deploy/systemd/qalaa-update.service "dist/$name/deploy/systemd/"
           ldd "dist/$name/qalaa-web" "dist/$name/qalaa-proxy" "dist/$name/qalaa"
           "dist/$name/qalaa" --help > /dev/null
           # Fixed owner, order and time, and no gzip timestamp, so the archive does not

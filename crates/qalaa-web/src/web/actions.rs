@@ -96,6 +96,7 @@ pub const APP_ENV_SET: &str = "app.environment_set";
 pub const APP_PROMOTE: &str = "app.promote";
 pub const UPDATE_SETTINGS_SET: &str = "update.settings_set";
 pub const UPDATE_REQUEST: &str = "update.request";
+pub const UPDATE_CANCEL: &str = "update.cancel";
 pub const SERVER_BUILDER: &str = "server.builder";
 pub const BACKUP_STORAGE: &str = "backup.storage";
 pub const BACKUP_TARGET_ADD: &str = "backup.target_add";

@@ -6,7 +6,7 @@
 //! the same guarded client as the sign-in code (public addresses only, no redirects, size
 //! and time caps). The check runs in the background, so no page waits for the network.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -146,6 +146,21 @@ async fn read_result() -> Option<String> {
 /// An `active` marker older than this is a crashed run, not a running one.
 const ACTIVE_MAX: Duration = Duration::from_secs(1800);
 
+/// A request the script has not taken after this long is reported as not picked up.
+const PICKUP_MAX: Duration = Duration::from_secs(300);
+
+fn older_than(file: &Path, limit: Duration) -> bool {
+    std::fs::metadata(file)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= limit))
+}
+
+/// The host setup (docs/self-update.md) creates the result folder. Without it nothing on the
+/// host takes a request.
+fn updater_installed() -> bool {
+    result_dir().is_dir()
+}
+
 /// An update is pending while its request waits, and while the script runs: the script
 /// removes the request first and keeps `active` in its result folder until it ends.
 fn is_pending() -> bool {
@@ -225,6 +240,8 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         }
     };
     let waiting = pending().await;
+    let installed = updater_installed();
+    let stale = older_than(&dir().join("request"), PICKUP_MAX);
     let last = read_result().await;
     let mut body = String::new();
     if let Some(k) = error_key {
@@ -255,6 +272,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
                 (false, ..) => t(l, "update.state.current"),
                 (true, None, _) => t(l, "update.state.no_asset"),
                 (true, Some(_), true) => t(l, "update.pending"),
+                (true, Some(_), false) if !installed => t(l, "update.no_updater"),
                 (true, Some(_), false) => {
                     let inner = format!(
                         "{}<p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {}</label></p>{}",
@@ -269,6 +287,17 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         }
     };
     body.push_str(&format!("<p>{}</p>{apply}", esc(&state)));
+    if stale {
+        body.push_str(&format!(
+            "<p>{}</p>{}",
+            esc(&t(l, "update.stale")),
+            form(
+                "/settings/update/cancel",
+                &cx.csrf,
+                &submit(l, "update.cancel")
+            )
+        ));
+    }
     let checked = if prereleases { " checked" } else { "" };
     let settings = format!(
         "<p><label><input type=\"checkbox\" name=\"prereleases\" value=\"yes\"{checked}> {}</label></p>{}",
@@ -361,6 +390,9 @@ pub async fn apply_post(
     let Some(req) = Request::for_release(Uuid::new_v4(), &release) else {
         return refused(&cx, StatusCode::CONFLICT, "update.state.no_asset");
     };
+    if !updater_installed() {
+        return refused(&cx, StatusCode::CONFLICT, "update.no_updater");
+    }
     match publish_request(req.id, req.render()).await {
         Ok(true) => {}
         Ok(false) => return refused(&cx, StatusCode::CONFLICT, "update.pending"),
@@ -386,4 +418,49 @@ pub async fn apply_post(
     )
     .await;
     redirect("/settings/update")
+}
+
+/// Withdraws a request that the host has not taken.
+pub async fn cancel_post(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageUpdates, "update").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match tokio::fs::remove_file(dir().join("request")).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return redirect("/settings/update"),
+        Err(e) => {
+            tracing::error!("cancel update request failed: {e}");
+            return refused(
+                &cx,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "update.write_failed",
+            );
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::UPDATE_CANCEL,
+        "update",
+        Outcome::Success,
+        serde_json::json!({}),
+    )
+    .await;
+    redirect("/settings/update")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_old_request_counts_as_not_picked_up() {
+        let file = std::env::temp_dir().join(format!("qalaa-req-{}", Uuid::new_v4().simple()));
+        assert!(!older_than(&file, Duration::ZERO), "no request");
+        std::fs::write(&file, "x").unwrap();
+        assert!(older_than(&file, Duration::ZERO));
+        assert!(!older_than(&file, PICKUP_MAX));
+        std::fs::remove_file(file).unwrap();
+    }
 }
