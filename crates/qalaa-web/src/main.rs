@@ -72,7 +72,7 @@ mod server {
         qalaa_core::db::migrate_at_start(&pool).await?;
         let token = web::issue_reset_token(&pool, account).await?;
         println!(
-            "Password reset token for '{account}' (works once, valid for one hour):\n\n  {token}\n\n\
+            "Password reset token (works once, valid for one hour):\n\n  {token}\n\n\
              Give it to the user. They open /reset-password on the panel, enter it and choose a new password."
         );
         Ok(())

@@ -328,7 +328,7 @@ Nothing changes until the token is used. Using it sets the new password, ends ev
 What the host commands cannot do:
 
 - They are not available from the web. Whoever can run them on the host (and reach the database) can lock out any account, so protect the host as you protect the database.
-- `reset-2fa` does not reset the password, and `reset-password` does not clear the second factor. If both are lost, run both.
+- `reset-2fa` does not reset the password, and `reset-password` does not clear the second factor. If both are lost, run both, and have the user set the new password first: setting it ends the session in which a new authenticator is being set up.
 - They do not recover the secret key or an unreadable database. See [Back up the key](#back-up-the-key).
 
 ## Uninstall

@@ -246,7 +246,10 @@ pub async fn create_post(
     let Ok(g) = api_token::generate() else {
         return internal(l);
     };
-    let id = match api_token::create(&st.pool, user, name, role, &g, days).await {
+    let session = Some(a.id_hash.as_slice());
+    let created =
+        api_token::create_for_session(&st.pool, user, name, role, &g, days, session).await;
+    let id = match created {
         Ok(Some(id)) => id,
         Ok(None) => return refuse(&st, &cx, "tokens.err.limit", user, creator).await,
         Err(e) => {

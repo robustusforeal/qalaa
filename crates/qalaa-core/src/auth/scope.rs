@@ -60,6 +60,7 @@ const OPEN_EXACT: &[&str] = &[
     "/search.json",
     "/search.js",
     "/logout",
+    "/reset-password",
     "/apps",
     "/apps/logs.js",
     "/monitoring/usage",
@@ -113,6 +114,12 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn a_limited_user_can_still_set_a_forgotten_password() {
+        let s = AppScope::from_column(Some(vec![id(1)]));
+        assert_eq!(check_path(&s, "/reset-password"), PathVerdict::Allow);
     }
 
     #[test]

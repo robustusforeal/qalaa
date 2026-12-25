@@ -238,14 +238,15 @@ pub async fn start_session_checked(
 pub async fn start_factor_session(st: &AppState, user: Uuid, cx: &Ctx) -> Result<String, ()> {
     let id = new_token().map_err(|_| ())?;
     let csrf = new_token().map_err(|_| ())?;
-    revoke_previous(st, cx.session.as_ref()).await?;
-    match store::create_factor_session(&st.pool, &hash_token(&id), user, &csrf).await {
+    let pending = cx.session.as_ref().ok_or(())?;
+    let hash = hash_token(&id);
+    match store::create_factor_session(&st.pool, &hash, user, &csrf, &pending.id_hash).await {
         Ok(true) => {
             record_client(st, &id, cx).await;
             Ok(session_cookie(st, &id))
         }
         Ok(false) => {
-            tracing::warn!("session refused: the second factor was reset during sign-in");
+            tracing::warn!("session refused: sign-in was cut off by a reset");
             Err(())
         }
         Err(e) => {

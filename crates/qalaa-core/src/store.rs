@@ -410,32 +410,49 @@ pub async fn create_session(
     Ok(n == 1)
 }
 
-/// Starts a full session for someone who just proved their second factor. Unlike
-/// `create_session` it stores nothing unless the user STILL has a factor, and it locks the
-/// user row while it checks. A host-side reset (which clears the factor, then the sessions)
-/// therefore either runs after this insert and deletes it, or before and makes it fail:
-/// a sign-in that was already in flight cannot outlive the reset. False means refused.
+/// Starts a full session for someone who just proved their second factor, in place of the
+/// pending session `previous`. Unlike `create_session` it stores nothing unless the user STILL
+/// has a factor and that pending session still exists, and it locks the user row while it
+/// checks. A factor or password reset therefore either runs after this and deletes the new
+/// session, or before and makes this fail: a sign-in already in flight cannot outlive it.
+/// False means refused.
 pub async fn create_factor_session(
     pool: &PgPool,
     id_hash: &[u8],
     user_id: Uuid,
     csrf_token: &str,
+    previous: &[u8],
 ) -> Result<bool, sqlx::Error> {
     sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
         .execute(pool)
         .await?;
-    let n = sqlx::query(
-        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
-         SELECT $1::bytea, id, 'full', $3::text FROM users
-         WHERE id = $2 AND totp_enrolled_at IS NOT NULL AND disabled_at IS NULL FOR SHARE",
+    let mut tx = pool.begin().await?;
+    let user: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM users
+         WHERE id = $1 AND totp_enrolled_at IS NOT NULL AND disabled_at IS NULL FOR SHARE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let spent = sqlx::query("DELETE FROM sessions WHERE id_hash = $1 AND user_id = $2")
+        .bind(previous)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if user.is_none() || spent != 1 {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO sessions (id_hash, user_id, stage, csrf_token) VALUES ($1, $2, 'full', $3)",
     )
     .bind(id_hash)
     .bind(user_id)
     .bind(csrf_token)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(n == 1)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Returns the session if it is within both the idle and the absolute timeout, and
@@ -1169,6 +1186,10 @@ pub async fn accept_invite(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = reset {
+        sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = $1")
             .bind(id)
             .execute(&mut *tx)
