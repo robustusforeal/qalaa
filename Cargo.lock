@@ -3819,6 +3819,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "any_spawner",
  "axum",
+ "base64 0.23.1",
  "console_error_panic_hook",
  "futures-util",
  "getrandom 0.4.4",
@@ -3832,6 +3833,7 @@ dependencies = [
  "qalaa-ssh",
  "qrcode",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "serde_urlencoded",

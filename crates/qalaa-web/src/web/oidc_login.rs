@@ -25,7 +25,7 @@ use super::common::{audit, internal, not_found, start_session_checked, with_cook
 use super::ctx::Ctx;
 use super::html::{esc, page, redirect};
 use super::oidc_http::{self, MAX_DOCUMENT, MAX_TOKEN_RESPONSE};
-use super::state::AppState;
+use super::state::{AppState, OidcFake};
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
 const CALLBACK: &str = "/login/oidc/callback";
@@ -86,10 +86,21 @@ async fn refuse(
     with_cookies(r, &[flow_cookie("", st.cfg.cookie_secure, 0)])
 }
 
-async fn endpoints(login: &Login) -> Result<Endpoints, &'static str> {
-    let doc = oidc_http::get(&discovery_url(&login.stored.issuer), MAX_DOCUMENT)
-        .await
-        .map_err(oidc_http::FetchError::code)?;
+fn faked(fake: &OidcFake, url: &str) -> Result<Vec<u8>, &'static str> {
+    fake(url).ok_or(oidc_http::FetchError::Network.code())
+}
+
+async fn fetch(st: &AppState, url: &str) -> Result<Vec<u8>, &'static str> {
+    match &st.oidc_fake {
+        Some(f) => faked(f, url),
+        None => oidc_http::get(url, MAX_DOCUMENT)
+            .await
+            .map_err(oidc_http::FetchError::code),
+    }
+}
+
+async fn endpoints(st: &AppState, login: &Login) -> Result<Endpoints, &'static str> {
+    let doc = fetch(st, &discovery_url(&login.stored.issuer)).await?;
     parse_discovery(&doc, &login.stored.issuer).map_err(|_| "discovery_invalid")
 }
 
@@ -132,7 +143,7 @@ pub async fn start_get(
     let Some(uri) = redirect_uri(&st, &headers) else {
         return refuse(&st, &cx, "bad_host", None, StatusCode::BAD_REQUEST).await;
     };
-    let ep = match endpoints(&login).await {
+    let ep = match endpoints(&st, &login).await {
         Ok(e) => e,
         Err(why) => return refuse(&st, &cx, why, None, StatusCode::BAD_GATEWAY).await,
     };
@@ -174,6 +185,7 @@ fn id_token_of(body: &[u8]) -> Option<String> {
 }
 
 async fn identity_of(
+    st: &AppState,
     login: &Login,
     ep: &Endpoints,
     flow: &Flow,
@@ -195,13 +207,14 @@ async fn identity_of(
             None
         }
     };
-    let answer = oidc_http::post_form(&ep.token, &form, basic, MAX_TOKEN_RESPONSE)
-        .await
-        .map_err(|e| e.code())?;
+    let answer = match &st.oidc_fake {
+        Some(f) => faked(f, &ep.token)?,
+        None => oidc_http::post_form(&ep.token, &form, basic, MAX_TOKEN_RESPONSE)
+            .await
+            .map_err(|e| e.code())?,
+    };
     let token = id_token_of(&answer).ok_or("token_response_invalid")?;
-    let keys = oidc_http::get(&ep.jwks, MAX_DOCUMENT)
-        .await
-        .map_err(|e| e.code())?;
+    let keys = fetch(st, &ep.jwks).await?;
     let jwks = parse_jwks(&keys).map_err(|_| "jwks_invalid")?;
     verify_id_token(
         &token,
@@ -296,8 +309,8 @@ pub async fn callback_get(
             return internal(cx.locale);
         }
     };
-    let identity = match endpoints(&login).await {
-        Ok(ep) => identity_of(&login, &ep, &flow, code).await,
+    let identity = match endpoints(&st, &login).await {
+        Ok(ep) => identity_of(&st, &login, &ep, &flow, code).await,
         Err(why) => Err(why),
     };
     let identity = match identity {

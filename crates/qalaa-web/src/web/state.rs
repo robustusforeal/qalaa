@@ -305,8 +305,14 @@ impl ProxyLocks {
     }
 }
 
+/// Answers a provider request by its address. `None` means unreachable.
+pub type OidcFake = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct AppState {
+    /// Stands in for the OIDC provider in tests. Set from code only: no environment variable
+    /// or setting reaches it, so the address guard on real requests cannot be turned off.
+    pub oidc_fake: Option<OidcFake>,
     pub pool: PgPool,
     pub vault: Arc<SecretBox>,
     pub account_limiter: Arc<FailureLimiter>,
@@ -356,6 +362,7 @@ impl AppState {
         let window = Duration::from_secs(15 * 60);
         super::servers::set_passphrase_file(cfg.ssh_key_passphrase_file.as_deref());
         Self {
+            oidc_fake: None,
             pool,
             vault: Arc::new(vault),
             account_limiter: Arc::new(FailureLimiter::new(5, window)),

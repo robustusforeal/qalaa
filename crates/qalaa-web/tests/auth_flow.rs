@@ -8,15 +8,21 @@ use std::collections::HashMap;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::auth::password;
 use qalaa_core::auth::token::hash_token;
 use qalaa_core::auth::totp;
 use qalaa_core::i18n::{Locale, t};
+use qalaa_core::oidc::{SettingsInput, store as oidc_store};
 use qalaa_core::role::Role;
 use qalaa_core::{db, secret::Secret, store};
 use qalaa_web::web::{AppState, Config, app};
+use ring::rand::SystemRandom;
+use ring::signature::{self, EcdsaKeyPair, KeyPair};
+use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -40,7 +46,7 @@ async fn env() -> Env {
         std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
     let pool = db::connect(&Secret::new(url)).await.expect("connect");
     db::migrate(&pool).await.expect("migrate");
-    sqlx::query("TRUNCATE users, setup_state CASCADE")
+    sqlx::query("TRUNCATE users, setup_state, oidc_settings CASCADE")
         .execute(&pool)
         .await
         .expect("wipe");
@@ -1489,4 +1495,160 @@ async fn signing_in_returns_to_the_page_that_was_asked_for() {
     let done = c.post("/2fa/verify", &[("code", &code)]).await;
     assert_eq!(done.location(), "/");
     assert_eq!(c.get("/").await.location(), "/users?x=1");
+}
+
+const ISSUER: &str = "https://login.example.com";
+
+/// A provider that signs an ID token for whatever email and nonce the test puts in.
+struct Provider {
+    key: EcdsaKeyPair,
+    claims: std::sync::Mutex<(String, String)>,
+}
+
+impl Provider {
+    fn new() -> Self {
+        let rng = SystemRandom::new();
+        let alg = &signature::ECDSA_P256_SHA256_FIXED_SIGNING;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+        Self {
+            key: EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap(),
+            claims: Default::default(),
+        }
+    }
+
+    fn answer(&self, url: &str) -> Vec<u8> {
+        let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
+        let v = if url.ends_with("/.well-known/openid-configuration") {
+            json!({
+                "issuer": ISSUER,
+                "authorization_endpoint": format!("{ISSUER}/authorize"),
+                "token_endpoint": format!("{ISSUER}/token"),
+                "jwks_uri": format!("{ISSUER}/keys"),
+            })
+        } else if url.ends_with("/keys") {
+            let p = self.key.public_key().as_ref();
+            json!({"keys": [{"kty": "EC", "crv": "P-256", "kid": "e1",
+                             "x": b64(&p[1..33]), "y": b64(&p[33..65])}]})
+        } else {
+            let (email, nonce) = self.claims.lock().unwrap().clone();
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            let claims = json!({"iss": ISSUER, "aud": "client-1", "sub": "u1", "exp": now + 600,
+                                "nonce": nonce, "email": email, "email_verified": true});
+            let signed = format!(
+                "{}.{}",
+                b64(json!({"alg": "ES256", "kid": "e1"}).to_string().as_bytes()),
+                b64(claims.to_string().as_bytes())
+            );
+            let sig = self
+                .key
+                .sign(&SystemRandom::new(), signed.as_bytes())
+                .unwrap();
+            json!({"id_token": format!("{signed}.{}", b64(sig.as_ref()))})
+        };
+        v.to_string().into_bytes()
+    }
+}
+
+fn query_value(url: &str, name: &str) -> String {
+    let (_, query) = url.split_once('?').unwrap();
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).unwrap();
+    pairs.into_iter().find(|(k, _)| k == name).unwrap().1
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_company_sign_in_runs_from_callback_to_session() {
+    let mut e = env().await;
+    let provider = std::sync::Arc::new(Provider::new());
+    let p = provider.clone();
+    e.state.oidc_fake = Some(std::sync::Arc::new(move |url: &str| Some(p.answer(url))));
+    let settings = SettingsInput {
+        enabled: true,
+        issuer: ISSUER.to_owned(),
+        client_id: "client-1".to_owned(),
+        client_secret: "s3cret".to_owned(),
+        scopes: "openid email".to_owned(),
+        groups_claim: "groups".to_owned(),
+        default_role: "viewer".to_owned(),
+        domains: "corp.example:off".to_owned(),
+        group_roles: String::new(),
+    };
+    oidc_store::save(&e.pool, &e.state.vault, &settings.validate(false).unwrap())
+        .await
+        .unwrap();
+    for (name, role) in [
+        ("ann", Role::Viewer),
+        ("boss", Role::Owner),
+        ("gone", Role::Viewer),
+    ] {
+        let (id, _) = make_user(&e, name, role).await;
+        sqlx::query(
+            "UPDATE users SET email = $2, disabled_at = CASE WHEN $3 THEN now() END WHERE id = $1",
+        )
+        .bind(id)
+        .bind(format!("{name}@corp.example"))
+        .bind(name == "gone")
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    }
+
+    // (email, forged state, forged nonce, audit reason of the refusal)
+    let cases = [
+        ("ann@corp.example", false, false, None),
+        (
+            "boss@corp.example",
+            false,
+            false,
+            Some("owner_is_local_only"),
+        ),
+        ("gone@corp.example", false, false, Some("user_disabled")),
+        ("new@corp.example", false, false, Some("unknown_user")),
+        ("ann@corp.example", true, false, Some("state_mismatch")),
+        ("ann@corp.example", false, true, Some("token_nonce")),
+    ];
+    for (email, bad_state, bad_nonce, refusal) in cases {
+        let mut c = Client::new(&e.state);
+        let to_provider = c.get("/login/oidc").await;
+        let url = to_provider.location().to_owned();
+        assert!(url.starts_with(&format!("{ISSUER}/authorize?")), "{url}");
+        let nonce = if bad_nonce {
+            "not-the-nonce".to_owned()
+        } else {
+            query_value(&url, "nonce")
+        };
+        *provider.claims.lock().unwrap() = (email.to_owned(), nonce);
+        let state = if bad_state {
+            "not-the-state".to_owned()
+        } else {
+            query_value(&url, "state")
+        };
+        let r = c
+            .get(&format!("/login/oidc/callback?code=abc&state={state}"))
+            .await;
+        let signed_in = c.jar.contains_key("qalaa_session");
+        assert_eq!(signed_in, refusal.is_none(), "{email}: {}", r.status);
+        let detail: String = sqlx::query_scalar(
+            "SELECT detail::text FROM audit_log WHERE action LIKE 'login.%' ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+        match refusal {
+            None => {
+                assert_eq!(r.status, StatusCode::OK);
+                assert!(detail.contains("oidc"), "{detail}");
+                assert_eq!(c.get("/").await.status, StatusCode::OK);
+            }
+            Some(why) => {
+                assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{why}");
+                assert!(detail.contains(why), "{why}: {detail}");
+            }
+        }
+    }
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 3, "nobody was created with auto-join off");
 }
