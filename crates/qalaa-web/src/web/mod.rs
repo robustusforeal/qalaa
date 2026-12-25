@@ -22,6 +22,8 @@ mod ctx;
 mod databases;
 mod demo;
 mod deploy;
+mod dns;
+mod dns_http;
 mod domains;
 mod health;
 mod healthz;
@@ -121,6 +123,10 @@ pub fn routes() -> Router<AppState> {
             "/settings/oidc",
             get(oidc_settings::get).post(oidc_settings::post),
         )
+        .route("/settings/dns", get(dns::get).post(dns::save_post))
+        .route("/settings/dns/remove", post(dns::remove_post))
+        .route("/settings/dns/check", post(dns::check_post))
+        .route("/apps/{id}/domains/{did}/dns", post(dns::replace_post))
         .route("/logout", post(auth::logout_post))
         .route("/demo/enter", post(auth::demo_enter_post))
         .route("/2fa/verify", get(auth::verify_get).post(auth::verify_post))

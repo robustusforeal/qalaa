@@ -200,6 +200,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/settings/dns",
+                key: "nav.dns",
+                icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M7 8h10M7 16h10",
+                needs: Some(Action::ManageDns),
+                also: &[],
+            },
+            Link {
                 href: "/settings/update",
                 key: "nav.update",
                 icon: "M12 3v12M7 8l5-5 5 5M4 20h16",
@@ -497,6 +504,7 @@ mod tests {
             "/terminal",
             "/settings/tokens",
             "/settings/appearance",
+            "/settings/dns",
             "/apps/import",
             "/apps/templates",
         ] {

@@ -14,6 +14,7 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::dns_store;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply::{self, Applied, ApplyError};
 use qalaa_core::proxy_config::{
@@ -31,6 +32,7 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::Ctx;
+use super::dns;
 use super::html::{
     alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
     submit_danger, textarea,
@@ -227,6 +229,9 @@ pub(super) async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRe
 #[derive(Deserialize)]
 pub struct AddForm {
     host: String,
+    /// A checkbox: present ("on") when ticked.
+    #[serde(default)]
+    create_record: String,
 }
 
 /// Runs the DNS check for a stored domain and, when it passes, marks it verified.
@@ -258,6 +263,10 @@ pub async fn add_post(
         Ok(h) => h,
         Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
     };
+    let wants_record = !f.create_record.is_empty();
+    if wants_record && a.info.scope.is_limited() {
+        return dns::refuse_limited(&st, &cx, who(a), &resource).await;
+    }
     let server = match target(&st, &cx, id).await {
         Ok(t) => t,
         Err(r) => return r,
@@ -282,6 +291,18 @@ pub async fn add_post(
         serde_json::json!({ "domain": did, "hostname": host.as_str() }),
     )
     .await;
+    // Before the check below, so a record created now can already count.
+    let notice = if wants_record {
+        let ask = dns::Ask {
+            app: id,
+            domain: did,
+            host: &host,
+            server_host: &server.host,
+        };
+        Some(dns::on_add(&st, &cx, who(a), &ask).await)
+    } else {
+        None
+    };
     let row = DomainRow {
         id: did,
         hostname: host.as_str().to_owned(),
@@ -307,7 +328,10 @@ pub async fn add_post(
             return r;
         }
     }
-    redirect(&format!("/apps/{id}"))
+    match notice {
+        Some(n) => dns::result_page(&cx, id, &n),
+        None => redirect(&format!("/apps/{id}")),
+    }
 }
 
 pub async fn verify_post(
@@ -360,10 +384,34 @@ pub async fn verify_post(
     }
 }
 
+#[derive(Deserialize)]
+pub struct RemoveForm {
+    /// A checkbox: present ("on") when ticked.
+    #[serde(default)]
+    delete_record: String,
+}
+
+/// The record to delete with a domain, read before the domain (and the memory of the record)
+/// is gone. `Err` when it was asked for and could not be read.
+async fn record_to_delete(
+    st: &AppState,
+    app: Uuid,
+    did: Uuid,
+) -> Result<Option<(Hostname, dns_store::Created)>, sqlx::Error> {
+    let Some(created) = dns_store::record_of(&st.pool, app, did).await? else {
+        return Ok(None);
+    };
+    let host = proxy_store::get_domain(&st.pool, app, did)
+        .await?
+        .and_then(|d| Hostname::parse(&d.hostname).ok());
+    Ok(host.map(|h| (h, created)))
+}
+
 pub async fn remove_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
     Path((id, did)): Path<(Uuid, Uuid)>,
+    Form(f): Form<RemoveForm>,
 ) -> Response {
     let resource = format!("app:{id}");
     let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
@@ -374,6 +422,12 @@ pub async fn remove_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let record = if f.delete_record.is_empty() {
+        Ok(None)
+    } else {
+        record_to_delete(&st, id, did).await
+    };
+    let mut notice = None;
     match proxy_store::remove_domain(&st.pool, id, did).await {
         Ok(true) => {
             audit(
@@ -385,6 +439,22 @@ pub async fn remove_post(
                 serde_json::json!({ "domain": did }),
             )
             .await;
+            match record {
+                Ok(Some((host, created))) => {
+                    let ask = dns::Ask {
+                        app: id,
+                        domain: did,
+                        host: &host,
+                        server_host: &server.host,
+                    };
+                    notice = Some(dns::on_remove(&st, &cx, who(a), &ask, &created).await);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!("reading the dns record failed: {e}");
+                    notice = Some(alert(cx.locale, "dns.delete_manually"));
+                }
+            }
         }
         // Already gone: removing twice is harmless, but the config is still reconciled.
         Ok(false) => {}
@@ -393,9 +463,12 @@ pub async fn remove_post(
             return internal(cx.locale);
         }
     }
-    match reapply(&st, &cx, who(a), &resource, &server).await {
-        Ok(()) => redirect(&format!("/apps/{id}")),
-        Err(r) => r,
+    if let Err(r) = reapply(&st, &cx, who(a), &resource, &server).await {
+        return r;
+    }
+    match notice {
+        Some(n) => dns::result_page(&cx, id, &n),
+        None => redirect(&format!("/apps/{id}")),
     }
 }
 
@@ -956,14 +1029,15 @@ fn access_cell(
 }
 
 fn domain_rows(
-    l: Locale,
     cx: &Ctx,
     app: Uuid,
     can_manage: bool,
     domains: &[DomainRow],
     status: Option<&ProxyStatus>,
     show_cert: bool,
+    with_record: &HashSet<Uuid>,
 ) -> String {
+    let l = cx.locale;
     let rows: String = domains
         .iter()
         .map(|d| {
@@ -995,7 +1069,15 @@ fn domain_rows(
                 let remove = form(
                     &format!("/apps/{app}/domains/{}/remove", d.id),
                     &cx.csrf,
-                    &submit_danger(l, "domains.remove"),
+                    &format!(
+                        "{}{}",
+                        if with_record.contains(&d.id) {
+                            checkbox(l, "delete_record", "dns.delete_checkbox")
+                        } else {
+                            String::new()
+                        },
+                        submit_danger(l, "domains.remove")
+                    ),
                 );
                 format!("{check}{remove}")
             } else {
@@ -1019,6 +1101,37 @@ fn domain_rows(
         esc(&t(l, "domains.col.verified")),
         esc(&t(l, "access.summary")),
     )
+}
+
+/// An unticked box.
+fn checkbox(l: Locale, name: &str, key: &str) -> String {
+    format!(
+        "<p><label><input type=\"checkbox\" name=\"{name}\" value=\"on\"> {}</label></p>",
+        esc(&t(l, key))
+    )
+}
+
+/// What the page needs to offer DNS: whether a new domain may get a record, and which
+/// domains have one that may be deleted. Without a token nothing is offered.
+async fn dns_offers(st: &AppState, cx: &Ctx, app: Uuid) -> (bool, HashSet<Uuid>) {
+    let token = dns_store::has_token(&st.pool).await;
+    let records = match token {
+        Ok(true) => dns_store::domains_with_record(&st.pool, app).await,
+        _ => Ok(HashSet::new()),
+    };
+    match (token, records) {
+        (Ok(token), Ok(records)) => {
+            let limited = cx
+                .session
+                .as_ref()
+                .is_none_or(|a| a.info.scope.is_limited());
+            (token && !limited, records)
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!("dns settings not read: {e}");
+            (false, HashSet::new())
+        }
+    }
 }
 
 /// The Domains and Proxy blocks of the app detail page. A failure to load either is
@@ -1050,6 +1163,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             return alert(l, "error.internal");
         }
     };
+    let (offer_record, with_record) = if can_manage {
+        dns_offers(st, cx, app.id).await
+    } else {
+        (false, HashSet::new())
+    };
     let table = if domains.is_empty() {
         empty_section(
             l,
@@ -1061,18 +1179,18 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         )
     } else {
         domain_rows(
-            l,
             cx,
             app.id,
             can_manage,
             &domains,
             view.status.as_ref(),
             mode == ReverseProxy::Qalaa,
+            &with_record,
         )
     };
     let add = if can_manage {
         let inner = format!(
-            "{}{}",
+            "{}{}{}",
             field(
                 l,
                 "domains.field.host",
@@ -1081,6 +1199,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
                 "",
                 "required maxlength=\"253\" dir=\"ltr\""
             ),
+            if offer_record {
+                checkbox(l, "create_record", "dns.checkbox")
+            } else {
+                String::new()
+            },
             submit(l, "domains.add"),
         );
         anchored(

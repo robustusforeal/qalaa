@@ -9,7 +9,7 @@ use crate::audit::{self, AuditEvent, Outcome};
 use crate::auth::AuthError;
 use crate::auth::crypto::SecretBox;
 use crate::monitor::channels::{self, Kind};
-use crate::{apps, backups, builds, oidc, outgoing, terminal};
+use crate::{apps, backups, builds, dns_store, oidc, outgoing, terminal};
 
 /// The audit action of a rotation that was written.
 pub const ACTION: &str = "key.rotate";
@@ -32,7 +32,7 @@ fn uuid_of(key: &str) -> Option<uuid::Uuid> {
 
 /// Every column that holds a value sealed by `SecretBox`. A new sealed column belongs here;
 /// `rotate_key_columns_cover_every_enc_column` fails until it is added.
-const COLUMNS: [Column; 12] = [
+const COLUMNS: [Column; 13] = [
     Column {
         table: "users",
         pk: "id",
@@ -117,10 +117,17 @@ const COLUMNS: [Column; 12] = [
         column: "recording_enc",
         aad: |k| uuid_of(k).map(terminal::aad),
     },
+    Column {
+        table: "dns_provider",
+        pk: "singleton",
+        pk_type: "boolean",
+        column: "token_enc",
+        aad: |_| Some(dns_store::TOKEN_AAD.to_vec()),
+    },
 ];
 
 /// The tables of [`COLUMNS`], each once.
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 11] = [
     "users",
     "apps",
     "registries",
@@ -131,6 +138,7 @@ const TABLES: [&str; 10] = [
     "outgoing_webhooks",
     "oidc_settings",
     "terminal_sessions",
+    "dns_provider",
 ];
 
 /// What a run does.

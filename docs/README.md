@@ -21,6 +21,7 @@ Every page in this folder is listed once below. The pages are in English, except
 | [sessions.md](sessions.md) | Sessions and how to end them. |
 | [oidc.md](oidc.md) | Sign in with an OpenID Connect provider. |
 | [domains.md](domains.md) | Domains, DNS, certificates, maintenance mode and access control. |
+| [dns.md](dns.md) | Create DNS records at Cloudflare when a domain is added. |
 | [databases.md](databases.md) | Managed Postgres, MySQL and Redis. |
 | [volumes.md](volumes.md) | Named volumes for apps, and deleting an app with or without its data. |
 | [adopt.md](adopt.md) | Bring a running container under management. |
