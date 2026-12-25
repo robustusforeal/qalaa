@@ -66,7 +66,8 @@ pub(super) async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) ->
                     actions::LOGIN_RATE_LIMITED,
                     "login",
                     Outcome::Denied,
-                    serde_json::json!({ "account": label }),
+                    // `ip` here is the limiter key made by `ip_key`.
+                    serde_json::json!({ "account": label, "ip": ip.trim_start_matches("ip:") }),
                 )
                 .await;
             }
@@ -305,7 +306,7 @@ pub async fn setup_post(
                 actions::SETUP_OWNER,
                 "users",
                 Outcome::Success,
-                serde_json::json!({}),
+                serde_json::json!({ "ip": cx.ip }),
             )
             .await;
             match start_session(&st, id, Stage::Enrol, None).await {
@@ -324,7 +325,7 @@ pub async fn setup_post(
                 actions::SETUP_OWNER,
                 "users",
                 Outcome::Failure,
-                serde_json::json!({}),
+                serde_json::json!({ "ip": cx.ip }),
             )
             .await;
             setup_page(&cx, StatusCode::UNAUTHORIZED, Some("setup.bad_token"))
@@ -442,7 +443,7 @@ pub async fn recover_post(
                 actions::RECOVER_ENROL,
                 "users",
                 Outcome::Success,
-                serde_json::json!({ "user": id.to_string() }),
+                serde_json::json!({ "user": id.to_string(), "ip": cx.ip }),
             )
             .await;
             with_cookies(redirect("/2fa/enrol"), &[session_cookie(&st, &id_token)])
@@ -454,7 +455,7 @@ pub async fn recover_post(
                 actions::RECOVER_ENROL,
                 "users",
                 Outcome::Failure,
-                serde_json::json!({}),
+                serde_json::json!({ "ip": cx.ip }),
             )
             .await;
             recover_page(
@@ -535,7 +536,7 @@ pub async fn login_post(
             actions::LOGIN_FAILURE,
             "login",
             Outcome::Failure,
-            serde_json::json!({ "account": account, "stage": "password", "disabled": disabled }),
+            serde_json::json!({ "account": account, "stage": "password", "disabled": disabled, "ip": cx.ip }),
         )
         .await;
         return login_page(&st, &cx, StatusCode::UNAUTHORIZED, Some("login.error")).await;
@@ -549,7 +550,7 @@ pub async fn login_post(
             actions::LOGIN_FAILURE,
             "login",
             Outcome::Failure,
-            serde_json::json!({ "account": account, "stage": "not_enrolled" }),
+            serde_json::json!({ "account": account, "stage": "not_enrolled", "ip": cx.ip }),
         )
         .await;
         // Reached only after the password verified, so naming the real cause leaks nothing.
@@ -631,7 +632,7 @@ pub async fn verify_post(
                 actions::LOGIN_SUCCESS,
                 "login",
                 Outcome::Success,
-                serde_json::json!({}),
+                serde_json::json!({ "ip": cx.ip }),
             )
             .await;
             match start_factor_session(&st, a.info.user_id, Some(a)).await {
@@ -646,7 +647,7 @@ pub async fn verify_post(
                 actions::LOGIN_FAILURE,
                 "login",
                 Outcome::Failure,
-                serde_json::json!({ "stage": "2fa" }),
+                serde_json::json!({ "stage": "2fa", "ip": cx.ip }),
             )
             .await;
             // Same message as a wrong password: the page never says which factor failed.
@@ -819,7 +820,7 @@ pub async fn enrol_post(
             actions::TOTP_ENROL,
             "users",
             Outcome::Failure,
-            serde_json::json!({}),
+            serde_json::json!({ "ip": cx.ip }),
         )
         .await;
         return start_enrolment(
@@ -851,7 +852,7 @@ pub async fn enrol_post(
         actions::TOTP_ENROL,
         "users",
         Outcome::Success,
-        serde_json::json!({}),
+        serde_json::json!({ "ip": cx.ip }),
     )
     .await;
     let cookie = match start_factor_session(&st, user.id, Some(a)).await {
@@ -890,7 +891,7 @@ pub async fn logout_post(State(st): State<AppState>, Extension(cx): Extension<Ct
         actions::LOGOUT,
         "session",
         Outcome::Success,
-        serde_json::json!({}),
+        serde_json::json!({ "ip": cx.ip }),
     )
     .await;
     with_cookies(redirect("/login"), &[clear_session_cookie(&st)])

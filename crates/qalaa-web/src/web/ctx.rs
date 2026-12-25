@@ -7,14 +7,15 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::token::{ct_eq, hash_token, new_token};
-use qalaa_core::i18n::Locale;
+use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store::{self, SessionInfo};
 
 use super::actions;
 use super::common::{audit, who};
+use super::html::{esc, page};
 use super::state::AppState;
 
 pub const SESSION_COOKIE: &str = "qalaa_session";
@@ -217,8 +218,53 @@ fn is_confirmed(body: &[u8]) -> bool {
         .is_ok_and(|pairs| pairs.iter().any(|(k, v)| k == "confirm" && v == "yes"))
 }
 
-fn plain(status: StatusCode, msg: &'static str) -> Response {
-    (status, msg).into_response()
+/// A request the middleware itself refuses, as a page in the visitor's language: the reason
+/// under `key` and one link onward.
+fn refusal(locale: Locale, status: StatusCode, key: &str, href: &str, link: &str) -> Response {
+    let body = format!(
+        "<p role=\"alert\" class=\"err\">{}</p><p><a href=\"{}\">{}</a></p>",
+        esc(&t(locale, key)),
+        esc(href),
+        esc(&t(locale, link)),
+    );
+    let mut r = page(locale, status, "error.title", "", &body);
+    harden(&mut r);
+    r
+}
+
+/// The path of the page the form was on, from `Referer`, and only when it is this panel's.
+fn came_from(headers: &HeaderMap) -> &str {
+    let text = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
+    let host = text(header::HOST).unwrap_or_default();
+    text(header::REFERER)
+        .and_then(|r| r.split_once("://"))
+        .and_then(|(_, rest)| rest.split_at_checked(rest.find('/')?))
+        .filter(|(h, path)| h.eq_ignore_ascii_case(host) && !path.starts_with("//"))
+        .map_or("/", |(_, path)| path)
+}
+
+/// Why a post without a usable token is refused. With no session on a path that needs one,
+/// the session ended while the form was open.
+fn refused_post(locale: Locale, headers: &HeaderMap, path: &str, signed_in: bool) -> Response {
+    let open = matches!(path, "/login" | "/setup" | "/recover") || path.starts_with("/invite");
+    if signed_in || open {
+        let back = came_from(headers);
+        refusal(
+            locale,
+            StatusCode::FORBIDDEN,
+            "error.form_refused",
+            back,
+            "error.back",
+        )
+    } else {
+        refusal(
+            locale,
+            StatusCode::FORBIDDEN,
+            "error.session_ended",
+            "/login",
+            "error.sign_in",
+        )
+    }
 }
 
 fn add_cookie(resp: &mut Response, c: &str) {
@@ -315,7 +361,9 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
                 Ok(info) => info.map(|info| Authed { info, id_hash }),
                 Err(e) => {
                     tracing::error!("session lookup failed: {e}");
-                    return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+                    let locale = locale_of(req.headers(), req.uri().query(), None).0;
+                    let status = StatusCode::INTERNAL_SERVER_ERROR;
+                    return refusal(locale, status, "error.internal", "/", "error.back");
                 }
             }
         }
@@ -331,22 +379,28 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         (None, Some(c)) => (c.to_owned(), false),
         (None, None) => match new_token() {
             Ok(t) => (t, true),
-            Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+            Err(_) => {
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
+                return refusal(locale, status, "error.internal", "/", "error.back");
+            }
         },
     };
 
     let mut confirmed = false;
     if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         if !origin_ok(req.headers()) {
-            return plain(StatusCode::FORBIDDEN, "forbidden");
+            let path = req.uri().path();
+            return refused_post(locale, req.headers(), path, session.is_some());
         }
         let (parts, body) = req.into_parts();
         let Ok(bytes) = axum::body::to_bytes(body, form_limit(parts.uri.path())).await else {
-            return plain(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+            let back = came_from(&parts.headers);
+            let status = StatusCode::PAYLOAD_TOO_LARGE;
+            return refusal(locale, status, "error.too_large", back, "error.back");
         };
         let ok = submitted_token(&parts.headers, &bytes).is_some_and(|s| ct_eq(&s, &csrf));
         if !ok || new_csrf_cookie {
-            return plain(StatusCode::FORBIDDEN, "forbidden");
+            return refused_post(locale, &parts.headers, parts.uri.path(), session.is_some());
         }
         confirmed = is_confirmed(&bytes);
         req = Request::from_parts(parts, Body::from(bytes));
@@ -398,6 +452,7 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::response::IntoResponse;
 
     #[test]
     fn a_page_keeps_its_own_policy_and_every_other_gets_the_strict_default() {

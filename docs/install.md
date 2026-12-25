@@ -35,7 +35,7 @@ The installer:
 2. Verifies the checksum. If `cosign` is installed it also verifies the signature of `SHA256SUMS` against this repository's release workflow, and refuses to continue on a mismatch. Without `cosign` it says so clearly and checks the checksum only. Set `QALAA_REQUIRE_COSIGN=1` to make a missing `cosign` an error.
 3. Installs `qalaa-web` and `qalaa-proxy` into `/usr/local/bin` (`QALAA_INSTALL_DIR` changes it).
 4. Creates the `qalaa` system user, `/var/lib/qalaa` and `/etc/qalaa`.
-5. Creates `/etc/qalaa/qalaa.env` with mode 600 and a fresh `QALAA_SECRET_KEY` taken from `/dev/urandom`. The key is written straight to the file and never printed. If the file already has a key, it is **never overwritten**.
+5. Creates `/etc/qalaa/qalaa.env` with mode 600 and a fresh `QALAA_SECRET_KEY` taken from `/dev/urandom`. The key is written straight to the file and never printed. If a key is already configured (`QALAA_SECRET_KEY` or `QALAA_SECRET_KEY_FILE` in that file, or set by the systemd unit or a drop-in), it is **never overwritten** and no second key is added. An upgrade that finds no key warns instead of generating one.
 6. Installs and enables the `qalaa.service` unit. It does not start it, because the database URL is not set yet.
 
 Running it again is safe: it upgrades the binaries, rewrites the unit file, restarts the service if it was running, and leaves the env file, the key and your data alone.
@@ -56,7 +56,7 @@ The panel has its own SSH key. You do not create it by hand.
 
 1. Sign in as an Owner or Admin and open **Add a server**, then the link **Show the panel SSH key**. The first visit creates an ed25519 key pair at `/var/lib/qalaa/ssh/target_ed25519` (`QALAA_SSH_KEY_PATH` changes the path). The private file has mode 600 and is never shown. Creation is written to the audit log.
 2. Copy the command on that page and run it on the target server, as the SSH user you will use. It appends the panel's public key to `~/.ssh/authorized_keys`.
-3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. The server list shows the pinned fingerprint of each server.
+3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. On confirming (and on editing a server) it also logs in and runs `docker version`; if the key is rejected or Docker is missing or not permitted, it says so and saves only if you tick "Save anyway". The server list shows the pinned fingerprint of each server.
 
 ### Rotating the key
 

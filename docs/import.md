@@ -22,6 +22,10 @@ line that starts with `export ` is refused.
 
 ## Repeating an import
 
+If an internal error stops an import half way, the page says so and lists the apps already created, and
+the audit entry records a failure with their names. Those apps stay; import the same file again to add
+the rest.
+
 The app name is its identity. An app whose name already exists is skipped with "already exists",
 so importing the same file twice creates nothing twice, even if two imports run at once (the
 unique index decides). A changed value in a re-imported file does not overwrite the existing app.

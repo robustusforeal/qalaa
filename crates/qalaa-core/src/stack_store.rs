@@ -208,6 +208,19 @@ pub async fn set_status(
     Ok(())
 }
 
+/// Marks stacks left `deploying` by a stopped panel as failed, so stop and delete work
+/// again. Called once at startup. What was serving stays routed.
+pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE app_stacks SET status = 'failed', error_code = 'interrupted', error = NULL,
+             updated_at = now()
+         WHERE status = 'deploying'",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 /// Removes the stack and its app row. Domains, routes and the env go with it.
 pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query(

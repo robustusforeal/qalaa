@@ -57,6 +57,32 @@ fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
     )
 }
 
+/// Refuses, before anything is stored, a rule the server's proxy cannot enforce: once
+/// stored it would block every later apply, and so every deploy, on that server.
+/// Removing a rule is never refused.
+pub(super) async fn enforceable(
+    st: &AppState,
+    cx: &Ctx,
+    server: Uuid,
+    adds_rule: bool,
+) -> Result<(), Response> {
+    if !adds_rule {
+        return Ok(());
+    }
+    match proxy_store::server_proxy_mode(&st.pool, server).await {
+        Ok((ReverseProxy::Qalaa, _)) => Ok(()),
+        Ok(_) => Err(refused(
+            cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "proxy.rule_refused",
+        )),
+        Err(e) => {
+            tracing::error!("reading the proxy mode failed: {e}");
+            Err(internal(cx.locale))
+        }
+    }
+}
+
 // ---- DNS -------------------------------------------------------------------
 
 async fn resolve(name: &str) -> HashSet<IpAddr> {
@@ -180,6 +206,28 @@ pub async fn mode_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    if mode != ReverseProxy::Qalaa {
+        match proxy_store::first_ruled_host(&st.pool, server.id).await {
+            Ok(None) => {}
+            Ok(Some(host)) => {
+                return page(
+                    cx.locale,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "error.title",
+                    &nav(&cx),
+                    &format!(
+                        "<p role=\"alert\" class=\"err\">{} <span class=\"mono\" dir=\"ltr\">{}</span></p>",
+                        esc(&t(cx.locale, "proxy.mode.has_rules")),
+                        esc(&host)
+                    ),
+                );
+            }
+            Err(e) => {
+                tracing::error!("reading the access rules failed: {e}");
+                return internal(cx.locale);
+            }
+        }
+    }
     match proxy_store::set_server_proxy_mode(&st.pool, server.id, mode, &entrypoint).await {
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
@@ -636,6 +684,10 @@ pub async fn access_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let adds_rule = !allow.is_empty() || matches!(change, AuthChange::Set { .. });
+    if let Err(r) = enforceable(&st, &cx, server.id, adds_rule).await {
+        return r;
+    }
     match proxy_store::set_access(&st.pool, id, did, &allow, &change).await {
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
@@ -702,6 +754,10 @@ pub async fn limits_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let adds_rule = rate.is_some() || !block.is_empty();
+    if let Err(r) = enforceable(&st, &cx, server.id, adds_rule).await {
+        return r;
+    }
     match proxy_store::set_limits(&st.pool, id, did, rate, &block).await {
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
@@ -770,6 +826,10 @@ pub async fn edge_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let adds_rule = hsts.is_some() || to.is_some();
+    if let Err(r) = enforceable(&st, &cx, server.id, adds_rule).await {
+        return r;
+    }
     match proxy_store::set_edge(&st.pool, id, did, hsts, to).await {
         Ok(SetEdge::Done) => {}
         Ok(SetEdge::NotFound) => return not_found(cx.locale),

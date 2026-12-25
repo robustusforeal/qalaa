@@ -16,7 +16,7 @@ use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::deploy::{parse_health_path, parse_port};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store;
-use qalaa_ssh::{Discovered, InspectError};
+use qalaa_ssh::{Discovered, InspectError, Inspected};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -123,6 +123,8 @@ pub struct AdoptForm {
     port: String,
     #[serde(default)]
     health: String,
+    #[serde(default)]
+    mounts_ack: String,
 }
 
 /// The port and health path to register. `single` is the one exposed TCP port read from
@@ -159,60 +161,76 @@ fn notice(cx: &Ctx, status: StatusCode, server: Uuid, key: &str) -> Response {
     )
 }
 
-/// The small form that asks for the internal port when it could not be told apart.
-fn port_form(
+/// The second step of adoption: asks for the internal port when it could not be told apart,
+/// and for an acknowledgement when the container has mounts the new one will not get.
+fn confirm_form(
     cx: &Ctx,
     server: Uuid,
     container: &str,
-    seen: &[u16],
+    seen: &Inspected,
     posted: &AdoptForm,
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
-    let seen_note = if seen.is_empty() {
-        String::new()
-    } else {
-        let list: Vec<String> = seen.iter().map(u16::to_string).collect();
-        format!(
-            "<p>{} <span class=\"mono\">{}</span></p>",
-            esc(&t(l, "containers.adopt.ports_seen")),
-            esc(&list.join(", "))
-        )
-    };
     let status = if error_key.is_some() {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::OK
     };
-    let inner = format!(
-        "<p>{}</p>{}{seen_note}{}{}{}{}",
-        esc(&t(l, "containers.adopt.need_port")),
-        error_key.map(|k| alert(l, k)).unwrap_or_default(),
-        hidden("container", container),
-        field_err(
-            l,
-            "apps.field.port",
-            "port",
-            "number",
-            &posted.port,
-            "required min=\"1\" max=\"65535\"",
-            err_if(error_key, &["apps.invalid.port"])
-        ),
-        field_err(
-            l,
-            "apps.field.health",
-            "health",
-            "text",
-            if posted.health.is_empty() {
-                "/"
-            } else {
-                &posted.health
-            },
-            "maxlength=\"200\" dir=\"ltr\"",
-            err_if(error_key, &["apps.invalid.health"])
-        ),
-        submit(l, "containers.adopt"),
-    );
+    let mut inner = error_key.map(|k| alert(l, k)).unwrap_or_default();
+    inner.push_str(&hidden("container", container));
+    if seen.single_port().is_none() {
+        let seen_note = if seen.ports.is_empty() {
+            String::new()
+        } else {
+            let list: Vec<String> = seen.ports.iter().map(u16::to_string).collect();
+            format!(
+                "<p>{} <span class=\"mono\">{}</span></p>",
+                esc(&t(l, "containers.adopt.ports_seen")),
+                esc(&list.join(", "))
+            )
+        };
+        inner.push_str(&format!(
+            "<p>{}</p>{seen_note}{}{}",
+            esc(&t(l, "containers.adopt.need_port")),
+            field_err(
+                l,
+                "apps.field.port",
+                "port",
+                "number",
+                &posted.port,
+                "required min=\"1\" max=\"65535\"",
+                err_if(error_key, &["apps.invalid.port"])
+            ),
+            field_err(
+                l,
+                "apps.field.health",
+                "health",
+                "text",
+                if posted.health.is_empty() {
+                    "/"
+                } else {
+                    &posted.health
+                },
+                "maxlength=\"200\" dir=\"ltr\"",
+                err_if(error_key, &["apps.invalid.health"])
+            ),
+        ));
+    }
+    if !seen.mounts.is_empty() {
+        let items: String = seen
+            .mounts
+            .iter()
+            .map(|m| format!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(m)))
+            .collect();
+        inner.push_str(&format!(
+            "<p>{}</p><ul>{items}</ul><p><label><input type=\"checkbox\" name=\"mounts_ack\" \
+             value=\"yes\" required> {}</label></p>",
+            esc(&t(l, "containers.adopt.mounts")),
+            esc(&t(l, "containers.adopt.mounts_ack")),
+        ));
+    }
+    inner.push_str(&submit(l, "containers.adopt"));
     page(
         l,
         status,
@@ -283,8 +301,11 @@ pub async fn adopt_post(
     };
     let (port, health) = match plan(info.single_port(), &f.port, &f.health) {
         Ok(v) => v,
-        Err(key) => return port_form(&cx, id, &d.name, &info.ports, &f, key),
+        Err(key) => return confirm_form(&cx, id, &d.name, &info, &f, key),
     };
+    if !info.mounts.is_empty() && f.mounts_ack != "yes" {
+        return confirm_form(&cx, id, &d.name, &info, &f, None);
+    }
     let app_id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, app_id, &[]) else {
         tracing::error!("sealing the empty env of an adopted app failed");
@@ -311,6 +332,7 @@ pub async fn adopt_post(
                 serde_json::json!({
                     "container": d.name, "name": name, "server": id,
                     "image": info.image_repo, "digest": info.digest, "port": port,
+                    "mounts_acknowledged": info.mounts,
                 }),
             )
             .await;
@@ -345,6 +367,15 @@ mod tests {
         }
     }
 
+    fn ports(p: &[u16]) -> Inspected {
+        Inspected {
+            image_repo: "nginx".into(),
+            digest: "sha256:x".into(),
+            ports: p.to_vec(),
+            mounts: Vec::new(),
+        }
+    }
+
     async fn body_of(r: Response) -> String {
         let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
         String::from_utf8(b.to_vec()).unwrap()
@@ -358,6 +389,24 @@ mod tests {
             side: Default::default(),
             session: None,
         }
+    }
+
+    #[tokio::test]
+    async fn mounts_are_listed_escaped_and_must_be_acknowledged() {
+        let seen = Inspected {
+            mounts: vec!["/data/<b>".into()],
+            ..ports(&[80])
+        };
+        let f = AdoptForm {
+            container: "web".into(),
+            port: String::new(),
+            health: String::new(),
+            mounts_ack: String::new(),
+        };
+        let html = body_of(confirm_form(&cx(), SERVER, "web", &seen, &f, None)).await;
+        assert!(html.contains("/data/&lt;b&gt;") && html.contains("name=\"mounts_ack\""));
+        // The single declared port is not asked for again.
+        assert!(!html.contains("name=\"port\""));
     }
 
     #[test]
@@ -429,12 +478,13 @@ mod tests {
             container: "ignored".into(),
             port: "\"><script>".into(),
             health: "\"><b>".into(),
+            mounts_ack: String::new(),
         };
-        let r = port_form(
+        let r = confirm_form(
             &cx(),
             SERVER,
             "web\"><i>",
-            &[80, 9000],
+            &ports(&[80, 9000]),
             &posted,
             Some("apps.invalid.port"),
         );
@@ -453,8 +503,9 @@ mod tests {
             container: "web".into(),
             port: String::new(),
             health: String::new(),
+            mounts_ack: String::new(),
         };
-        let r = port_form(&cx(), SERVER, "web", &[], &posted, None);
+        let r = confirm_form(&cx(), SERVER, "web", &ports(&[]), &posted, None);
         assert_eq!(r.status(), StatusCode::OK);
         let h = body_of(r).await;
         assert!(h.contains("name=\"port\"") && h.contains("value=\"/\""));
@@ -467,12 +518,21 @@ mod tests {
             container: "web".into(),
             port: "x".into(),
             health: "/".into(),
+            mounts_ack: String::new(),
         };
         for (key, name) in [
             ("apps.invalid.port", "port"),
             ("apps.invalid.health", "health"),
         ] {
-            let h = body_of(port_form(&cx(), SERVER, "web", &[], &posted, Some(key))).await;
+            let h = body_of(confirm_form(
+                &cx(),
+                SERVER,
+                "web",
+                &ports(&[]),
+                &posted,
+                Some(key),
+            ))
+            .await;
             assert_eq!(h.matches("aria-invalid=\"true\"").count(), 1, "{key}");
             assert!(
                 h.contains(&format!("aria-describedby=\"{name}-err\"")),

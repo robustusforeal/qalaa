@@ -454,6 +454,32 @@ async fn the_owner_lists_and_revokes_pending_invites() {
     assert_eq!(audited, 1);
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn sign_in_and_logout_rows_record_the_client_address() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "where1", Role::Owner).await;
+    // The log is append-only and shared, so only rows written from here on are counted.
+    let start: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM audit_log")
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    let mut wrong = Client::new(&e.state);
+    wrong.login("where1", "not the password").await;
+    let mut c = full_login(&e, "where1", &secret).await;
+    c.get("/users").await;
+    c.post("/logout", &[]).await;
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT action, detail ? 'ip' FROM audit_log WHERE id > $1 ORDER BY id")
+            .bind(start)
+            .fetch_all(&e.pool)
+            .await
+            .unwrap();
+    let actions: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(actions, ["login.failure", "login.success", "logout"]);
+    assert!(rows.iter().all(|r| r.1), "{rows:?}");
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(

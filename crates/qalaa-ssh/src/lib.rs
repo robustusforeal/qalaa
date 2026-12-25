@@ -17,6 +17,8 @@ mod panelkey;
 mod pin;
 mod scancmd;
 mod stackcmd;
+#[cfg(test)]
+mod stall_tests;
 mod target;
 mod tty;
 mod volcmd;
@@ -36,7 +38,7 @@ pub use cmd::{LOG_TAIL_DEFAULT, LOG_TAIL_MAX, parse_tail, valid_container};
 pub use dbcmd::{DbRun, StartError};
 pub use keyload::{KEY_NEEDS_PASSPHRASE, KEY_WRONG_PASSPHRASE};
 pub use logs::LogText;
-pub use monitor::Discovered;
+pub use monitor::{Discovered, METRICS_LIMIT_MAX};
 pub use opscmd::{JobResult, REMOVE_CHUNK, StepResult};
 pub use panelkey::{
     DEFAULT_PANEL_KEY, PanelKey, create_staged_key, discard_staged_key, ensure_panel_key,
@@ -216,13 +218,30 @@ impl SshDocker {
         qalaa_core::egress::check().map_err(|m| RuntimeError::Connection(m.into()))?;
         let key = keyload::load_private_key(&self.keys)?;
 
+        // The keepalive ends a session whose server went silent; without it a dropped
+        // network holds a dump or restore until its whole limit.
         let config = Arc::new(client::Config {
             inactivity_timeout: Some(limit),
+            keepalive_interval: Some(KEEPALIVE),
+            keepalive_max: KEEPALIVE_MISSES,
             ..Default::default()
         });
         let handler = PinnedHandler {
             pinned: self.target.pinned_fingerprint.clone(),
         };
+        tokio::time::timeout(CONNECT, self.start(config, handler, key, command, pty))
+            .await
+            .map_err(|_| RuntimeError::Connection("connection timed out".into()))?
+    }
+
+    async fn start(
+        &self,
+        config: Arc<client::Config>,
+        handler: PinnedHandler,
+        key: russh::keys::PrivateKey,
+        command: &str,
+        pty: Option<(u32, u32)>,
+    ) -> Result<(client::Handle<PinnedHandler>, russh::Channel<client::Msg>), RuntimeError> {
         let addr = (self.target.host.as_str(), self.target.port);
         let mut session = client::connect(config, addr, handler)
             .await
@@ -396,6 +415,12 @@ struct ExecOut {
     stderr: String,
 }
 
+/// Dialling, logging in and starting the command, whatever the command's own limit.
+const CONNECT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+/// A server silent this long is asked whether it is still there.
+const KEEPALIVE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 15_000 });
+/// After this many unanswered questions the session is closed.
+const KEEPALIVE_MISSES: usize = 3;
 /// Short commands: version, stop, logs, one health probe.
 const SHORT: Duration = Duration::from_secs(90);
 /// An image pull prints nothing to a non-tty channel, so it needs a long limit.
