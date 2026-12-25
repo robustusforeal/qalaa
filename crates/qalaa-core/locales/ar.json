@@ -515,6 +515,7 @@
   "restore.size": "الحجم (مشفّرًا)",
   "restore.confirm_label": "اكتب اسم التطبيق للتأكيد",
   "restore.submit": "استرجع الآن",
+  "restore.invalid.busy": "التطبيق قيد النشر أو إعادة التشغيل، أو لهذا الهدف مهمة منتظرة أو جارية",
   "restore.invalid.name": "الاسم غير مطابق. لم يتغير شيء.",
   "restore.invalid.kind": "الاسترجاع متاح لنسخ PostgreSQL فقط",
   "restore.status": "الحالة",

@@ -760,8 +760,8 @@ pub struct RestoreRow {
 }
 
 /// Starts a restore: in one transaction, a running restore and a running safety backup of
-/// the same target. `None` if the target already has a backup, a restore or a safety
-/// backup waiting or running (the unique indexes decide, so two clicks make one restore).
+/// the same target. `None` while the app is deploying or restarting, or if the target already
+/// has a backup, a restore or a safety backup waiting or running (the unique indexes decide, so two clicks make one restore).
 pub async fn start_restore(
     pool: &PgPool,
     target: Uuid,
@@ -770,6 +770,24 @@ pub async fn start_restore(
 ) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
     let (restore, safety) = (Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
+    // The app row first, as a deploy takes it, so of a deploy and a restore only one starts.
+    let leased: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(a.restart_until > now(), false) FROM apps a
+         JOIN backup_targets t ON t.app_id = a.id WHERE t.id = $1 FOR UPDATE OF a",
+    )
+    .bind(target)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let deploying: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM deployments d JOIN backup_targets t ON t.app_id = d.app_id
+                         WHERE t.id = $1 AND d.status IN ('pending', 'running'))",
+    )
+    .bind(target)
+    .fetch_one(&mut *tx)
+    .await?;
+    if leased != Some(false) || deploying {
+        return Ok(None);
+    }
     let s = sqlx::query(
         "INSERT INTO backups (id, target_id, status, trigger, requested_by, started_at)
          VALUES ($1, $2, 'running', 'manual', $3, now()) ON CONFLICT DO NOTHING",

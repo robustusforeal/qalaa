@@ -515,6 +515,7 @@
   "restore.size": "Size (encrypted)",
   "restore.confirm_label": "Type the app name to confirm",
   "restore.submit": "Restore now",
+  "restore.invalid.busy": "The app is deploying or restarting, or this target already has a job waiting or running",
   "restore.invalid.name": "The name does not match. Nothing was changed.",
   "restore.invalid.kind": "Restore is available for PostgreSQL backups only",
   "restore.status": "Status",

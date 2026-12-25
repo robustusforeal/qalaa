@@ -229,7 +229,7 @@ pub async fn confirm_post(
             tokio::spawn(run(st.clone(), restore, safety, row, target));
             redirect(&format!("/backups/restores/{restore}"))
         }
-        Ok(None) => super::deploy::refused(&cx, StatusCode::CONFLICT, "backups.invalid.busy"),
+        Ok(None) => super::deploy::refused(&cx, StatusCode::CONFLICT, "restore.invalid.busy"),
         Err(e) => {
             tracing::error!("start restore: {e}");
             internal(cx.locale)
