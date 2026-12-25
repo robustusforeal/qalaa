@@ -35,6 +35,14 @@ fn db_name(s: &str, what: &str) -> Result<String, RuntimeError> {
     }
 }
 
+/// Exit status of a volume command that found no such volume.
+pub const VOLUME_MISSING_EXIT: u32 = 66;
+
+/// `docker run -v name:...` creates a missing volume, so ask first and stop.
+fn require_volume(quoted: &str) -> String {
+    format!("docker volume inspect {quoted} >/dev/null || exit {VOLUME_MISSING_EXIT}; ")
+}
+
 /// The command whose stdout is the dump. Its exit status is the dump's.
 pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
     match spec.kind {
@@ -63,12 +71,13 @@ pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
             ))
         }
         Kind::Volume => {
+            let volume = docker_name(&spec.volume, "volume name")?;
+            let exists = require_volume(&volume);
             let tar = format!(
-                "docker run --rm --network none -v {}:/data:ro {VOLUME_IMAGE} tar -C /data -czf - .",
-                docker_name(&spec.volume, "volume name")?,
+                "docker run --rm --network none -v {volume}:/data:ro {VOLUME_IMAGE} tar -C /data -czf - ."
             );
             match &spec.pause_container {
-                None => Ok(tar),
+                None => Ok(format!("{exists}{tar}")),
                 // The trap runs on the server, so the app is resumed on every way out,
                 // including a dropped connection. Its exit status is the tar's, unless the
                 // app cannot be resumed (tried twice): then the backup fails, not hides it.
@@ -77,7 +86,7 @@ pub fn dump(spec: &DumpSpec) -> Result<String, RuntimeError> {
                 Some(c) => {
                     let c = docker_name(c, "container name")?;
                     Ok(format!(
-                        "s=$(docker inspect -f '{{{{.State.Status}}}}' {c}) || exit 1; \
+                        "{exists}s=$(docker inspect -f '{{{{.State.Status}}}}' {c}) || exit 1; \
                          case \"$s\" in exited|created) ;; \
                          *) docker pause {c} >/dev/null || exit 1; \
                          trap 'docker unpause {c} >/dev/null 2>&1 || docker unpause {c} >/dev/null 2>&1 || exit 1' EXIT HUP INT TERM;; \
@@ -115,8 +124,9 @@ fn restore_volume(spec: &RestoreSpec) -> Result<String, RuntimeError> {
     let start = app
         .as_ref()
         .map_or(String::new(), |c| format!("; docker start {c} >/dev/null"));
+    let exists = require_volume(&volume);
     Ok(format!(
-        "{stop}docker run --rm -i --network none -v {volume}:/data {VOLUME_IMAGE} sh -c \
+        "{exists}{stop}docker run --rm -i --network none -v {volume}:/data {VOLUME_IMAGE} sh -c \
          'find /data -mindepth 1 -delete && tar -xzf - -C /data' || exit 1{start}"
     ))
 }
@@ -292,7 +302,8 @@ mod tests {
         );
         assert_eq!(
             dump(&spec(Kind::Volume)).unwrap(),
-            "docker run --rm --network none -v 'app_data':/data:ro alpine:3 tar -C /data -czf - ."
+            "docker volume inspect 'app_data' >/dev/null || exit 66; \
+             docker run --rm --network none -v 'app_data':/data:ro alpine:3 tar -C /data -czf - ."
         );
     }
 
@@ -374,6 +385,7 @@ mod tests {
         let mut s = spec(Kind::Volume);
         s.pause_container = Some("shop-1".into());
         let c = dump(&s).unwrap();
+        assert!(c.starts_with("docker volume inspect 'app_data' >/dev/null || exit 66; "));
         assert!(c.contains("docker pause 'shop-1' >/dev/null || exit 1; trap "));
         assert!(c.contains("docker unpause 'shop-1'") && c.contains("EXIT HUP INT TERM"));
         assert!(c.ends_with("tar -C /data -czf - ."));
@@ -397,12 +409,15 @@ mod tests {
             app_container: Some("shop-1".into()),
         };
         let c = restore(&r).unwrap();
-        assert!(c.starts_with("docker stop 'shop-1' >/dev/null || exit 1; docker run --rm -i"));
+        assert!(c.starts_with(
+            "docker volume inspect 'app_data' >/dev/null || exit 66; \
+             docker stop 'shop-1' >/dev/null || exit 1; docker run --rm -i"
+        ));
         assert!(c.contains("--network none -v 'app_data':/data alpine:3 sh -c"));
         assert!(c.ends_with("|| exit 1; docker start 'shop-1' >/dev/null"));
         r.app_container = None;
         let c = restore(&r).unwrap();
-        assert!(c.starts_with("docker run") && !c.contains("docker stop"));
+        assert!(c.starts_with("docker volume inspect 'app_data'") && !c.contains("docker stop"));
         for h in HOSTILE {
             let mut x = r.clone();
             x.volume = (*h).into();

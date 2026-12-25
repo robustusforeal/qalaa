@@ -108,7 +108,8 @@ A volume target archives one named Docker volume of an app (uploaded files and o
 outside the database). Each volume has its own schedule, retention count and drill, and is
 encrypted, uploaded, audited and alerted on like a database backup. The archive is made on
 the server by a throwaway container (no network) that mounts the volume read-only, so no
-plaintext touches the panel's disk.
+plaintext touches the panel's disk. A backup or restore first checks that the volume exists
+and fails with *volume not found* if it does not: Docker would otherwise create an empty one.
 
 * **Consistency.** Per target, *Pause the app while a volume is copied* runs `docker pause`
   on the app's current container (read when the job runs, so it follows deploys) and

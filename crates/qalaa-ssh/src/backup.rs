@@ -136,6 +136,9 @@ impl BackupHost for SshDocker {
         }
         match r.code {
             Some(0) => Ok(()),
+            Some(backupcmd::VOLUME_MISSING_EXIT) if spec.kind == Kind::Volume => {
+                Err(HostError::volume_missing(tail(&r.stderr, 300)))
+            }
             Some(c) => Err(HostError::failed(format!(
                 "dump exit {c}: {}",
                 tail(&r.stderr, 300)
@@ -170,6 +173,9 @@ impl BackupHost for SshDocker {
             .map_err(from_runtime)?;
         match out.code {
             Some(0) => Ok(()),
+            Some(backupcmd::VOLUME_MISSING_EXIT) if spec.kind == Kind::Volume => {
+                Err(HostError::volume_missing(tail(&out.stderr, 300)))
+            }
             Some(c) => Err(HostError::failed(format!(
                 "restore exit {c}: {}",
                 tail(&out.stderr, 300)
