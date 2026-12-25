@@ -184,7 +184,7 @@ END
 $$;
 SQL
   pg_restore --no-owner -f - "$2" >>"$3" || return 1
-  with_db "$1" sh -c 'exec psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$PGDATABASE" -f "$1"' sh "$3" >/dev/null
+  with_db "$1" psql -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$3" >/dev/null
 }
 
 # restore_binaries: put the saved programs back, each with an atomic rename. Returns 1 if any
