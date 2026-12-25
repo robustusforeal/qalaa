@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::actions;
 use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
@@ -400,6 +401,20 @@ pub async fn delete_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let found = match jobs_store::get_job(&st.pool, job).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("job not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let Some(found) = found.filter(|j| j.app_id == id) else {
+        return not_found(cx.locale);
+    };
+    let back = format!("/apps/{id}");
+    if let Some(r) = confirm::ask(&cx, "jobs.delete", &found.name, "confirm.job", &back, &[]) {
+        return r;
+    }
     match jobs_store::delete_job(&st.pool, id, job).await {
         Ok(true) => {
             audit(

@@ -13,7 +13,7 @@ use qalaa_core::i18n::Locale;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
 use qalaa_core::{db, secret::Secret};
-use qalaa_web::web::{AppState, Authed, Config, Ctx, routes};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, Side, routes};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -32,7 +32,10 @@ fn ctx(role: Role) -> Ctx {
         locale: Locale::En,
         csrf: "t".into(),
         ip: "203.0.113.9".into(),
-        side: Default::default(),
+        side: Side {
+            confirmed: true,
+            ..Default::default()
+        },
         session: Some(Authed {
             id_hash: [0; 32],
             info: SessionInfo {

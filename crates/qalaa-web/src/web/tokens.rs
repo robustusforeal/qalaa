@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
     alert, anchored, empty_state, esc, field, form, form_l, page, redirect, submit, submit_danger,
@@ -282,6 +283,26 @@ pub async fn revoke_post(
     };
     // An Admin can revoke only their own tokens; the Owner can revoke any.
     let only_user = (a.info.role != Role::Owner).then_some(a.info.user_id);
+    let tokens = match api_token::list(&st.pool, only_user).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("api tokens not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let Some(token) = tokens.into_iter().find(|i| i.id == id) else {
+        return not_found(cx.locale);
+    };
+    if let Some(r) = confirm::ask(
+        &cx,
+        "tokens.revoke",
+        &token.name,
+        "confirm.token",
+        "/settings/tokens",
+        &[],
+    ) {
+        return r;
+    }
     match api_token::revoke(&st.pool, id, only_user).await {
         Ok(true) => {
             audit(

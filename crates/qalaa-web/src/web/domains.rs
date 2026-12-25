@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::dns;
 use super::html::{
@@ -451,6 +452,28 @@ pub async fn remove_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let domain = match proxy_store::get_domain(&st.pool, id, did).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("domain not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    // A domain that is already gone has nothing to confirm; the config is still reconciled.
+    if let Some(d) = domain {
+        let back = format!("/apps/{id}");
+        let fields = [("delete_record", f.delete_record.as_str())];
+        if let Some(r) = confirm::ask(
+            &cx,
+            "domains.remove",
+            &d.hostname,
+            "confirm.domain",
+            &back,
+            &fields,
+        ) {
+            return r;
+        }
+    }
     let record = if f.delete_record.is_empty() {
         Ok(None)
     } else {

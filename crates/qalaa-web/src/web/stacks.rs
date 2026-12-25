@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
     alert, empty_state, esc, field, form, form_l, page, redirect, submit, submit_danger,
@@ -908,6 +909,12 @@ async fn stop_or_restart(
         Ok(s) => s,
         Err(r) => return r,
     };
+    if verb == "stop" {
+        let back = format!("/stacks/{id}");
+        if let Some(r) = confirm::ask(&cx, "stacks.stop", &row.name, "confirm.stack", &back, &[]) {
+            return r;
+        }
+    }
     let done = docker_of(&server)
         .stack_action(&stack::project_name(&row.name), verb)
         .await;

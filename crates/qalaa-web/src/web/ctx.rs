@@ -45,6 +45,8 @@ pub struct Side {
     /// The query pairs of the request without `lang`, so the language form can keep them.
     pub query: Vec<(String, String)>,
     pub setup_left: usize,
+    /// The posted form carried `confirm=yes`: a destructive action may run.
+    pub confirmed: bool,
 }
 
 /// `Set-Cookie` value. Always HttpOnly and SameSite=Strict.
@@ -210,6 +212,11 @@ fn submitted_token(headers: &HeaderMap, body: &[u8]) -> Option<String> {
         .map(|(_, v)| v)
 }
 
+fn is_confirmed(body: &[u8]) -> bool {
+    serde_urlencoded::from_bytes::<Vec<(String, String)>>(body)
+        .is_ok_and(|pairs| pairs.iter().any(|(k, v)| k == "confirm" && v == "yes"))
+}
+
 fn plain(status: StatusCode, msg: &'static str) -> Response {
     (status, msg).into_response()
 }
@@ -328,6 +335,7 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         },
     };
 
+    let mut confirmed = false;
     if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         if !origin_ok(req.headers()) {
             return plain(StatusCode::FORBIDDEN, "forbidden");
@@ -340,10 +348,12 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         if !ok || new_csrf_cookie {
             return plain(StatusCode::FORBIDDEN, "forbidden");
         }
+        confirmed = is_confirmed(&bytes);
         req = Request::from_parts(parts, Body::from(bytes));
     }
 
     let side = Side {
+        confirmed,
         path: req.uri().path().to_owned(),
         query: query_without_lang(req.uri().query()),
         setup_left: match &session {

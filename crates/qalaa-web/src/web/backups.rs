@@ -28,6 +28,7 @@ use uuid::Uuid;
 use super::actions;
 use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
     alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, page, redirect,
@@ -713,6 +714,26 @@ pub async fn remove_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let target = match backups::get_target(&st.pool, id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("backup target not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let Some(target) = target else {
+        return not_found(cx.locale);
+    };
+    if let Some(r) = confirm::ask(
+        &cx,
+        "backups.remove",
+        &target.name,
+        "confirm.backup_target",
+        "/backups",
+        &[],
+    ) {
+        return r;
+    }
     match backups::delete_target(&st.pool, id).await {
         Ok(true) => {
             audit(

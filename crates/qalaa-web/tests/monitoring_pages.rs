@@ -14,7 +14,7 @@ use qalaa_core::monitor::store as mstore;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, SessionInfo, Stage};
 use qalaa_core::{db, secret::Secret};
-use qalaa_web::web::{AppState, Authed, Config, Ctx, routes};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, Side, routes};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -64,7 +64,10 @@ impl Fixture {
             locale: Locale::En,
             csrf: "t".into(),
             ip: "203.0.113.9".into(),
-            side: Default::default(),
+            side: Side {
+                confirmed: true,
+                ..Default::default()
+            },
             session: Some(Authed {
                 id_hash: self.id_hash,
                 info: SessionInfo {
@@ -492,7 +495,10 @@ impl Fixture {
             locale: Locale::En,
             csrf: "t".into(),
             ip: "203.0.113.9".into(),
-            side: Default::default(),
+            side: Side {
+                confirmed: true,
+                ..Default::default()
+            },
             session: Some(Authed {
                 id_hash: self.id_hash,
                 info: SessionInfo {

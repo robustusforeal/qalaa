@@ -26,6 +26,7 @@ use super::alerts::{compose_invite, one_line, parse_recipient};
 use super::common::{
     audit, authorize, forbidden, internal, nav, not_found, start_session, who, with_cookies,
 };
+use super::confirm;
 use super::ctx::{Authed, Ctx};
 use super::html::{alert, err_if, esc, field_err, form, page, redirect, required_note, submit};
 use super::state::AppState;
@@ -595,6 +596,28 @@ async fn set_disabled(st: AppState, cx: Ctx, id: Uuid, disabled: bool) -> Respon
         Ok(a) => a,
         Err(r) => return r,
     };
+    if disabled {
+        let user = match store::find_user(&st.pool, id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("user not read: {e}");
+                return internal(cx.locale);
+            }
+        };
+        // The Owner and a missing user are refused below; there is nothing to confirm.
+        if let Some(u) = user.filter(|u| u.role != Role::Owner)
+            && let Some(r) = confirm::ask(
+                &cx,
+                "users.disable",
+                &u.username,
+                "confirm.disable_user",
+                "/users",
+                &[],
+            )
+        {
+            return r;
+        }
+    }
     match store::set_user_disabled(&st.pool, id, disabled).await {
         Ok(true) => {
             audit(
@@ -670,6 +693,25 @@ pub async fn reset_2fa_post(
             tracing::error!("re-authentication age not read: {e}");
             return internal(l);
         }
+    }
+    let user = match store::find_user(&st.pool, id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("user not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    if let Some(u) = user.filter(|u| u.role != Role::Owner)
+        && let Some(r) = confirm::ask(
+            &cx,
+            "users.reset_2fa",
+            &u.username,
+            "confirm.reset_2fa",
+            "/users",
+            &[],
+        )
+    {
+        return r;
     }
     let Ok(token) = new_token() else {
         return internal(l);

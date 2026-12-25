@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::actions;
 use super::alerts::{self, FailureAlert, Kind as FailKind};
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{alert, esc, field, form, page, redirect, submit, submit_danger};
@@ -395,6 +396,26 @@ pub async fn webhook_delete_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let hook = match mstore::webhook_view(&st.pool).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("webhook not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    if let Some(w) = hook {
+        let name = shown_address(&w.url);
+        if let Some(r) = confirm::ask(
+            &cx,
+            "webhook.delete",
+            &name,
+            "confirm.webhook",
+            "/alerts",
+            &[],
+        ) {
+            return r;
+        }
+    }
     if let Err(e) = mstore::delete_webhook(&st.pool).await {
         tracing::error!("webhook not deleted: {e}");
         return internal(cx.locale);
@@ -544,6 +565,17 @@ pub async fn channel_delete_post(
     let Some(kind) = Kind::parse(&kind) else {
         return not_found(cx.locale);
     };
+    let name = t(cx.locale, &format!("channel.kind.{}", kind.as_str()));
+    if let Some(r) = confirm::ask(
+        &cx,
+        "channel.delete",
+        &name,
+        "confirm.channel",
+        "/alerts",
+        &[],
+    ) {
+        return r;
+    }
     if let Err(e) = channels::delete(&st.pool, kind).await {
         tracing::error!("alert channel not deleted: {e}");
         return internal(cx.locale);

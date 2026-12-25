@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
@@ -860,6 +861,26 @@ pub async fn remove_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let server = match store::get_server(&st.pool, id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("server not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let Some(server) = server else {
+        return not_found(cx.locale);
+    };
+    if let Some(r) = confirm::ask(
+        &cx,
+        "servers.remove",
+        &server.name,
+        "confirm.server",
+        "/",
+        &[],
+    ) {
+        return r;
+    }
     match store::remove_server(&st.pool, id).await {
         Ok(true) => {
             audit(

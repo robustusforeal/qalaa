@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
@@ -161,6 +162,21 @@ pub async fn delete_post(
     Form(f): Form<DeleteForm>,
 ) -> Response {
     let name = f.name.trim().to_owned();
+    if let Err(r) = authorize(&st, &cx, Action::ManageApps, &format!("app:{id}")).await {
+        return r;
+    }
+    let back = format!("/apps/{id}");
+    let fields = [("name", name.as_str())];
+    if let Some(r) = confirm::ask(
+        &cx,
+        "secrets.delete",
+        &name,
+        "confirm.secret",
+        &back,
+        &fields,
+    ) {
+        return r;
+    }
     apply(st, cx, id, actions::SECRET_DELETE, Change::Delete { name }).await
 }
 
