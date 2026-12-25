@@ -19,8 +19,24 @@ use super::common::{REFERENCE, audit, new_reference, parent_page, who};
 use super::html::{BACK, esc, page, redirect};
 use super::state::AppState;
 
-pub const SESSION_COOKIE: &str = "qalaa_session";
-pub const CSRF_COOKIE: &str = "qalaa_csrf";
+// With Secure cookies the names carry `__Host-`: a browser then accepts them only from this
+// exact host, so an app on a sibling subdomain cannot plant one. Plain names on loopback HTTP.
+pub fn session_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-qalaa_session"
+    } else {
+        "qalaa_session"
+    }
+}
+
+pub fn csrf_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-qalaa_csrf"
+    } else {
+        "qalaa_csrf"
+    }
+}
+
 const LANG_COOKIE: &str = "qalaa_lang";
 /// The page a visitor asked for before signing in. The first visit to `/` after sign-in,
 /// whichever way they signed in, goes there.
@@ -372,7 +388,7 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         .map(|c| c.0.ip());
     let ip = pick_ip(req.headers(), peer, st.cfg.trust_proxy);
 
-    let session = match read_cookie(req.headers(), SESSION_COOKIE) {
+    let session = match read_cookie(req.headers(), session_cookie_name(st.cfg.cookie_secure)) {
         Some(raw) => {
             let id_hash = hash_token(raw);
             match store::touch_session(
@@ -427,7 +443,10 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
     let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query(), saved);
     keep_language(&st, session.as_ref(), saved, locale, lang_from_query).await;
 
-    let (csrf, new_csrf_cookie) = match (&session, read_cookie(req.headers(), CSRF_COOKIE)) {
+    let (csrf, new_csrf_cookie) = match (
+        &session,
+        read_cookie(req.headers(), csrf_cookie_name(st.cfg.cookie_secure)),
+    ) {
         (Some(s), _) => (s.info.csrf_token.clone(), false),
         (None, Some(c)) => (c.to_owned(), false),
         (None, None) => match new_token() {
@@ -519,7 +538,12 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
     if new_csrf_cookie {
         add_cookie(
             &mut resp,
-            &cookie(CSRF_COOKIE, &csrf, st.cfg.cookie_secure, 24 * 3600),
+            &cookie(
+                csrf_cookie_name(st.cfg.cookie_secure),
+                &csrf,
+                st.cfg.cookie_secure,
+                24 * 3600,
+            ),
         );
     }
     if lang_from_query {

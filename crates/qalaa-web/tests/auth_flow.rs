@@ -265,7 +265,7 @@ async fn setup_creates_the_owner_once_then_is_404() {
     let session = ok
         .set_cookies()
         .into_iter()
-        .find(|c| c.starts_with("qalaa_session="))
+        .find(|c| c.starts_with("__Host-qalaa_session="))
         .unwrap();
     for flag in ["HttpOnly", "Secure", "SameSite=Strict"] {
         assert!(session.contains(flag), "{flag} missing in {session}");
@@ -292,6 +292,19 @@ async fn setup_creates_the_owner_once_then_is_404() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_session_cookie_without_the_host_prefix_is_ignored() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "boss", Role::Owner).await;
+    let mut c = full_login(&e, "boss", &secret).await;
+    assert_eq!(c.get("/").await.status, StatusCode::OK);
+    // The same valid session id under the name a sibling subdomain could set.
+    let id = c.jar.remove("__Host-qalaa_session").unwrap();
+    c.jar.insert("qalaa_session".into(), id);
+    assert_eq!(c.get("/").await.location(), "/login");
 }
 
 #[tokio::test]
@@ -816,7 +829,10 @@ async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment(
     let r = c.login("pending1", pw()).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     assert!(r.body.contains(&t(Locale::Ar, "login.not_enrolled")));
-    assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
+    assert!(
+        !c.jar.contains_key("__Host-qalaa_session"),
+        "no session at all"
+    );
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
     let n: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled' AND detail->>'account' = $1",
@@ -898,14 +914,14 @@ async fn logout_revokes_the_session_and_actions_are_audited() {
     let e = env().await;
     let (_, secret) = make_user(&e, "carol", Role::Owner).await;
     let mut c = full_login(&e, "carol", &secret).await;
-    let old = c.jar.get("qalaa_session").cloned().unwrap();
+    let old = c.jar.get("__Host-qalaa_session").cloned().unwrap();
     assert_eq!(c.get("/").await.status, StatusCode::OK);
     c.get("/users").await;
     assert_eq!(c.post("/logout", &[]).await.location(), "/login");
 
     // Replaying the old cookie no longer works: the row is gone, not just the cookie.
     let mut replay = Client::new(&e.state);
-    replay.jar.insert("qalaa_session".into(), old);
+    replay.jar.insert("__Host-qalaa_session".into(), old);
     assert_eq!(replay.get("/").await.location(), "/login");
 
     let n: i64 = sqlx::query_scalar(

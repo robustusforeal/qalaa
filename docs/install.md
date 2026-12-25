@@ -275,6 +275,8 @@ To check the setup, open a log page and press **Follow**, then make the app writ
 - Script install: run the installer again (`sudo QALAA_VERSION=v0.2.0 sh install.sh`, or without the variable for the latest release). The panel restarts. Migrations run at start and only move forward, so **take a database backup first** and read the release notes.
 - Docker: pull the new tag, stop and remove the container, run it again with the same secret files.
 
+After an upgrade that renames the session cookie to `__Host-qalaa_session`, every user signs in again once.
+
 There is no automatic downgrade. To go back, restore the database backup and install the older version.
 
 ## Recover a locked-out account
