@@ -457,6 +457,17 @@ async fn load_app(
     id: Uuid,
 ) -> Result<(AppRecord, ServerRecord), ApiError> {
     if !p.scope.allows(id) {
+        if super::scope::may_record(st, p.user) {
+            audit_token(
+                st,
+                p,
+                actions::TOKEN_DENIED,
+                &format!("app:{id}"),
+                Outcome::Denied,
+                json!({ "reason": "app_limit" }),
+            )
+            .await;
+        }
         return Err(ApiError::NOT_FOUND);
     }
     let app = match apps::get_app(&st.pool, id).await {

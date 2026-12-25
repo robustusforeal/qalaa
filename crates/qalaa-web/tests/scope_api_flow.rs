@@ -171,6 +171,15 @@ async fn a_limited_token_sees_and_acts_on_its_app_only() {
         assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
         assert_eq!(j["error"]["code"], "not_found", "{path}");
     }
+    let refused: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'token.denied' AND resource = $1 \
+         AND detail->>'reason' = 'app_limit'",
+    )
+    .bind(format!("app:{other}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(refused, 4);
     let (s, _) = call(
         &st,
         &g.secret,
