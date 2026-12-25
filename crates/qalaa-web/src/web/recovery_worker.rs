@@ -39,8 +39,7 @@ const DB_RETRY_CAP: Duration = Duration::from_secs(60);
 const BACKUP_HOLD_SECS: i64 = 6 * 3600;
 /// The same for a live move, which only needs to cover the route switch.
 const SWITCH_HOLD_SECS: i64 = 15 * 60;
-/// A move waits this long for the fresh backup of one target, checking every few seconds.
-const BACKUP_WAIT: Duration = Duration::from_secs(30 * 60);
+/// How often a move looks at the fresh backup it waits for.
 const BACKUP_POLL: Duration = Duration::from_secs(3);
 
 fn fail(code: &'static str, detail: impl Into<String>) -> Failed {
@@ -582,17 +581,24 @@ async fn backup_first(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, F
     backups::enqueue_backup_now(&st.pool, target, rec.requested_by)
         .await
         .map_err(|e| internal("the backup could not be queued", &e))?;
-    let deadline = tokio::time::Instant::now() + BACKUP_WAIT;
+    // No time limit of its own: the backup has one (the dump), and may wait its turn first.
     loop {
         tokio::time::sleep(BACKUP_POLL).await;
-        match recovery_store::backup_outcome(&st.pool, target, since).await {
-            Ok(Some(Ok(()))) => return Ok(Done::Ok(None)),
-            Ok(Some(Err(code))) => return Err(fail("backup_failed", code)),
-            Ok(None) => {}
-            Err(e) => tracing::error!("recovery {}: backup outcome not read: {e}", rec.id),
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(fail("backup_timeout", "the backup did not end in time"));
+        // Read before the outcome: a backup that ends between the two reads is then seen.
+        let active = recovery_store::backup_active(&st.pool, target).await;
+        match (
+            recovery_store::backup_outcome(&st.pool, target, since).await,
+            active,
+        ) {
+            (Ok(Some(Ok(()))), _) => return Ok(Done::Ok(None)),
+            (Ok(Some(Err(code))), _) => return Err(fail("backup_failed", code)),
+            (Ok(None), Ok(false)) => {
+                return Err(fail("backup_failed", "the backup is gone without a result"));
+            }
+            (Ok(None), Ok(true)) => {}
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::error!("recovery {}: backup state not read: {e}", rec.id);
+            }
         }
     }
 }

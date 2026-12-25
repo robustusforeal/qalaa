@@ -14,7 +14,8 @@ App page, **Move to another server**:
    downtime estimate. A managed database cannot be moved this way.
 2. **The run.** A queued job on `/recoveries/<id>`, which shows every step as done, failed or
    skipped. The app is reserved: deploys and rollbacks of it are refused until the steps finish.
-   1. **Back up** each PostgreSQL target on the old server, so the copy is current.
+   1. **Back up** each PostgreSQL target on the old server, so the copy is current. The move
+      waits as long as the backup is queued or running.
    2. **Deploy** the app on the new server from the digest it runs now, with its stored env,
       health check and limits. No proxy route points at it yet, and the old copy keeps serving.
    3. **Restore** each PostgreSQL target from the backup of step 1 into the container of the
