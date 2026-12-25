@@ -77,7 +77,7 @@ fn disk(line: &str) -> Option<(String, f64)> {
         return None;
     }
     let mount = f[5..].join(" ");
-    mount_ok(&mount).then(|| (mount, 100.0 * used / total))
+    mount_ok(&mount).then_some((mount, 100.0 * used / total))
 }
 
 /// The one-minute load from `/proc/loadavg`, whose line is `1m 5m 15m running/total pid`.
