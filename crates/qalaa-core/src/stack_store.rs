@@ -195,7 +195,9 @@ pub async fn set_status(
     error: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE app_stacks SET status = $2, error_code = $3, error = $4, updated_at = now() WHERE app_id = $1",
+        "UPDATE app_stacks SET status = $2, error_code = $3, error = $4, updated_at = now(),
+             serving = CASE $2 WHEN 'running' THEN true WHEN 'stopped' THEN false ELSE serving END
+         WHERE app_id = $1",
     )
     .bind(id)
     .bind(status.as_str())

@@ -280,7 +280,7 @@ pub async fn server_routes(
                 a.maintenance, a.maintenance_message, a.maintenance_allow,
                 d.hsts_max_age, rd.hostname AS redirect_host,
                 a.name AS app_name, sr.service AS stack_service, sr.port AS stack_port,
-                k.status AS stack_status,
+                k.serving AS stack_serving,
                 ro.container AS canary, ro.percent AS canary_percent, ro.sticky AS canary_sticky
          FROM domains d JOIN apps a ON a.id = d.app_id
               LEFT JOIN domains rd ON rd.id = d.redirect_to AND rd.verified
@@ -298,9 +298,8 @@ pub async fn server_routes(
         let stack_service: Option<String> = r.try_get("stack_service")?;
         let (container, port): (String, i32) = if let Some(service) = stack_service {
             // A domain of a stack goes to one of its services, by the container name the
-            // panel gave it, and only while the stack is running.
-            let status: Option<String> = r.try_get("stack_status")?;
-            if status.as_deref() != Some("running") {
+            // panel gave it, and only while the stack's containers are serving.
+            if r.try_get::<Option<bool>, _>("stack_serving")? != Some(true) {
                 continue;
             }
             let name: String = r.try_get("app_name")?;
