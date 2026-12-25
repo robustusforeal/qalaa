@@ -15,8 +15,10 @@ pub const WATCH_MIN: u32 = 120;
 pub const WATCH_MAX: u32 = 3600;
 pub const WATCH_DEFAULT: u32 = 300;
 pub const PERCENT_DEFAULT: u8 = 50;
-/// Probes needed before the share means anything: one failed probe is not a bad release.
+/// Probes needed before the share means anything.
 pub const MIN_PROBES: usize = 2;
+/// Failed probes needed whatever the share: one failed probe is not a bad release.
+pub const MIN_FAILED: usize = 2;
 
 /// The settings of one app. Off by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +71,7 @@ pub fn decide(probes: &[f64], w: &Watch) -> Verdict {
         return Verdict::Keep;
     }
     let failed = probes.iter().filter(|v| **v < 1.0).count();
-    if failed * 100 >= usize::from(w.fail_percent) * total {
+    if failed >= MIN_FAILED && failed * 100 >= usize::from(w.fail_percent) * total {
         Verdict::RollBack { failed, total }
     } else {
         Verdict::Keep
@@ -108,6 +110,12 @@ mod tests {
     }
 
     #[test]
+    fn one_failed_probe_is_never_enough_whatever_the_share() {
+        assert_eq!(decide(&[1.0, 0.0], &on(50)), Verdict::Keep);
+        assert_eq!(decide(&[1.0, 1.0, 1.0, 0.0], &on(1)), Verdict::Keep);
+    }
+
+    #[test]
     fn the_threshold_is_the_share_of_failed_probes_and_inclusive() {
         let probes = [1.0, 0.0, 1.0, 0.0];
         assert_eq!(
@@ -119,9 +127,9 @@ mod tests {
         );
         assert_eq!(decide(&probes, &on(51)), Verdict::Keep);
         assert_eq!(
-            decide(&[1.0, 1.0, 1.0, 0.0], &on(25)),
+            decide(&[1.0, 0.0, 1.0, 0.0], &on(25)),
             Verdict::RollBack {
-                failed: 1,
+                failed: 2,
                 total: 4
             }
         );

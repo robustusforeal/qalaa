@@ -153,6 +153,26 @@ async fn collect(server: ServerRecord, probes: Vec<HealthProbe>, now: i64) -> Ve
     }
 }
 
+/// Drops the health probe of an app whose container was replaced since it was probed: it
+/// says nothing about the version that runs now, and the automatic rollback of that version
+/// must not count it.
+fn drop_replaced_probes(
+    mut samples: Vec<Sample>,
+    probed: &[AppRecord],
+    current: &[AppRecord],
+) -> Vec<Sample> {
+    let container = |apps: &[AppRecord], id: Uuid| {
+        apps.iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.current_container.clone())
+    };
+    samples.retain(|s| match (&s.entity, s.metric) {
+        (Entity::App(id), "app_health_ok") => container(probed, *id) == container(current, *id),
+        _ => true,
+    });
+    samples
+}
+
 /// Counts each app health probe into the daily rows behind the public status page.
 async fn count_for_status_page(st: &AppState, samples: &[Sample]) {
     for s in samples {
@@ -250,6 +270,14 @@ async fn watch_server(
     let samples = tokio::spawn(collect(server.clone(), probes, now))
         .await
         .unwrap_or_else(|_| vec![mstore::server_up(false)]);
+    // A deploy may have switched containers while the server was being read.
+    let samples = match apps::list_apps(&st.pool).await {
+        Ok(current) => drop_replaced_probes(samples, &apps, &current),
+        Err(e) => {
+            tracing::error!("monitoring: apps not read again: {e}");
+            samples
+        }
+    };
     if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
         tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
     }
@@ -526,6 +554,20 @@ mod tests {
         // Once it answered it is read again.
         tokio::task::yield_now().await;
         assert!(busy.claim(Uuid::from_u128(1)).is_some());
+    }
+
+    #[test]
+    fn a_probe_of_a_replaced_container_is_dropped() {
+        let probed = [app(1, Some("old")), app(2, Some("same"))];
+        let current = [app(1, Some("new")), app(2, Some("same"))];
+        let samples = vec![
+            sample(Entity::Server, "cpu_pct", 1.0),
+            sample(Entity::App(probed[0].id), "app_health_ok", 0.0),
+            sample(Entity::App(probed[1].id), "app_health_ok", 0.0),
+        ];
+        let kept = drop_replaced_probes(samples, &probed, &current);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].entity, Entity::App(probed[1].id));
     }
 
     #[test]
