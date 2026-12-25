@@ -35,6 +35,4 @@ jobs:
           shared-key: e2e
 
       - name: Deploy end to end
-        env:
-          E2E_HEALTH_PATH: /echo # temporary: proves the job fails, reverted next commit
         run: sh scripts/e2e/deploy.sh
