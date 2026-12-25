@@ -59,7 +59,7 @@ Implemented and covered by unit tests (not yet run against a real production ser
 - [x] `qalaa` command line tool for the API: `login`, `apps`, `status`, `logs`, `deploy`, `rollback` ([docs/cli.md](docs/cli.md))
 - [x] See and end your own sessions: list with the current one marked, end one or all others ([docs/sessions.md](docs/sessions.md))
 
-Planned: workspace as code.
+Workspace as code: a declarative file with a reviewed plan ([docs/workspace.md](docs/workspace.md)). Plan and apply exist; deletion and export do not yet.
 
 ## Architecture
 
@@ -87,7 +87,7 @@ More in [docs/DESIGN.md](docs/DESIGN.md) (Arabic) and [docs/threat-model.md](doc
 | 3 | Hardening: long real-world trial on a dedicated server, external security review |
 | 4 | Public announcement, one-line install, signed releases |
 
-Also planned or started, outside the phases: [workspace as code](docs/workspace.md) (a declarative file with a reviewed plan; plan and apply exist, deletion and export do not) and [image scanning before deploy](docs/image-scanning.md).
+Also planned or started, outside the phases: deletion and export for [workspace as code](docs/workspace.md) and [image scanning before deploy](docs/image-scanning.md).
 
 ## Install
 

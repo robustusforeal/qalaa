@@ -47,7 +47,9 @@ async function run(config, request = fetch, sleep = delay, now = Date.now) {
       signal: AbortSignal.timeout(Math.min(15000, remaining)),
     });
     // No response body or URL in errors: the server could echo secrets.
-    if (!response.ok) throw new Error(`Qalaa API returned HTTP ${response.status}`);
+    if (!response.ok) {
+      throw Object.assign(new Error(`Qalaa API returned HTTP ${response.status}`), { status: response.status });
+    }
     try {
       return await response.json();
     } catch {
@@ -61,8 +63,20 @@ async function run(config, request = fetch, sleep = delay, now = Date.now) {
   });
   const id = created?.deployment?.id;
   if (typeof id !== 'string' || !UUID.test(id)) throw new Error('Qalaa returned an invalid deployment ID');
+  // The deployment goes on whatever one status request does: a dropped connection or a 5xx is
+  // retried, the third in a row fails the step (as the CLI does).
+  let failures = 0;
   while (true) {
-    const result = await call(`${path}/deployments/${id}`);
+    let result;
+    try {
+      result = await call(`${path}/deployments/${id}`);
+      failures = 0;
+    } catch (error) {
+      const transient = error.status >= 500 || error.name === 'TimeoutError' || error.name === 'TypeError';
+      if (!transient || ++failures > 2 || deadline <= now()) throw error;
+      await sleep(Math.min(2000, deadline - now()));
+      continue;
+    }
     const status = result?.deployment?.status;
     if (status === 'succeeded') return { deployment: id, url: `${url}/apps/${app}` };
     if (status === 'failed') throw new Error(`deployment ${id} failed; see the Qalaa panel`);

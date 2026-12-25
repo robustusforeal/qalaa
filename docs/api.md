@@ -220,8 +220,9 @@ set -eu
 : "${QALAA_URL:?set QALAA_URL}" "${QALAA_TOKEN:?set QALAA_TOKEN}"
 : "${QALAA_APP:?set QALAA_APP}" "${QALAA_DIGEST:?set QALAA_DIGEST}"
 TIMEOUT="${QALAA_TIMEOUT:-600}"
-# One key per pipeline run, so a retried job does not deploy twice.
-KEY="qalaa-${CI_PIPELINE_ID:-manual}-${CI_JOB_ID:-1}"
+# In GitLab: one key per job, so a repeated request does not deploy twice. Elsewhere every run
+# gets its own key; set QALAA_KEY to the same value to make a retry replay the first run.
+KEY="${QALAA_KEY:-qalaa-${CI_PIPELINE_ID:-manual-$(date +%s)}-${CI_JOB_ID:-$$}}"
 
 case "$QALAA_DIGEST" in
   sha256:????????????????????????????????????????????????????????????????) ;;
