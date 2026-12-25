@@ -17,6 +17,7 @@ pub struct HomeSummary {
 pub enum Attention {
     ServerDown,
     BackupFailed,
+    DeployFailed,
     MonitorFailing,
     CertExpiring,
     BackupStale,
@@ -30,6 +31,7 @@ impl Attention {
         match self {
             Attention::ServerDown => "home.attn.server_down",
             Attention::BackupFailed => "home.attn.backup_failed",
+            Attention::DeployFailed => "home.attn.deploy_failed",
             Attention::MonitorFailing => "home.attn.monitor_failing",
             Attention::CertExpiring => "home.attn.cert_expiring",
             Attention::BackupStale => "home.attn.backup_stale",
@@ -44,6 +46,7 @@ impl Attention {
         match self {
             Attention::ServerDown => "server_down",
             Attention::BackupFailed => "backup_failed",
+            Attention::DeployFailed => "deploy_failed",
             Attention::MonitorFailing => "monitor_failing",
             Attention::CertExpiring => "cert_expiring",
             Attention::BackupStale => "backup_stale",
@@ -53,7 +56,7 @@ impl Attention {
         }
     }
 
-    /// Where the fix is.
+    /// Where the fix is. A failed deployment is fixed on its app's page: see `Problem::href`.
     pub fn href(self) -> &'static str {
         match self {
             Attention::ServerDown => "/",
@@ -61,6 +64,7 @@ impl Attention {
                 "/backups"
             }
             Attention::MonitorFailing | Attention::CertExpiring => "/monitoring",
+            Attention::DeployFailed => "/",
             Attention::NoServers => "/servers/new",
             Attention::NoApps => "/apps/new",
         }
@@ -123,9 +127,10 @@ pub fn steps_left(s: &HomeSummary) -> usize {
 mod tests {
     use super::*;
 
-    pub(crate) const ALL: [Attention; 8] = [
+    pub(crate) const ALL: [Attention; 9] = [
         Attention::ServerDown,
         Attention::BackupFailed,
+        Attention::DeployFailed,
         Attention::MonitorFailing,
         Attention::CertExpiring,
         Attention::BackupStale,

@@ -923,6 +923,7 @@
   "home.attn.server_down": "لا يمكن الوصول إليه.",
   "home.attn.backup_failed": "فشلت آخر نسخة احتياطية.",
   "home.attn.backup_stale": "تأخرت النسخة الاحتياطية المجدولة عن موعدها، أو لم تنجح أي نسخة احتياطية خلال 48 ساعة.",
+  "home.attn.deploy_failed": "فشل آخر نشر له أو أُرجع تلقائيًا.",
   "home.attn.monitor_failing": "لديه قاعدة مراقبة في حالة إنذار.",
   "home.attn.cert_expiring": "لديه شهادة تنتهي صلاحيتها قريبًا.",
   "home.step.server": "اربط خادمًا",

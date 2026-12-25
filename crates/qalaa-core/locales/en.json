@@ -923,6 +923,7 @@
   "home.attn.server_down": "is not reachable.",
   "home.attn.backup_failed": "The last backup failed.",
   "home.attn.backup_stale": "The scheduled backup is overdue, or no backup has succeeded in 48 hours.",
+  "home.attn.deploy_failed": "had its latest deployment fail or be rolled back.",
   "home.attn.monitor_failing": "has a monitor rule firing.",
   "home.attn.cert_expiring": "has a certificate that expires soon.",
   "home.step.server": "Connect a server",
