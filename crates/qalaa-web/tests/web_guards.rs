@@ -322,6 +322,10 @@ async fn viewer_gets_403_on_every_write() {
             format!("repo=r&branch=main&builder={id}&timeout=600"),
         ),
         (
+            format!("/apps/{id}/previews/settings"),
+            "enabled=1&base=app.example.com".to_owned(),
+        ),
+        (
             format!("/apps/{id}/builds/run"),
             "commit=abc&key=abcdefgh".to_owned(),
         ),

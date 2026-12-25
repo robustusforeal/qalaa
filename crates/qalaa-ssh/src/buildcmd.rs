@@ -5,8 +5,8 @@
 //! with mode 600 and are removed by a trap even when the script fails.
 
 use qalaa_core::build::{
-    parse_db_image, parse_registry_host, parse_repo_path, validate_registry_password,
-    validate_registry_user,
+    fetch_refspec, parse_db_image, parse_registry_host, parse_repo_path,
+    validate_registry_password, validate_registry_user,
 };
 use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
 use qalaa_core::build_source::{MARK_DOCKERFILE, PROBE_FILES, READ_FILES};
@@ -90,10 +90,7 @@ fn git_env(plan: &BuildPlan) -> (String, Vec<u8>) {
 /// builder's `known_hosts` (host keys are checked, never trusted on first use).
 pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
     let branch = quote(plan.branch.as_str());
-    let refspec = quote(&format!(
-        "+refs/heads/{b}:refs/remotes/origin/{b}",
-        b = plan.branch.as_str()
-    ));
+    let refspec = quote(&fetch_refspec(&plan.branch));
     let sha = quote(plan.sha.as_str());
     let (mut s, stdin) = git_env(plan);
     // With submodules off, a folder reused from a build that had them on must not keep

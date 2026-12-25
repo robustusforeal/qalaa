@@ -90,6 +90,8 @@ pub mod outgoing;
 #[cfg(feature = "password")]
 pub mod passhash;
 #[cfg(feature = "db")]
+pub mod previews;
+#[cfg(feature = "db")]
 pub mod projects_store;
 #[cfg(feature = "password")]
 pub mod proxy_access;

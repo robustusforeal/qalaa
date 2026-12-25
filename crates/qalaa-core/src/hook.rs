@@ -100,6 +100,8 @@ impl GitHost {
 pub enum EventKind {
     Ping,
     Push,
+    /// A pull request (GitHub, Gitea) or merge request (GitLab) event.
+    PullRequest,
     Other,
 }
 
@@ -159,6 +161,8 @@ impl Incoming<'_> {
             (GitHost::GitHub, Some("ping")) => EventKind::Ping,
             (GitHost::GitHub | GitHost::Gitea, Some("push")) => EventKind::Push,
             (GitHost::GitLab, Some("Push Hook")) => EventKind::Push,
+            (GitHost::GitHub | GitHost::Gitea, Some("pull_request")) => EventKind::PullRequest,
+            (GitHost::GitLab, Some("Merge Request Hook")) => EventKind::PullRequest,
             _ => EventKind::Other,
         }
     }
@@ -339,6 +343,30 @@ mod tests {
         // Another host's event name does not count under this host.
         let mixed = [("x-gitlab-token", "x"), ("x-github-event", "push")];
         assert_eq!(identify(headers(&mixed)).unwrap().kind(), EventKind::Other);
+    }
+
+    #[test]
+    fn pull_and_merge_requests_are_their_own_kind() {
+        let pr = |sig: &'static str, ev_header: &'static str, ev: &'static str| {
+            [(sig, "x"), (ev_header, ev)]
+        };
+        let gh = pr("x-hub-signature-256", "x-github-event", "pull_request");
+        assert_eq!(
+            identify(headers(&gh)).unwrap().kind(),
+            EventKind::PullRequest
+        );
+        let gt = pr("x-gitea-signature", "x-gitea-event", "pull_request");
+        assert_eq!(
+            identify(headers(&gt)).unwrap().kind(),
+            EventKind::PullRequest
+        );
+        let gl = pr("x-gitlab-token", "x-gitlab-event", "Merge Request Hook");
+        assert_eq!(
+            identify(headers(&gl)).unwrap().kind(),
+            EventKind::PullRequest
+        );
+        let wrong = pr("x-gitlab-token", "x-gitlab-event", "pull_request");
+        assert_eq!(identify(headers(&wrong)).unwrap().kind(), EventKind::Other);
     }
 
     /// RFC 4231 test case 2.
