@@ -4,7 +4,9 @@
 //! rule stands is kept in Postgres, so a restart neither repeats an alert nor forgets how
 //! long a breach has lasted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qalaa_core::apps::{self, AppRecord};
@@ -20,6 +22,7 @@ use qalaa_core::monitor::{
 use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::terminal;
+use qalaa_ssh::METRICS_LIMIT_MAX;
 use uuid::Uuid;
 
 use super::actions;
@@ -29,8 +32,9 @@ use super::servers::docker_of;
 use super::state::AppState;
 
 const TICK: Duration = Duration::from_secs(60);
-/// One server may take this long (connect, one second of CPU sampling, the probes).
-const SERVER_LIMIT: Duration = Duration::from_secs(150);
+/// One server may take this long: its metrics command, plus a margin so the command's own
+/// limit ends first.
+const SERVER_LIMIT: Duration = METRICS_LIMIT_MAX.saturating_add(Duration::from_secs(10));
 const PRUNE_EVERY_SECS: i64 = 3600;
 const RESTART_WINDOW_SECS: i64 = 600;
 
@@ -49,9 +53,10 @@ async fn worker(st: AppState) {
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_prune = 0;
+    let busy = InFlight::default();
     loop {
         tick.tick().await;
-        round(&st).await;
+        round(&st, &busy).await;
         let now = now_secs();
         if now - last_prune >= PRUNE_EVERY_SECS {
             last_prune = now;
@@ -148,6 +153,26 @@ async fn collect(server: ServerRecord, probes: Vec<HealthProbe>, now: i64) -> Ve
     }
 }
 
+/// Drops the health probe of an app whose container was replaced since it was probed: it
+/// says nothing about the version that runs now, and the automatic rollback of that version
+/// must not count it.
+fn drop_replaced_probes(
+    mut samples: Vec<Sample>,
+    probed: &[AppRecord],
+    current: &[AppRecord],
+) -> Vec<Sample> {
+    let container = |apps: &[AppRecord], id: Uuid| {
+        apps.iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.current_container.clone())
+    };
+    samples.retain(|s| match (&s.entity, s.metric) {
+        (Entity::App(id), "app_health_ok") => container(probed, *id) == container(current, *id),
+        _ => true,
+    });
+    samples
+}
+
 /// Counts each app health probe into the daily rows behind the public status page.
 async fn count_for_status_page(st: &AppState, samples: &[Sample]) {
     for s in samples {
@@ -172,13 +197,55 @@ async fn store_app_usage(st: &AppState, server: Uuid, samples: &[Sample], apps: 
     }
 }
 
-async fn round(st: &AppState) {
+/// The servers being read right now. A server that is slow to answer stays in here and is
+/// left out of the next round, which starts on time for all the others.
+#[derive(Clone, Default)]
+struct InFlight(Arc<Mutex<HashSet<Uuid>>>);
+
+/// Holds one server's place; dropping it, also by a panic, frees the server.
+struct Claim(InFlight, Uuid);
+
+impl InFlight {
+    fn claim(&self, server: Uuid) -> Option<Claim> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.insert(server).then(|| Claim(self.clone(), server))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.remove(&self.1);
+    }
+}
+
+/// Starts `job` for every server that is not still busy with an earlier one. Each runs on
+/// its own, so none waits for another.
+fn dispatch<F, Fut>(servers: Vec<ServerRecord>, busy: &InFlight, job: F)
+where
+    F: Fn(ServerRecord) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    for server in servers {
+        let Some(claim) = busy.claim(server.id) else {
+            tracing::warn!("monitoring: server {} is still being read", server.name);
+            continue;
+        };
+        let run = job(server);
+        tokio::spawn(async move {
+            run.await;
+            drop(claim);
+        });
+    }
+}
+
+async fn round(st: &AppState, busy: &InFlight) {
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => return tracing::error!("monitoring: servers not read: {e}"),
     };
     let apps = match apps::list_apps(&st.pool).await {
-        Ok(a) => a,
+        Ok(a) => Arc::new(a),
         Err(e) => return tracing::error!("monitoring: apps not read: {e}"),
     };
     let expectations = match health_store::probe_expectations(&st.pool).await {
@@ -186,39 +253,50 @@ async fn round(st: &AppState) {
         Err(e) => return tracing::error!("monitoring: health settings not read: {e}"),
     };
     let now = now_secs();
-    let tasks: Vec<_> = servers
-        .iter()
-        .map(|s| {
-            let probes = probes_for(&apps, s.id, &expectations);
-            (s, tokio::spawn(collect(s.clone(), probes, now)))
-        })
-        .collect();
+    dispatch(servers, busy, |server| {
+        let probes = probes_for(&apps, server.id, &expectations);
+        watch_server(st.clone(), server, probes, apps.clone(), now)
+    });
+}
 
-    let mut obs = Vec::new();
-    for (server, task) in tasks {
-        let samples = task
-            .await
-            .unwrap_or_else(|_| vec![mstore::server_up(false)]);
-        if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
-            tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
-        }
-        store_app_usage(st, server.id, &samples, &apps).await;
-        count_for_status_page(st, &samples).await;
-        let prefix = format!("container:{}/", server.id);
-        let lowest = mstore::lowest_since(
-            &st.pool,
-            &prefix,
-            "container_restart_count",
-            RESTART_WINDOW_SECS,
-        )
+/// One server's round: read it, store what it said and check the rules on that.
+async fn watch_server(
+    st: AppState,
+    server: ServerRecord,
+    probes: Vec<HealthProbe>,
+    apps: Arc<Vec<AppRecord>>,
+    now: i64,
+) {
+    let samples = tokio::spawn(collect(server.clone(), probes, now))
         .await
-        .unwrap_or_else(|e| {
-            tracing::error!("monitoring: restart counts not read: {e}");
-            HashMap::new()
-        });
-        obs.extend(observations(server, &samples, &lowest, &apps));
+        .unwrap_or_else(|_| vec![mstore::server_up(false)]);
+    // A deploy may have switched containers while the server was being read.
+    let samples = match apps::list_apps(&st.pool).await {
+        Ok(current) => drop_replaced_probes(samples, &apps, &current),
+        Err(e) => {
+            tracing::error!("monitoring: apps not read again: {e}");
+            samples
+        }
+    };
+    if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
+        tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
     }
-    if let Err(e) = check_rules(st, &obs, now).await {
+    store_app_usage(&st, server.id, &samples, &apps).await;
+    count_for_status_page(&st, &samples).await;
+    let prefix = format!("container:{}/", server.id);
+    let lowest = mstore::lowest_since(
+        &st.pool,
+        &prefix,
+        "container_restart_count",
+        RESTART_WINDOW_SECS,
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::error!("monitoring: restart counts not read: {e}");
+        HashMap::new()
+    });
+    let obs = observations(&server, &samples, &lowest, &apps);
+    if let Err(e) = check_rules(&st, &obs, now).await {
         tracing::error!("monitoring: rules not checked, the next sample tries again: {e}");
     }
 }
@@ -442,6 +520,54 @@ mod tests {
         assert_eq!(p[0].http.as_ref().unwrap().expect, Expect::Ok2xx);
         assert_eq!(p[1].container, "db-or-worker");
         assert!(p[1].http.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stalled_server_holds_back_neither_the_others_nor_the_next_round() {
+        let busy = InFlight::default();
+        let (done, mut answered) = tokio::sync::mpsc::unbounded_channel();
+        let stall = Arc::new(tokio::sync::Notify::new());
+        let job = |s: ServerRecord| {
+            let (done, stall) = (done.clone(), stall.clone());
+            async move {
+                if s.id == Uuid::from_u128(1) {
+                    stall.notified().await;
+                }
+                let _ = done.send(s.id.as_u128());
+            }
+        };
+        let mut second = server();
+        second.id = Uuid::from_u128(2);
+        let servers = vec![server(), second];
+
+        // Two rounds while server 1 hangs: server 2 is read both times, server 1 is not
+        // started again.
+        for _ in 0..2 {
+            dispatch(servers.clone(), &busy, job);
+            assert_eq!(answered.recv().await, Some(2));
+            tokio::task::yield_now().await;
+        }
+        stall.notify_one();
+        assert_eq!(answered.recv().await, Some(1));
+        assert!(answered.try_recv().is_err(), "server 1 ran once");
+
+        // Once it answered it is read again.
+        tokio::task::yield_now().await;
+        assert!(busy.claim(Uuid::from_u128(1)).is_some());
+    }
+
+    #[test]
+    fn a_probe_of_a_replaced_container_is_dropped() {
+        let probed = [app(1, Some("old")), app(2, Some("same"))];
+        let current = [app(1, Some("new")), app(2, Some("same"))];
+        let samples = vec![
+            sample(Entity::Server, "cpu_pct", 1.0),
+            sample(Entity::App(probed[0].id), "app_health_ok", 0.0),
+            sample(Entity::App(probed[1].id), "app_health_ok", 0.0),
+        ];
+        let kept = drop_replaced_probes(samples, &probed, &current);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].entity, Entity::App(probed[1].id));
     }
 
     #[test]

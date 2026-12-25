@@ -17,13 +17,17 @@ App page, **Automatic rollback** (Owner and Administrator). It is off by default
    to go back to is fixed at that moment: the newest earlier digest that deployed successfully.
    With none, there is nothing to roll back to and the watch ends.
 2. Every 15 seconds the panel reads the app's health probes since the deploy. The monitor takes
-   one a minute for every app with a running container. With at least two probes, if the
-   share of failed ones reaches the threshold, the rollback starts.
-3. The rollback is the normal rollback: a new deployment marked as a rollback, with the same
+   one a minute for every app with a running container. With at least two failed probes, if
+   the share of failed ones reaches the threshold, the rollback starts. A probe of a container
+   that was replaced while it was being made does not count.
+3. The last 200 lines of the bad container are saved on its deployment, with the app's
+   environment values blanked, and shown on the app page to roles that may view logs. If they
+   cannot be read in 20 seconds the rollback goes on without them.
+4. The rollback is the normal rollback: a new deployment marked as a rollback, with the same
    per-app exclusion, the same pull, health check, proxy switch and stop of the bad container.
    It is audited as `deploy.auto_rollback` with the reason (`health`), the counts and both
    digests, and an alert mail is sent. A rollback is never watched itself.
-4. The watch ends when the time is up (also if reads fail), when the app no longer runs the container
+5. The watch ends when the time is up (also if reads fail), when the app no longer runs the container
    this deploy started (someone deployed or rolled back meanwhile, even the same image), or after a
    rollback. The alert mail goes out once the rollback has succeeded; a failed rollback has its
    own failure mail.

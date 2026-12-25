@@ -11,7 +11,8 @@ already uses, which is slower than a push agent and simpler to trust.
 every minute, per server, one SSH command (in parallel across servers)
   -> CPU (two samples one second apart), load, memory, disk per mount
   -> docker stats --no-stream, container state and restart count
-  -> a health probe per running app (the same HTTP probe a deploy uses, or "is it running")
+  -> a health probe per running app (the same HTTP probe a deploy uses, or "is it running"),
+     ten at a time, with no new ones after 90 seconds
   -> the proxy's status file (certificate issue times)
   -> samples are stored; rules are checked; changes are sent
 once an hour
@@ -20,6 +21,9 @@ once an hour
 
 A server that cannot be reached, or whose host key no longer matches, records
 `server_up = 0` and nothing else. A server without Docker still reports CPU, memory and disks.
+
+Each server is stored and checked as soon as it answers, so a slow one holds back no other. A
+server still being read when the next round starts is left out of that round.
 
 ## What is measured
 
