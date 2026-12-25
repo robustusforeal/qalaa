@@ -17,7 +17,8 @@ use qalaa_core::backup::sigv4::iso_date;
 use qalaa_core::backup::spec::Kind;
 use qalaa_core::backup::store::download_decrypted;
 use qalaa_core::backups::{
-    self, BackupRow, DrillRow, NewStorage, Target, TargetInput, backup_context, validate_target,
+    self, BackupRow, DrillRow, KeptBackup, NewStorage, Target, TargetInput, backup_context,
+    validate_target,
 };
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store;
@@ -251,6 +252,15 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             esc(&t(l, "list.older"))
         ));
     }
+    if v.can_download {
+        match backups::list_kept(&st.pool).await {
+            Ok(kept) => body.push_str(&kept_table(l, &kept)),
+            Err(e) => {
+                tracing::error!("backups page: {e}");
+                return internal(l);
+            }
+        }
+    }
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills, to_targets));
     body.push_str(&latest_note(l, drills.len(), LIST_DRILLS));
@@ -322,6 +332,33 @@ fn backups_table(v: &View<'_>, rows: &[BackupRow], postgres: &[Uuid], to_targets
         esc(&t(l, "backups.col.trigger")),
         esc(&t(l, "backups.col.size")),
         esc(&t(l, "backups.col.sha256")),
+    )
+}
+
+/// Backups of apps and databases that were deleted with their records kept.
+fn kept_table(l: Locale, rows: &[KeptBackup]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let body: String = rows
+        .iter()
+        .map(|b| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><a href=\"/backups/files/{}/download\">{}</a></td></tr>",
+                time(&when(b.created_at)),
+                esc(&format!("{} / {}", b.app_name, b.target_name)),
+                esc(&human_size(b.size_bytes)),
+                b.id,
+                esc(&t(l, "backups.download"))
+            )
+        })
+        .collect();
+    format!(
+        "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{body}</tbody></table>",
+        esc(&t(l, "backups.kept")),
+        esc(&t(l, "backups.col.time")),
+        esc(&t(l, "backups.col.target")),
+        esc(&t(l, "backups.col.size")),
     )
 }
 
@@ -1164,13 +1201,13 @@ pub async fn storage_post(
 
 // ---- download --------------------------------------------------------------
 
-fn file_name(b: &BackupRow, kind: Kind) -> String {
+fn file_name(id: Uuid, kind: Kind) -> String {
     let ext = match kind {
         Kind::Postgres => "dump",
         Kind::Mysql => "sql",
         Kind::Volume => "tgz",
     };
-    format!("qalaa-backup-{}.{ext}", b.id)
+    format!("qalaa-backup-{id}.{ext}")
 }
 
 /// Streams a decrypted backup. Owner only, audited before the first byte. The checksum of
@@ -1186,29 +1223,18 @@ pub async fn download_get(
         Ok(a) => a,
         Err(r) => return r,
     };
-    let row = match backups::get_backup(&st.pool, id).await {
-        Ok(Some(b)) if b.status == "succeeded" => b,
-        Ok(_) => return not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("download: {e}");
-            return internal(cx.locale);
-        }
-    };
-    let (Some(key), Some(size), Some(sha)) = (
-        row.object_key.clone(),
-        row.size_bytes.and_then(|s| u64::try_from(s).ok()),
-        row.sha256.clone(),
-    ) else {
-        return not_found(cx.locale);
-    };
-    let kind = match backups::get_target(&st.pool, row.target_id).await {
-        Ok(Some(t)) => t.kind,
+    let row = match backups::downloadable(&st.pool, id).await {
+        Ok(Some(b)) => b,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
             tracing::error!("download: {e}");
             return internal(cx.locale);
         }
     };
+    let (Ok(size), Some(kind)) = (u64::try_from(row.size_bytes), Kind::parse(&row.kind)) else {
+        return not_found(cx.locale);
+    };
+    let (key, sha) = (row.object_key, row.sha256);
     let store = match backups::load_storage(&st.pool, &st.vault).await {
         Ok(Some(cfg)) => S3Store::connect(&cfg).await,
         Ok(None) => return not_found(cx.locale),
@@ -1267,10 +1293,9 @@ pub async fn download_get(
         HeaderValue::from_static("application/octet-stream"),
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"{}\"",
-        file_name(&row, kind)
-    )) {
+    if let Ok(v) =
+        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", file_name(id, kind)))
+    {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     r.into_response()
@@ -1375,7 +1400,7 @@ pub async fn audit_run_post(State(st): State<AppState>, Extension(cx): Extension
     redirect("/backups/audit")
 }
 
-/// The line a delete page shows before backup history goes with the row. A failed
+/// The line and the choice a delete form shows when the app has finished backups. A failed
 /// count shows the generic error rather than hiding the warning.
 pub(super) async fn lost_backups(pool: &sqlx::PgPool, l: Locale, app: Uuid) -> String {
     match qalaa_core::backups::backup_count(pool, app).await {
@@ -1392,8 +1417,10 @@ pub(super) fn lost_backups_line(l: Locale, n: i64) -> String {
         return String::new();
     }
     format!(
-        "<p role=\"alert\" class=\"err\">{}</p>",
-        esc(&t(l, "backups.delete.lost").replace("{n}", &n.to_string()))
+        "<p role=\"alert\" class=\"err\">{}</p>\
+         <p><label><input type=\"checkbox\" name=\"drop_backups\" value=\"yes\"> {}</label></p>",
+        esc(&t(l, "backups.delete.lost").replace("{n}", &n.to_string())),
+        esc(&t(l, "backups.delete.drop"))
     )
 }
 
@@ -1515,7 +1542,7 @@ mod lost_backups_tests {
         for l in [Locale::En, Locale::Ar] {
             assert!(lost_backups_line(l, 0).is_empty());
             let line = lost_backups_line(l, 3);
-            assert!(line.contains('3') && line.contains("role=\"alert\""));
+            assert!(line.contains('3') && line.contains("name=\"drop_backups\""));
         }
     }
 }

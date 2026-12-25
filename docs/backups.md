@@ -20,6 +20,10 @@ audit export (daily)
   -> encrypt, upload to audit/, read back and verify, then prune old rows
 ```
 
+Deleting an app, stack or database keeps the records of its finished backups under
+**Backups of deleted items**, where the Owner can download them, unless the box to delete
+them is ticked on the confirmation page. The files in the bucket are not touched either way.
+
 ## Set-up
 
 1. **Storage** (*Backups*, then *Settings*). Endpoint (`https://host[:port]`), region,

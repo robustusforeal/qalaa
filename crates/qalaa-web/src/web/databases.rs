@@ -39,6 +39,7 @@ use super::html::{
 };
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::backups::keep_records;
 
 /// How long creation waits for the engine to accept connections.
 const READY_ATTEMPTS: u32 = 45;
@@ -593,6 +594,8 @@ pub struct DeleteForm {
     confirm: String,
     #[serde(default)]
     remove_volume: Option<String>,
+    #[serde(default)]
+    drop_backups: Option<String>,
 }
 
 fn delete_page(
@@ -606,7 +609,7 @@ fn delete_page(
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
         "<p>{}: <strong class=\"mono\">{}</strong></p>\
-         <p role=\"alert\" class=\"err\">{}</p>{lost}<p>{}</p>",
+         <p role=\"alert\" class=\"err\">{}</p><p>{}</p>",
         esc(&t(l, "databases.delete.title")),
         esc(&d.name),
         esc(&t(l, "databases.delete.warning")),
@@ -624,6 +627,7 @@ fn delete_page(
         "",
         "required maxlength=\"40\" autocomplete=\"off\" dir=\"ltr\"",
     ) + &volume
+        + lost
         + &submit_danger(l, "databases.delete.submit");
     body.push_str(&form_l(
         l,
@@ -701,6 +705,7 @@ pub async fn delete_post(
     let gone = remove_on_server(&docker, &d.name, remove_volume).await;
     let detail = serde_json::json!({
         "name": d.name, "engine": d.engine.as_str(), "volume_removed": remove_volume && gone.is_ok(),
+        "backup_records_dropped": f.drop_backups.is_some(),
     });
     if let Err(e) = gone {
         tracing::error!("database {id} not removed from its server: {e}");
@@ -729,6 +734,12 @@ pub async fn delete_post(
             return internal(cx.locale);
         }
     };
+    if f.drop_backups.is_none()
+        && let Err(e) = keep_records(&mut *ending.tx, id).await
+    {
+        tracing::error!("backup records not kept, so the database was not deleted: {e}");
+        return internal(cx.locale);
+    }
     match store_db::delete(&mut *ending.tx, id).await {
         Ok(_) => {
             if let Err(e) = ending.commit(&st).await {
