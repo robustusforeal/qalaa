@@ -48,6 +48,10 @@ impl CertDir {
         self.root.join("routes.json")
     }
 
+    pub fn loaded_file(&self) -> PathBuf {
+        self.root.join("loaded.sha256")
+    }
+
     pub fn status_file(&self) -> PathBuf {
         self.root.join("status.json")
     }

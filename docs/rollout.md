@@ -21,7 +21,7 @@ If the proxy cannot be updated, nothing changes and the rollout stays open. Each
 ## Limits
 
 - The app needs a running version and a verified domain, and its server must use `qalaa-proxy`, not an external proxy.
-- **The proxy on the server must be from this release or later.** An older one rejects a route file with a rollout and keeps its previous routes, so the new version gets no requests. Update it with `scripts/proxy-update.sh` ([install.md](install.md#the-proxy-image)).
+- **The proxy on the server must be from this release or later.** The panel checks this: the proxy writes which route file it serves (`~/.qalaa/proxy/loaded.sha256`), and if it does not take over the split within 10 seconds the deploy fails with that reason, the new container is removed and the old version keeps all requests. Update the proxy with `scripts/proxy-update.sh` ([install.md](install.md#the-proxy-image)).
 - Both versions run side by side with the same environment, volumes and database. A version that changes the database schema in a way the old one cannot read is not safe to roll out gradually.
 - While a rollout is open the app cannot be deployed, rolled back, restarted or deleted. A recovery of its server aborts it.
 - Jobs, logs, usage charts and monitoring follow the old container until you promote.

@@ -423,6 +423,39 @@ pub(super) async fn apply_routes_recorded(
     Ok(applied)
 }
 
+/// How long the proxy gets to take over a route file with a rollout: it polls every 2 s.
+const LOAD_ATTEMPTS: u32 = 10;
+const LOAD_PAUSE: Duration = Duration::from_secs(1);
+
+/// Why a rollout cannot work on a server, shown with the failed deployment.
+pub(super) const NOT_LOADED: &str = "the proxy on this server did not take over the new \
+    routes, so no request would reach the new version: update qalaa-proxy \
+    (scripts/proxy-update.sh) or check its log (docker logs qalaa-proxy)";
+
+/// Like `reapply`, and also checks that the running proxy serves the file. A proxy that is
+/// too old for rollouts fails here with the label `not_loaded`.
+pub(super) async fn reapply_confirmed(
+    st: &AppState,
+    docker: &SshDocker,
+    server: Uuid,
+) -> Result<String, (&'static str, String)> {
+    let applied = reapply(st, docker, server).await?;
+    let failed = |e: String| ("failed", e);
+    let Some(wrote) = proxy_store::latest_applied(&st.pool, server)
+        .await
+        .map_err(|e| failed(e.to_string()))?
+    else {
+        return Ok(applied);
+    };
+    let loaded = proxy_apply::confirm_loaded(docker, &wrote.sha256, LOAD_ATTEMPTS, LOAD_PAUSE);
+    match tokio::time::timeout(PROXY_TIMEOUT, loaded).await {
+        Ok(Ok(true)) => Ok(applied),
+        Ok(Ok(false)) => Err(("not_loaded", NOT_LOADED.to_owned())),
+        Ok(Err(e)) => Err(failed(e.to_string())),
+        Err(_) => Err(("timeout", "timed out".into())),
+    }
+}
+
 /// Rewrites the server's routes from the database, without moving any app's current
 /// container. The error is the audit label and the reason.
 pub(super) async fn reapply(

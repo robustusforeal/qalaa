@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 /// Paths on the managed server, relative to the SSH user's home directory.
 pub const CONFIG_PATH: &str = ".qalaa/proxy/routes.json";
 pub const STATUS_PATH: &str = ".qalaa/proxy/status.json";
+/// The sha256 of the route file the proxy is serving, written by the proxy itself.
+pub const LOADED_PATH: &str = ".qalaa/proxy/loaded.sha256";
 
 pub const MAX_ROUTES: usize = 1000;
 pub const MAX_FILE_BYTES: usize = 1 << 20;

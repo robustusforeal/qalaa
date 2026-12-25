@@ -72,6 +72,7 @@ fn main() {
     let first = store.reload(&dir.config_file());
     tracing::info!(?first, "route file loaded at start");
     certs.reload_all();
+    store.acknowledge(&dir.loaded_file());
 
     // Hot reload: poll the file, validate, swap. An invalid file is logged and ignored.
     {
@@ -83,6 +84,7 @@ fn main() {
                     Reload::Swapped { version } => {
                         tracing::info!(version, "route config swapped");
                         certs.reload_all();
+                        store.acknowledge(&dir.loaded_file());
                     }
                     Reload::Rejected(why) => {
                         tracing::error!(%why, "route file rejected, keeping the active config");

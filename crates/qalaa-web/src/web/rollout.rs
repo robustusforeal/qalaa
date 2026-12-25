@@ -25,7 +25,7 @@ use super::apps::short;
 use super::autorollback;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
-use super::deploy::{Job, apply_routes, reapply, refused};
+use super::deploy::{Job, apply_routes, reapply, reapply_confirmed, refused};
 use super::html::{esc, form, redirect, submit, submit_danger};
 use super::servers::docker_of;
 use super::state::AppState;
@@ -109,7 +109,7 @@ pub(super) async fn start(
     rollout_store::insert(&st.pool, &row)
         .await
         .map_err(|e| ("failed", format!("the rollout could not be recorded: {e}")))?;
-    match reapply(st, docker, job.app.server_id).await {
+    match reapply_confirmed(st, docker, job.app.server_id).await {
         Ok(applied) => {
             audit(
                 st,
@@ -125,6 +125,11 @@ pub(super) async fn start(
         Err(e) => {
             if let Err(db) = rollout_store::take(&st.pool, app).await {
                 tracing::error!(%app, "failed rollout not removed: {db}");
+            }
+            // The file with the split must not stay: an old proxy would reject every
+            // later change of this server's routes with it.
+            if let Err((_, why)) = reapply(st, docker, job.app.server_id).await {
+                tracing::error!(%app, "routes without the rollout not applied: {why}");
             }
             Err(e)
         }
@@ -275,15 +280,20 @@ pub async fn share_post(
             return internal(cx.locale);
         }
     }
-    let done = reapply(&st, &docker, app.server_id).await;
+    let done = reapply_confirmed(&st, &docker, app.server_id).await;
     let detail = serde_json::json!({ "from": before, "percent": percent });
     record(&st, a, actions::ROLLOUT_STEP, id, done.is_ok(), detail).await;
-    if let Err((_, why)) = done {
+    if let Err((label, why)) = done {
         tracing::error!(app = %id, "rollout share not applied: {why}");
         if let Err(e) = rollout_store::set_percent(&st.pool, id, before).await {
             tracing::error!(app = %id, "rollout share not put back: {e}");
         }
-        return refused(&cx, StatusCode::BAD_GATEWAY, "rollout.proxy_failed");
+        let key = if label == "not_loaded" {
+            "rollout.proxy_too_old"
+        } else {
+            "rollout.proxy_failed"
+        };
+        return refused(&cx, StatusCode::BAD_GATEWAY, key);
     }
     redirect(&format!("/apps/{id}"))
 }

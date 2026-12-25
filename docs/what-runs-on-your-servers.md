@@ -79,7 +79,7 @@ A cleanup can never name a volume, and no filter chooses what is removed. Cleanu
 | `/dev/shm/qalaa-NAME.env` | Each deploy | 600 | The app's environment. It is on memory-backed storage, is read once by `docker run --env-file`, and is deleted right after, also when the run fails. |
 | `/dev/shm/qalaa-build-ID/` | Each build | 600 for the deploy key | Build workspace and the git deploy key. Removed at the end. |
 
-The proxy itself writes `~/.qalaa/proxy/status.json`, which the monitor reads, and keeps its certificates and ACME account in its volume. The panel never writes `~/.qalaa/proxy.env`: that file comes from the install steps in [install.md](install.md).
+The proxy itself writes `~/.qalaa/proxy/status.json`, which the monitor reads, and `~/.qalaa/proxy/loaded.sha256` (the route file it serves, which the panel reads during a gradual rollout), and keeps its certificates and ACME account in its volume. The panel never writes `~/.qalaa/proxy.env`: that file comes from the install steps in [install.md](install.md).
 
 ## What Qalaa does not do
 
