@@ -269,7 +269,14 @@ jobs:
       - name: Build the image
         env:
           FILE: ${{ matrix.file }}
-        run: docker build -f "$FILE" .
+        run: docker build -f "$FILE" -t smoke .
+      # A missing shared library only shows when the binary runs. The panel prints its version
+      # and exits; the proxy has no such flag, so it is still serving when the timeout ends it.
+      - name: Start the image
+        run: |
+          code=0
+          timeout 15 docker run --rm smoke --version || code=$?
+          [ "$code" -eq 0 ] || [ "$code" -eq 124 ]
 
   deploy-action:
     runs-on: ubuntu-latest
