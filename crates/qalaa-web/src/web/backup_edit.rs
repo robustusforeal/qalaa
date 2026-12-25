@@ -70,13 +70,11 @@ async fn edit_page(
     let mut drill_srv = vec![(String::new(), t(l, "backups.field.same_server"))];
     drill_srv.extend(servers.iter().map(|s| (s.id.to_string(), s.name.clone())));
     let mut inner = fieldset(l, "backups.legend.schedule", &schedule_fields(l, Some(tg)));
-    if tg.kind.has_drill() {
-        inner.push_str(&fieldset(
-            l,
-            "backups.legend.drill",
-            &drill_fields(l, &drill_srv, Some(tg)),
-        ));
-    }
+    inner.push_str(&fieldset(
+        l,
+        "backups.legend.drill",
+        &drill_fields(l, &drill_srv, Some(tg), tg.kind.as_str()),
+    ));
     inner.push_str(&submit(l, "backups.edit.save"));
     let body = format!(
         "{}<p><strong>{} / {}</strong></p>{}<p><a href=\"/backups\">&larr;</a></p>",
@@ -127,7 +125,6 @@ pub async fn post(
         "" => Ok(None),
         s => s.parse::<Uuid>().map(Some),
     };
-    let drills = tg.kind.has_drill();
     let input = TargetInput {
         app_id: tg.app_id,
         server_id: tg.server_id,
@@ -143,26 +140,17 @@ pub async fn post(
         hour: f.hour,
         minute: f.minute,
         retention: f.retention,
-        // A kind without a drill posts no drill fields: the stored ones stay.
-        drill_enabled: drills && f.drill_enabled.is_some(),
+        drill_enabled: f.drill_enabled.is_some(),
         drill_every_days: match f.drill_every_days.trim() {
             "" => tg.drill_every_days.to_string(),
             d => d.to_owned(),
         },
-        drill_server_id: if drills {
-            drill_server.clone().unwrap_or_default()
-        } else {
-            tg.drill_server_id
-        },
+        drill_server_id: drill_server.clone().unwrap_or_default(),
         drill_image: match f.drill_image.trim() {
             "" => tg.drill_image.clone(),
             i => i.to_owned(),
         },
-        drill_table: if drills {
-            f.drill_table
-        } else {
-            tg.drill_table.clone().unwrap_or_default()
-        },
+        drill_table: f.drill_table,
     };
     let checked = match drill_server {
         Ok(_) => validate_target(&input),

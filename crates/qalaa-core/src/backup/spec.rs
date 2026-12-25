@@ -26,9 +26,12 @@ impl Kind {
         }
     }
 
-    /// Restore drills exist for Postgres dumps and volume archives.
-    pub fn has_drill(self) -> bool {
-        !matches!(self, Kind::Mysql)
+    /// The image a restore drill of this kind runs when the target names none.
+    pub fn drill_image(self) -> &'static str {
+        match self {
+            Kind::Mysql => "mysql:8.4",
+            Kind::Postgres | Kind::Volume => "postgres:16-alpine",
+        }
     }
 }
 
@@ -112,6 +115,8 @@ pub struct RestoreSpec {
     pub container: String,
     pub db_name: String,
     pub db_user: String,
+    /// MySQL: the variable inside the container that holds the password.
+    pub password_env: String,
     /// Volume: the named docker volume whose contents are replaced.
     pub volume: String,
     /// Volume: the app container stopped during the replacement and started again after
@@ -158,11 +163,9 @@ mod tests {
     }
 
     #[test]
-    fn kinds_round_trip_and_mysql_has_no_drill() {
+    fn kinds_round_trip() {
         for k in [Kind::Postgres, Kind::Mysql, Kind::Volume] {
             assert_eq!(Kind::parse(k.as_str()), Some(k));
         }
-        assert!(Kind::Postgres.has_drill() && Kind::Volume.has_drill());
-        assert!(!Kind::Mysql.has_drill());
     }
 }

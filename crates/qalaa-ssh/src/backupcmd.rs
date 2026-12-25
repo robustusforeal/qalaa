@@ -107,7 +107,7 @@ pub fn restore(spec: &RestoreSpec) -> Result<String, RuntimeError> {
     match spec.kind {
         Kind::Postgres => restore_postgres(spec),
         Kind::Volume => restore_volume(spec),
-        Kind::Mysql => Err(bad("restore target")),
+        Kind::Mysql => restore_mysql(spec),
     }
 }
 
@@ -141,6 +141,25 @@ fn restore_postgres(spec: &RestoreSpec) -> Result<String, RuntimeError> {
     ))
 }
 
+/// `--binary-mode` also switches off the client's own commands, so nothing in a dump can
+/// run a program. MySQL commits table changes as it goes: this is not all or nothing.
+fn restore_mysql(spec: &RestoreSpec) -> Result<String, RuntimeError> {
+    if !valid_ident(&spec.password_env) {
+        return Err(bad("variable name"));
+    }
+    let inner = format!(
+        "MYSQL_PWD=\"${}\" exec mysql --binary-mode -u \"$1\" \"$2\"",
+        spec.password_env
+    );
+    Ok(format!(
+        "docker exec -i {} sh -c {} sh {} {}",
+        docker_name(&spec.container, "container name")?,
+        quote(&inner),
+        db_name(&spec.db_user, "database user")?,
+        db_name(&spec.db_name, "database name")?,
+    ))
+}
+
 fn drill_container(run_id: &str) -> Result<String, RuntimeError> {
     let name = format!("qalaa-drill-{run_id}");
     if valid_docker_name(&name) {
@@ -161,9 +180,12 @@ fn image(spec: &DrillSpec) -> Result<String, RuntimeError> {
 /// Starts the throwaway database. No network, no published port, no password: nothing
 /// outside the container can reach it, and it holds a copy that is deleted afterwards.
 pub fn drill_start(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    let env = match spec.kind {
+        Kind::Mysql => "-e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=drill",
+        Kind::Postgres | Kind::Volume => "-e POSTGRES_HOST_AUTH_METHOD=trust",
+    };
     Ok(format!(
-        "docker run -d --name {} --network none --label qalaa.drill=true \
-         -e POSTGRES_HOST_AUTH_METHOD=trust {}",
+        "docker run -d --name {} --network none --label qalaa.drill=true {env} {}",
         quote(&drill_container(&spec.run_id)?),
         image(spec)?,
     ))
@@ -173,37 +195,58 @@ pub fn drill_start(spec: &DrillSpec) -> Result<String, RuntimeError> {
 /// has no TCP listener) accepts connections, or 1 after about a minute.
 pub fn drill_wait(spec: &DrillSpec) -> Result<String, RuntimeError> {
     let n = quote(&drill_container(&spec.run_id)?);
+    // MySQL takes longer to initialize an empty data directory.
+    let (tries, ready) = match spec.kind {
+        Kind::Mysql => (180, "mysqladmin ping -h 127.0.0.1 -u root --silent"),
+        Kind::Postgres | Kind::Volume => (90, "pg_isready -q -h 127.0.0.1 -U postgres"),
+    };
     Ok(format!(
-        "i=0; while [ $i -lt 90 ]; do \
-         docker exec {n} pg_isready -q -h 127.0.0.1 -U postgres && exit 0; \
+        "i=0; while [ $i -lt {tries} ]; do \
+         docker exec {n} {ready} >/dev/null && exit 0; \
          i=$((i+1)); sleep 1; done; exit 1"
     ))
 }
 
 /// Reads the dump from stdin. `--exit-on-error` makes the first problem the exit status.
 pub fn drill_restore(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    let load = match spec.kind {
+        Kind::Mysql => "mysql --binary-mode -u root drill",
+        Kind::Postgres | Kind::Volume => {
+            "pg_restore -U postgres -d postgres --no-owner --no-privileges --exit-on-error"
+        }
+    };
     Ok(format!(
-        "docker exec -i {} pg_restore -U postgres -d postgres --no-owner --no-privileges --exit-on-error",
+        "docker exec -i {} {load}",
         quote(&drill_container(&spec.run_id)?),
     ))
 }
 
 /// Prints one number: the rows of the configured table, or the number of user tables.
 pub fn drill_count(spec: &DrillSpec) -> Result<String, RuntimeError> {
+    let mysql = spec.kind == Kind::Mysql;
     let sql = match &spec.table {
         Some(t) => {
             if !valid_table(t) {
                 return Err(bad("table name"));
             }
-            let quoted: Vec<String> = t.split('.').map(|p| format!("\"{p}\"")).collect();
+            let q = if mysql { '`' } else { '"' };
+            let quoted: Vec<String> = t.split('.').map(|p| format!("{q}{p}{q}")).collect();
             format!("SELECT count(*) FROM {}", quoted.join("."))
+        }
+        None if mysql => {
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'drill'".to_owned()
         }
         None => "SELECT count(*) FROM information_schema.tables \
                  WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"
             .to_owned(),
     };
+    let client = if mysql {
+        "mysql -u root -N -B -D drill -e"
+    } else {
+        "psql -U postgres -d postgres -tAX -c"
+    };
     Ok(format!(
-        "docker exec {} psql -U postgres -d postgres -tAX -c {}",
+        "docker exec {} {client} {}",
         quote(&drill_container(&spec.run_id)?),
         quote(&sql),
     ))
@@ -353,12 +396,13 @@ mod tests {
     }
 
     #[test]
-    fn restore_is_all_or_nothing_checked_and_postgres_only() {
+    fn database_restores_are_checked_and_postgres_is_all_or_nothing() {
         let mut r = RestoreSpec {
             kind: Kind::Postgres,
             container: "app-db".into(),
             db_name: "app".into(),
             db_user: "postgres".into(),
+            password_env: String::new(),
             volume: String::new(),
             app_container: None,
         };
@@ -377,7 +421,22 @@ mod tests {
             assert!(restore(&x).is_err(), "{h:?}");
         }
         r.kind = Kind::Mysql;
-        assert!(restore(&r).is_err());
+        r.password_env = "MYSQL_ROOT_PASSWORD".into();
+        let c = restore(&r).unwrap();
+        assert!(c.starts_with("docker exec -i 'app-db' sh -c "));
+        assert!(c.contains("mysql --binary-mode") && c.ends_with(" sh 'postgres' 'app'"));
+        for h in HOSTILE {
+            for field in 0..4 {
+                let mut x = r.clone();
+                *[
+                    &mut x.container,
+                    &mut x.db_name,
+                    &mut x.db_user,
+                    &mut x.password_env,
+                ][field] = (*h).into();
+                assert!(restore(&x).is_err(), "{h:?} {field}");
+            }
+        }
     }
 
     #[test]
@@ -405,6 +464,7 @@ mod tests {
             container: String::new(),
             db_name: String::new(),
             db_user: String::new(),
+            password_env: String::new(),
             volume: "app_data".into(),
             app_container: Some("shop-1".into()),
         };

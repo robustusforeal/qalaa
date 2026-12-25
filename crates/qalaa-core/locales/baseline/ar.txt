@@ -159,7 +159,6 @@ backups.download
 backups.drill
 backups.drill.due
 backups.drill.failed
-backups.drill.none
 backups.drill.passed
 backups.drill.running
 backups.drill_now
@@ -197,7 +196,6 @@ backups.invalid.duplicate
 backups.invalid.keys
 backups.invalid.kind
 backups.invalid.name
-backups.invalid.no_drill
 backups.invalid.password_env
 backups.invalid.reference
 backups.invalid.retention
@@ -1134,7 +1132,6 @@ restore.confirm_label
 restore.database
 restore.finished
 restore.intro
-restore.invalid.kind
 restore.invalid.name
 restore.refresh
 restore.running_hint

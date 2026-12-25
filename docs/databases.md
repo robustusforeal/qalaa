@@ -9,7 +9,7 @@ The code is in [`crates/qalaa-core/src/database.rs`](../crates/qalaa-core/src/da
 | Engine | Name in the form | Image | Port | Backup kind | Restore drill |
 |--------|------------------|-------|------|-------------|---------------|
 | PostgreSQL | PostgreSQL 17 | `postgres`, tag 17 | 5432 | yes (`pg_dump -Fc`) | yes |
-| MySQL | MySQL 8.4 | `mysql`, tag 8.4 | 3306 | yes (`mysqldump`) | no |
+| MySQL | MySQL 8.4 | `mysql`, tag 8.4 | 3306 | yes (`mysqldump`) | yes |
 | Redis | Redis 7 | `redis`, tag 7 | 6379 | none | none |
 
 The container always runs the official image pinned by digest, not by tag. The tag is only the name shown to you. The digests are fixed in the panel code and are updated by changing the code.
@@ -61,7 +61,7 @@ For a running PostgreSQL or MySQL database, press **Add a daily backup schedule*
 ## What a restore does
 
 - **PostgreSQL.** The Owner can restore a succeeded backup into the live database. The panel takes a safety backup first, checks the stored backup end to end, then runs `pg_restore --clean --if-exists --single-transaction --exit-on-error`. One error leaves the database as it was. The details and limits are in [backups.md](backups.md#restore-into-the-live-database).
-- **MySQL.** There is no restore in the panel. Download the backup and restore it by hand.
+- **MySQL.** The same confirmation and safety backup, then the dump is loaded with `mysql --binary-mode`. It is **not** all or nothing: MySQL commits table changes as it goes, so a failed restore can leave the database half restored. Restore the safety backup to go back.
 - **Redis.** There is no backup and no restore.
 - **Lost server.** The recovery wizard creates a managed database again on another server, with its own sealed password, and restores PostgreSQL data from the newest backup. See [recovery.md](recovery.md).
 
@@ -73,7 +73,7 @@ For a running PostgreSQL or MySQL database, press **Add a daily backup schedule*
 
 - No replicas and no failover. One container on one server.
 - No version upgrade. The engine version is the one fixed in the panel code. There is no button to move to another major version.
-- No restore for MySQL, no backup for Redis.
+- No backup for Redis. A move or a server recovery does not restore MySQL: restore it from the backups page.
 - No access from outside the server. There is no option to publish a port.
 - No change of the password after creation.
 

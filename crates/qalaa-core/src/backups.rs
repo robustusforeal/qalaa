@@ -384,7 +384,7 @@ pub async fn create_target(pool: &PgPool, t: &NewTarget, now: i64) -> Result<boo
     .bind(i16::from(t.schedule.minute))
     .bind(i32::try_from(t.retention).unwrap_or(i32::MAX))
     .bind(t.schedule.next_after(now) as f64)
-    .bind(i.drill_enabled && t.kind.has_drill())
+    .bind(i.drill_enabled)
     .bind(i32::try_from(t.drill_every_days).unwrap_or(i32::MAX))
     .bind(i.drill_server_id)
     .bind(&i.drill_image)

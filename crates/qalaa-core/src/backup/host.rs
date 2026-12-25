@@ -67,8 +67,9 @@ pub trait BackupHost: Send + Sync {
         input: mpsc::Receiver<Vec<u8>>,
     ) -> impl Future<Output = Result<DrillReport, HostError>> + Send;
 
-    /// Replaces the contents of the live database with the dump in `input`, all or
-    /// nothing: on any error the database is left as it was.
+    /// Replaces the contents of the live database or volume with the backup in `input`.
+    /// PostgreSQL is all or nothing. MySQL and volumes are not: a failure can leave them
+    /// half written.
     fn restore(
         &self,
         spec: &RestoreSpec,

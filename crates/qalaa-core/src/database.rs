@@ -118,7 +118,8 @@ impl Engine {
     pub fn drill_image(self) -> &'static str {
         match self {
             Engine::Postgres => "postgres:17-alpine",
-            _ => "postgres:16-alpine",
+            Engine::Mysql => "mysql:8.4",
+            Engine::Redis => "postgres:16-alpine",
         }
     }
 

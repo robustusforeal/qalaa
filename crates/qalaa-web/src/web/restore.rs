@@ -87,13 +87,6 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(BackupRow, Target), 
             return Err(internal(cx.locale));
         }
     };
-    if !matches!(target.kind, Kind::Postgres | Kind::Volume) {
-        return Err(super::deploy::refused(
-            cx,
-            StatusCode::CONFLICT,
-            "restore.invalid.kind",
-        ));
-    }
     Ok((row, target))
 }
 
@@ -122,6 +115,9 @@ fn confirm_page(
             }
         )),
     ));
+    if target.kind == Kind::Mysql {
+        body.push_str(&alert(l, "restore.warning_mysql"));
+    }
     let (what_key, what) = if target.kind == Kind::Volume {
         ("restore.volume", target.volume.clone())
     } else {
@@ -384,6 +380,7 @@ async fn restore_once(
             container: target.container.clone(),
             db_name: target.db_name.clone(),
             db_user: target.db_user.clone(),
+            password_env: target.password_env.clone(),
             volume: target.volume.clone(),
             app_container: target.app_container.clone(),
         },
