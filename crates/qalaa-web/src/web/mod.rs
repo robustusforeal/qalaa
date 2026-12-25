@@ -177,6 +177,10 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
+        .route(
+            "/apps/{id}/builds/{build}/cancel",
+            post(builds::cancel_post),
+        )
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
         .route("/apps/{id}/previews", get(previews::get))
         .route(

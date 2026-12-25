@@ -150,6 +150,10 @@ the log says what to add.
   run side by side, up to `QALAA_BUILD_CONCURRENCY`.
 - Pull request and merge request events are handled by the same endpoint after the same
   credential check; see [previews.md](previews.md).
+- A newer push skips the webhook builds of the app still waiting in the queue; each shows
+  "Skipped" with that reason and is audited (`build.supersede`). Builds started by hand stay.
+  A queued build can also be cancelled on the Builds page (`build.cancel`). A running build
+  cannot be cancelled.
 - The queue is the `builds` table, so queued builds survive a restart. A build that was
   running when the panel stopped is marked failed (`interrupted`).
 

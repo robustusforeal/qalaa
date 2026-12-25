@@ -560,6 +560,46 @@ pub async fn enqueue(
     Ok(prev.map_or(Enqueued::Full, Enqueued::Replay))
 }
 
+/// The error code of a queued build a person cancelled.
+pub const CANCELLED: &str = "cancelled";
+/// The error code of a queued build skipped because a newer push arrived.
+pub const SUPERSEDED: &str = "superseded";
+
+/// Ends a build that has not started. False when it is not this app's or no longer queued.
+pub async fn cancel_queued(pool: &PgPool, app: Uuid, build: Uuid) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE builds SET status = 'failed', error_code = $3, finished_at = now()
+         WHERE id = $1 AND app_id = $2 AND status = 'queued'",
+    )
+    .bind(build)
+    .bind(app)
+    .bind(CANCELLED)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Skips the webhook builds of `app` still queued from before build `newest`, and returns
+/// them. Builds a person asked for stay.
+pub async fn supersede_queued(
+    pool: &PgPool,
+    app: Uuid,
+    newest: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE builds SET status = 'failed', error_code = $3, finished_at = now()
+         WHERE app_id = $1 AND status = 'queued' AND source = 'webhook' AND id <> $2
+           AND created_at <= (SELECT created_at FROM builds WHERE id = $2)
+         RETURNING id",
+    )
+    .bind(app)
+    .bind(newest)
+    .bind(SUPERSEDED)
+    .fetch_all(pool)
+    .await
+}
+
 /// Takes the oldest queued build whose app has none running and marks it running.
 pub async fn claim_next(pool: &PgPool) -> Result<Option<BuildRow>, sqlx::Error> {
     let r = sqlx::query(concat!(
