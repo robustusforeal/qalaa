@@ -1912,6 +1912,7 @@
   "stacks.status.stopped": "Stopped",
   "stacks.status.failed": "Failed",
   "stacks.code.no_compose": "This server has no docker compose plugin",
+  "stacks.code.unhealthy": "A service did not stay running or become healthy",
   "stacks.code.failed": "The deploy failed",
   "stacks.code.interrupted": "The panel stopped during this deploy",
   "stacks.col.service": "Service",

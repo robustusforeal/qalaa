@@ -37,6 +37,65 @@ pub struct ServiceState {
     pub status: String,
 }
 
+/// How long `wait_ready` watches the services after `up`.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadyWait {
+    pub limit: Duration,
+    pub poll: Duration,
+    /// Consecutive good polls needed: a crash loop looks running between two restarts.
+    pub steady: u32,
+}
+
+impl Default for ReadyWait {
+    fn default() -> Self {
+        Self {
+            limit: Duration::from_secs(180),
+            poll: Duration::from_secs(5),
+            steady: 3,
+        }
+    }
+}
+
+/// Running (and healthy where it has a healthcheck), or a one-shot that ended well.
+fn ready(s: &ServiceState) -> bool {
+    match s.state.as_str() {
+        "running" => !s.status.contains("(health: starting)") && !s.status.contains("(unhealthy)"),
+        "exited" => s.status.starts_with("Exited (0)"),
+        _ => false,
+    }
+}
+
+/// Polls `ps` until every service has been ready for `steady` polls in a row. The error is
+/// the service that was not ready when the time ran out; `None` when docker listed none.
+pub async fn wait_ready<F, Fut>(wait: ReadyWait, mut ps: F) -> Result<(), Option<String>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ServiceState>, RuntimeError>>,
+{
+    let deadline = tokio::time::Instant::now() + wait.limit;
+    let (mut good, mut bad) = (0, None);
+    loop {
+        // A listing that fails is no proof either way: keep polling until the deadline.
+        if let Ok(services) = ps().await {
+            match services.iter().find(|s| !ready(s)) {
+                None if !services.is_empty() => good += 1,
+                found => {
+                    good = 0;
+                    bad = found.map(|s| s.service.clone());
+                }
+            }
+        }
+        if good >= wait.steady {
+            return Ok(());
+        }
+        // A good streak that began in time is allowed to finish.
+        if good == 0 && tokio::time::Instant::now() >= deadline {
+            return Err(bad);
+        }
+        tokio::time::sleep(wait.poll).await;
+    }
+}
+
 pub enum StackError {
     /// The server has no `docker compose` plugin.
     NoCompose,
@@ -289,5 +348,57 @@ mod tests {
             ["db", "web"]
         );
         assert_eq!(got[1].status, "Up 3 minutes");
+    }
+
+    fn state(service: &str, state: &str, status: &str) -> ServiceState {
+        ServiceState {
+            service: service.into(),
+            state: state.into(),
+            status: status.into(),
+        }
+    }
+
+    /// Answers each poll with the next listing and repeats the last one.
+    async fn watch(polls: &[Vec<ServiceState>]) -> Result<(), Option<String>> {
+        let wait = ReadyWait {
+            limit: Duration::from_millis(50),
+            poll: Duration::from_millis(2),
+            steady: 3,
+        };
+        let mut n = 0;
+        wait_ready(wait, || {
+            let now = polls[n.min(polls.len() - 1)].clone();
+            n += 1;
+            async move { Ok(now) }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_stack_is_ready_only_when_every_service_stays_up() {
+        let web = state("web", "running", "Up 9 seconds (healthy)");
+        let init = state("init", "exited", "Exited (0) 2 seconds ago");
+        assert_eq!(watch(&[vec![init.clone(), web.clone()]]).await, Ok(()));
+        let starting = state("web", "running", "Up 1 second (health: starting)");
+        assert_eq!(watch(&[vec![starting], vec![web.clone()]]).await, Ok(()));
+        for bad in [
+            state("db", "restarting", "Restarting (1) 1 second ago"),
+            state("db", "exited", "Exited (1) 1 second ago"),
+            state("db", "running", "Up 2 minutes (unhealthy)"),
+        ] {
+            assert_eq!(
+                watch(&[vec![bad, web.clone()]]).await,
+                Err(Some("db".into()))
+            );
+        }
+        // A crash loop that is seen running between restarts never gets a steady streak.
+        let up = vec![state("db", "running", "Up 1 second")];
+        let down = vec![state("db", "restarting", "Restarting (1)")];
+        let loops: Vec<_> = (0..200)
+            .map(|i| if i % 3 == 2 { down.clone() } else { up.clone() })
+            .chain([down.clone()])
+            .collect();
+        assert_eq!(watch(&loops).await, Err(Some("db".into())));
+        assert_eq!(watch(&[Vec::new()]).await, Err(None));
     }
 }

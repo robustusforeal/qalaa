@@ -77,6 +77,8 @@ A deploy is refused, before anything runs, if the file uses `${NAME}` (without a
 
 **Redeploy recreates only the changed services.** That is what `docker compose up -d` does: it compares the configuration of each service with its running container and recreates only the ones that differ, and leaves the others running. The panel writes the same bytes for the same input, so a service you did not touch is not recreated. A service removed from the file is removed (`--remove-orphans`). A secret change counts as a change of the services that use it.
 
+After `up` the deploy waits, up to 3 minutes, until every service is running, and healthy where it has a `healthcheck`; a service that runs once and exits 0 is fine. Otherwise the stack is marked **Failed** with the service name and the end of its log, secrets removed.
+
 A change to the file, to the secrets or to the domains applies at the next deploy. The state shown for each service is read from the server (`docker ps`), so it is the real state, not the last result of a deploy. Only one deploy of a stack runs at a time. The pull of images can take a while: the deploy runs in the background and the page shows **Deploying** until it ends.
 
 Removing a stack asks you to type its name. Named volumes and the files in `/srv/qalaa/stacks/NAME` stay on the server unless you tick the box (and the files are never deleted by the panel).
@@ -87,7 +89,7 @@ Each service has a **Logs** link with its last 200 lines. Logs can hold secrets 
 
 ## Domains
 
-Add a domain on the stack page like for an app, and choose the **service** and its **port**. The domain follows the usual steps (DNS check, certificate, access rules): see [domains.md](domains.md). It is routed only while the stack is running.
+Add a domain on the stack page like for an app, and choose the **service** and its **port**. The domain follows the usual steps (DNS check, certificate, access rules): see [domains.md](domains.md). It is routed once a deploy succeeds, and stays routed while the stack redeploys, also when that redeploy fails; stopping the stack removes the route.
 
 How it is wired: the panel gives every container a fixed name, `qalaa-stack-NAME-SERVICE`. A service that has a domain also joins the `qalaa` Docker network, which the proxy uses, when the file is deployed. **Redeploy after adding or removing a domain** so the service joins (or leaves) that network. A service without a domain is reachable only by the other services of its own stack, by service name.
 
