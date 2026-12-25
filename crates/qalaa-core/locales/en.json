@@ -1967,6 +1967,8 @@
   "stacks.restart": "Restart",
   "stacks.stop": "Stop",
   "stacks.edit": "Edit the file",
+  "stacks.versions": "Files of earlier successful deploys",
+  "stacks.versions.restore": "Open in the editor",
   "stacks.delete": "Remove the stack",
   "stacks.save": "Save",
   "stacks.after_change_note": "A change to the file, the secrets or the domains applies at the next deploy. A deploy recreates only the services whose configuration changed.",
