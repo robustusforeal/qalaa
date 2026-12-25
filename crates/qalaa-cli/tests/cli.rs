@@ -952,3 +952,11 @@ async fn redirects_and_pages_that_are_not_the_api_say_so() {
         assert_eq!(e.exit_code(), 1);
     }
 }
+
+#[test]
+fn help_works_after_any_command() {
+    for line in ["deploy --help", "status web -h", "login --help", "logs -h"] {
+        assert_eq!(parse(&args(line)).unwrap(), Command::Help, "{line}");
+    }
+    assert!(parse(&args("nope --help")).is_err());
+}

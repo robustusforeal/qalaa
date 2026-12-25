@@ -145,6 +145,13 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     let Some((cmd, rest)) = args.split_first() else {
         return Ok(Command::Help);
     };
+    let known = matches!(
+        cmd.as_str(),
+        "login" | "logout" | "apps" | "status" | "logs" | "deploy" | "rollback"
+    );
+    if known && rest.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Command::Help);
+    }
     match cmd.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" => Ok(Command::Version),
