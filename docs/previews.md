@@ -61,6 +61,9 @@ rebuild. Treat what you put on the list as visible to everyone who can open a pu
   number must be a positive integer, the head commit 40 hexadecimal characters and the
   branch a plain branch name; anything else is answered with 400.
 
+An app that has previews cannot be deleted: a preview would keep running, with its copy of
+the secrets. Delete the previews first, or close their pull requests.
+
 ## Audit
 
 `preview.settings_set`, `preview.create`, `preview.redeploy`, `preview.remove` and
@@ -71,7 +74,5 @@ number, the host, the commit and the names of the secrets given, never values.
 
 - The panel does not post the address as a comment on the pull request: it has no outbound
   client or API token for the git hosts. This is a follow-up.
-- Deleting an app does not remove its previews. Delete them first, or close the pull
-  requests.
 - A preview that cannot be removed because a deploy of it is still running (the git host
   gets 409) stays until you delete that app by hand; it keeps counting against the limit.

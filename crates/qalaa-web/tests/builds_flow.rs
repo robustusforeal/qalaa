@@ -14,7 +14,7 @@ use qalaa_core::hook::signature_header;
 use qalaa_core::i18n::Locale;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
-use qalaa_core::{db, secret::Secret};
+use qalaa_core::{db, previews, secret::Secret, volumes_store};
 use qalaa_web::web::{AppState, Authed, Config, Ctx, hook_routes, routes};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -568,4 +568,68 @@ async fn a_second_preview_on_a_busy_builder_is_refused() {
 
     drop(running);
     assert!(f.st.try_preview(f.server).is_some(), "freed when done");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_app_with_a_preview_cannot_be_deleted() {
+    let f = setup().await;
+    f.configure("main").await;
+    let cfg = previews::parse_settings(true, "example.com", "3", false, "").unwrap();
+    assert!(previews::save_config(&f.pool, f.app, &cfg).await.unwrap());
+    let preview = Uuid::new_v4();
+    let env = apps::seal_env(&f.st.vault, preview, &[]).unwrap();
+    let created = previews::create(
+        &f.pool,
+        &previews::NewPreview {
+            app_id: preview,
+            domain_id: Uuid::new_v4(),
+            parent: f.app,
+            name: &format!("{}-pr-1", f.name),
+            number: 1,
+            host: &format!("pr-1.{}.example.com", f.name),
+            sha: SHA,
+            branch: "feature",
+            fetch_ref: "refs/pull/1/head",
+            fork: false,
+            env_enc: &env,
+            deploy_key_enc: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(created, previews::Created::Done);
+
+    let router = routes()
+        .layer(Extension(ctx(Role::Admin)))
+        .with_state(f.st.clone());
+    let resp = router
+        .oneshot(
+            Request::post(format!("/apps/{}/delete", f.app))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("confirm={}", f.name)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let page = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&page).contains("pull request previews"));
+    // The store refuses too, for a preview that appears while the server is being cleaned.
+    assert!(
+        !volumes_store::delete_app(&f.pool, f.app, None)
+            .await
+            .unwrap()
+    );
+
+    assert!(
+        volumes_store::delete_app(&f.pool, preview, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        volumes_store::delete_app(&f.pool, f.app, None)
+            .await
+            .unwrap()
+    );
 }

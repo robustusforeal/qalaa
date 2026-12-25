@@ -150,6 +150,7 @@ pub async fn delete_app(
     Ok(sqlx::query(
         "DELETE FROM apps WHERE id = $1 AND current_container IS NOT DISTINCT FROM $2
          AND NOT EXISTS (SELECT 1 FROM managed_databases WHERE app_id = $1)
+         AND NOT EXISTS (SELECT 1 FROM app_previews WHERE parent_app_id = $1)
          AND NOT EXISTS (SELECT 1 FROM deployments
                          WHERE app_id = $1 AND status IN ('pending', 'running'))",
     )
