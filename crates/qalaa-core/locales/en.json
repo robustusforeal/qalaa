@@ -1637,6 +1637,7 @@
   "activity.empty_action": "Clear the filters",
   "logs.new_lines": "Jump to new lines",
   "search.count": "{n} results",
+  "search.count_one": "{n} result",
   "table.scroll": "Table, scrolls sideways",
   "secrets.empty_title": "No variables",
   "secrets.add_action": "Add a variable",

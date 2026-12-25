@@ -118,7 +118,7 @@
       list.hidden = false;
       box.setAttribute("aria-expanded", "true");
       var n = rows().length;
-      var tpl = box.getAttribute("data-count") || "";
+      var tpl = box.getAttribute(n === 1 ? "data-count-one" : "data-count") || "";
       status.textContent = n ? tpl.replace("{n}", String(n)) : box.getAttribute("data-empty") || "";
     }
     function fetchNow() {

@@ -1637,6 +1637,7 @@
   "activity.empty_action": "مسح عوامل التصفية",
   "logs.new_lines": "الانتقال إلى الأسطر الجديدة",
   "search.count": "عدد النتائج: {n}",
+  "search.count_one": "عدد النتائج: {n}",
   "table.scroll": "جدول، يمكن تمريره أفقيًا",
   "secrets.empty_title": "لا توجد متغيرات",
   "secrets.add_action": "إضافة متغير",
