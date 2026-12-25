@@ -185,11 +185,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                     format!(
                         "{}{}{}",
                         one("run", submit_quiet(l, "backups.run_now")),
-                        if tg.kind.has_drill() {
-                            one("drill", submit_quiet(l, "backups.drill_now"))
-                        } else {
-                            String::new()
-                        },
+                        one("drill", submit_quiet(l, "backups.drill_now")),
                         one("remove", submit_danger(l, "backups.remove")),
                     )
                 } else {
@@ -203,7 +199,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                     esc(&schedule_text(l, tg)),
                     tg.retention,
                     esc(&when_opt(times.0)),
-                    esc(&if tg.kind.has_drill() { when_opt(times.1) } else { t(l, "backups.drill.none") }),
+                    esc(&when_opt(times.1)),
                 )
             })
             .collect();
@@ -223,13 +219,9 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     }
 
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.list"))));
-    let postgres: Vec<Uuid> = targets
-        .iter()
-        .filter(|tg| matches!(tg.kind, Kind::Postgres | Kind::Volume))
-        .map(|tg| tg.id)
-        .collect();
+    let restorable: Vec<Uuid> = targets.iter().map(|tg| tg.id).collect();
     let to_targets = v.can_manage && !targets.is_empty();
-    body.push_str(&backups_table(v, &recent, &postgres, to_targets));
+    body.push_str(&backups_table(v, &recent, &restorable, to_targets));
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills, to_targets));
     page(l, status, "backups.title", &nav(cx), &body)
@@ -431,7 +423,11 @@ fn schedule_fields(l: Locale) -> String {
     .concat()
 }
 
-fn drill_fields(l: Locale, drill_srv: &[(String, String)]) -> String {
+fn drill_image_of(kind: &str) -> &'static str {
+    Kind::parse(kind).unwrap_or(Kind::Postgres).drill_image()
+}
+
+fn drill_fields(l: Locale, drill_srv: &[(String, String)], kind: &str) -> String {
     let ltr = "dir=\"ltr\"";
     [
         format!(
@@ -452,7 +448,7 @@ fn drill_fields(l: Locale, drill_srv: &[(String, String)]) -> String {
             "backups.field.drill_image",
             "drill_image",
             "text",
-            "postgres:16-alpine",
+            drill_image_of(kind),
             &format!("maxlength=\"200\" {ltr}"),
         ),
         field(
@@ -520,12 +516,11 @@ fn target_form(
         .concat(),
     );
     let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l));
-    // A MySQL dump has no restore drill, so its group is left out.
-    let drill = if kind == "mysql" {
-        String::new()
-    } else {
-        fieldset(l, "backups.legend.drill", &drill_fields(l, &drill_srv))
-    };
+    let drill = fieldset(
+        l,
+        "backups.legend.drill",
+        &drill_fields(l, &drill_srv, kind),
+    );
     let inner = format!("{target}{schedule}{drill}{}", submit(l, "backups.add"));
     anchored(
         "add-target",
@@ -626,6 +621,7 @@ pub async fn add_post(
             }
         },
     };
+    let image_default = drill_image_of(&f.kind);
     let input = TargetInput {
         app_id: f.app,
         server_id: f.server,
@@ -649,7 +645,7 @@ pub async fn add_post(
         },
         drill_server_id: drill_server,
         drill_image: if f.drill_image.trim().is_empty() {
-            "postgres:16-alpine".into()
+            image_default.into()
         } else {
             f.drill_image
         },
@@ -777,17 +773,14 @@ async fn queue(st: AppState, cx: Ctx, id: Uuid, drill: bool) -> Response {
         Ok(a) => a,
         Err(r) => return r,
     };
-    let target = match backups::get_target(&st.pool, id).await {
-        Ok(Some(t)) => t,
+    match backups::get_target(&st.pool, id).await {
+        Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
             tracing::error!("queue backup job: {e}");
             return internal(cx.locale);
         }
     };
-    if drill && !target.kind.has_drill() {
-        return super::deploy::refused(&cx, StatusCode::CONFLICT, "backups.invalid.no_drill");
-    }
     let by = a.info.user_id;
     let queued = if drill {
         backups::enqueue_drill_now(&st.pool, id, by).await
@@ -1306,13 +1299,13 @@ mod tests {
     }
 
     #[test]
-    fn the_form_has_three_fieldsets_and_mysql_has_no_drill_group() {
+    fn the_form_has_three_fieldsets_and_a_drill_image_per_kind() {
         let pg = form_for("postgres");
         assert_eq!(pg.matches("<fieldset>").count(), 3);
         assert!(pg.contains("<legend>Backup target</legend>"));
         let my = form_for("mysql");
-        assert_eq!(my.matches("<fieldset>").count(), 2);
-        assert!(my.contains("name=\"password_env\"") && !my.contains("name=\"drill_enabled\""));
+        assert_eq!(my.matches("<fieldset>").count(), 3);
+        assert!(my.contains("name=\"password_env\"") && my.contains("value=\"mysql:8.4\""));
         assert!(my.contains("<input type=\"hidden\" name=\"kind\" value=\"mysql\">"));
         assert!(my.contains("method=\"get\"") && my.contains("id=\"add-target\""));
     }

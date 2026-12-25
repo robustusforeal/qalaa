@@ -184,8 +184,8 @@ async fn verify_stored<S: ObjectStore>(
 }
 
 /// Restores a stored backup into the live database. The object is verified end to end
-/// first and nothing is sent to the host if that fails. The host restore is all or
-/// nothing, so a failure after this point also leaves the database as it was.
+/// first and nothing is sent to the host if that fails. Only the PostgreSQL restore is all
+/// or nothing after that point (see `BackupHost::restore`).
 pub async fn run_restore<H: BackupHost, S: ObjectStore>(
     host: &H,
     store: &S,
@@ -337,6 +337,7 @@ mod tests {
             container: "db".into(),
             db_name: "app".into(),
             db_user: "postgres".into(),
+            password_env: String::new(),
             volume: String::new(),
             app_container: None,
         }

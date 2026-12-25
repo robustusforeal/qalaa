@@ -16,7 +16,7 @@ const DUMP_LIMIT: Duration = Duration::from_secs(6 * 3600);
 const RESTORE_LIMIT: Duration = Duration::from_secs(6 * 3600);
 /// Starting the helper container may pull an image first.
 const START_LIMIT: Duration = Duration::from_secs(15 * 60);
-const WAIT_LIMIT: Duration = Duration::from_secs(3 * 60);
+const WAIT_LIMIT: Duration = Duration::from_secs(8 * 60);
 
 fn refused(e: RuntimeError) -> HostError {
     HostError::failed(e.to_string())
@@ -56,7 +56,7 @@ impl SshDocker {
         }
     }
 
-    async fn drill_postgres(
+    async fn drill_database(
         &self,
         spec: &DrillSpec,
         input: mpsc::Receiver<Vec<u8>>,
@@ -80,11 +80,11 @@ impl SshDocker {
                 Some(0) => {}
                 Some(c) => {
                     return Err(HostError::failed(format!(
-                        "pg_restore exit {c}: {}",
+                        "loading the dump exit {c}: {}",
                         tail(&out.stderr, 300)
                     )));
                 }
-                None => return Err(HostError::failed("pg_restore gave no exit status")),
+                None => return Err(HostError::failed("loading the dump gave no exit status")),
             }
             let n = self.drill_step(&count, SHORT, "counting rows").await?;
             n.trim()
@@ -153,11 +153,8 @@ impl BackupHost for SshDocker {
         input: mpsc::Receiver<Vec<u8>>,
     ) -> Result<DrillReport, HostError> {
         match spec.kind {
-            Kind::Postgres => self.drill_postgres(spec, input).await,
+            Kind::Postgres | Kind::Mysql => self.drill_database(spec, input).await,
             Kind::Volume => self.drill_volume(input).await,
-            Kind::Mysql => Err(HostError::failed(
-                "restore drills are not available for MySQL",
-            )),
         }
     }
 

@@ -35,7 +35,7 @@ audit export (daily)
    * MySQL: container, database, user, and the *name* of the variable inside the container
      that holds the password (for the official image, `MYSQL_ROOT_PASSWORD`). Only the name
      is sent; the shell inside the container reads the value. No password is in any
-     command line. Restore drills are not available for MySQL yet.
+     command line.
    * Docker volume: the volume name. Archived read-only with `tar` in a helper container
      (`alpine:3`, which is pulled the first time). See *Volumes* below.
 
@@ -73,8 +73,8 @@ and Admin can change settings and start jobs; Viewer can read.
 ## Restore into the live database
 
 On the backups page the Owner can restore a succeeded **PostgreSQL** backup into the live
-database it was taken from (the Restore link on the backup's row). MySQL backups have no
-restore; download them and restore by hand. Volume backups restore too, see *Volumes*.
+database it was taken from (the Restore link on the backup's row). MySQL backups restore the same way,
+with the differences under *MySQL* below. Volume backups restore too, see *Volumes*.
 
 1. **Confirmation page**: names the app, database, backup time and size. The Owner must
    type the app name exactly. The page needs the CSRF token and a re-authentication in the
@@ -101,6 +101,18 @@ before the restore). Limits: the app is not stopped, so writes that arrive durin
 are lost or may fail; stop the app first if that matters. Data written after the backup is
 lost. If the panel stops mid-restore, the job is marked `interrupted`; the database is
 either untouched or fully restored, never half.
+
+## MySQL
+
+A restore has the same confirmation, re-authentication, safety backup and checks, then streams
+the dump into `mysql --binary-mode` inside the database container. MySQL commits table changes
+as it goes, so it is **not** all or nothing: a failed restore can leave the database half
+restored, and the safety backup is the way back. Tables created after the backup stay.
+
+A MySQL restore drill loads the dump into a throwaway `mysql:8.4` container with no network
+(use the source's major version) and counts the rows of the configured table, or the number of
+tables. Write the table name without a database. A target added before drills existed has no
+scheduled drill: use *Drill now*, or remove it and add it again.
 
 ## Volumes
 
@@ -191,7 +203,7 @@ Then set `QALAA_DATABASE_URL` to the new database, set `QALAA_SECRET_KEY` to the
 * A row that is slow to commit (more than five minutes after it started) could be missed by
   the export and then pruned. The audit writes are single statements, so this should not happen.
 * Dumps are streamed, not resumable: an interrupted dump starts again from the beginning.
-* The MySQL dump is not compressed. MySQL has no restore drill.
+* The MySQL dump is not compressed. It holds no stored procedures or events.
 * A paused app is frozen, not quiesced: files held open with unflushed buffers inside the app
   are copied as the kernel sees them. Stop the app first if that matters.
 * `pg_dump` and `pg_restore` versions must be compatible: use a drill image of the same

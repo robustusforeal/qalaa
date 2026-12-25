@@ -457,6 +457,7 @@ async fn restore_data(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, F
         container: target.container.clone(),
         db_name: target.db_name.clone(),
         db_user: target.db_user.clone(),
+        password_env: target.password_env.clone(),
         volume: target.volume.clone(),
         // Only databases are restored by a plan, so no app has to be stopped for a volume.
         app_container: None,

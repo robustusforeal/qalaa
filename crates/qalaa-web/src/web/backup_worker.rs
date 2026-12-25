@@ -380,15 +380,6 @@ async fn drill_once(st: &AppState, row: &DrillRow) -> (Option<Uuid>, Result<i64,
         Ok(p) => p,
         Err(f) => return (None, Err(f)),
     };
-    if !target.kind.has_drill() {
-        return (
-            None,
-            Err(refused(
-                "unsupported",
-                "restore drills are not available for this kind of target",
-            )),
-        );
-    }
     let server = match server_of(st, target.drill_server_id.unwrap_or(target.server_id)).await {
         Ok(s) => s,
         Err(f) => return (None, Err(f)),
@@ -425,7 +416,16 @@ async fn drill_once(st: &AppState, row: &DrillRow) -> (Option<Uuid>, Result<i64,
     let spec = DrillSpec {
         kind: target.kind,
         run_id: row.id.simple().to_string()[..12].to_owned(),
-        image: target.drill_image.clone(),
+        // MySQL targets saved before they had drills hold the PostgreSQL default.
+        image: if target.kind == qalaa_core::backup::spec::Kind::Mysql
+            && target.drill_image.starts_with("postgres:")
+        {
+            qalaa_core::backup::spec::Kind::Mysql
+                .drill_image()
+                .to_owned()
+        } else {
+            target.drill_image.clone()
+        },
         table: target.drill_table.clone(),
     };
     let ctx = backup_context(backup.id);
