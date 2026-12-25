@@ -324,3 +324,21 @@ mod nav_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod error_page_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_internal_error_page_shows_its_reference_and_the_way_home() {
+        let page = REFERENCE
+            .scope("abc12345".to_owned(), async { internal(Locale::En) })
+            .await;
+        let body = axum::body::to_bytes(page.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("<code dir=\"ltr\">abc12345</code>"), "{html}");
+        assert!(html.contains("href=\"/\""), "{html}");
+    }
+}
