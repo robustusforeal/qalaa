@@ -1,0 +1,8 @@
+# One barrier only: the return value of the size gate that outside data passes before it is parsed.
+extensions:
+  - addsTo:
+      pack: codeql/rust-all
+      extensible: barrierModel
+    data:
+      - ["qalaa_core::limits::within_size", "ReturnValue", "unsafe-deserialization", "manual"]
+      - ["qalaa_core::limits::within_size", "ReturnValue.Field[core::option::Option::Some(0)]", "unsafe-deserialization", "manual"]

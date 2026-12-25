@@ -581,14 +581,13 @@ pub fn render_dockerfile(p: &SourcePlan) -> Result<String, &'static str> {
 }
 
 /// What the build flow gets from the inspect step.
-#[allow(clippy::large_enum_variant)] // built once per build, never stored in bulk
 pub enum Resolved {
     Dockerfile,
     Generated {
-        /// As detected, saved for the app.
-        detected: SourcePlan,
+        /// As detected, saved for the app. Boxed: two plans dwarf the other variant.
+        detected: Box<SourcePlan>,
         /// With the overrides applied: what is built.
-        effective: SourcePlan,
+        effective: Box<SourcePlan>,
         dockerfile: String,
     },
 }
@@ -613,8 +612,8 @@ pub fn resolve(out: &str, o: &Overrides) -> Result<Resolved, String> {
     }
     let dockerfile = render_dockerfile(&effective).map_err(str::to_owned)?;
     Ok(Resolved::Generated {
-        detected,
-        effective,
+        detected: Box::new(detected),
+        effective: Box::new(effective),
         dockerfile,
     })
 }
