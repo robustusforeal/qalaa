@@ -467,6 +467,42 @@ pub async fn switch_server(
     Ok(Moved::Yes)
 }
 
+/// Switches off the scheduled backups of the app's targets on the new server whose data this
+/// run did not restore there: a backup of the new, empty data would succeed, and retention
+/// would delete the last copies of the real data. Targets of an app that never moved are left
+/// alone. The Owner turns them on again from the backups page.
+pub async fn hold_unrestored(pool: &PgPool, recovery: Uuid, app: Uuid) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE backup_targets t SET enabled = false
+           FROM recovery_steps s JOIN recoveries r ON r.id = s.recovery_id
+          WHERE r.id = $1 AND s.app_id = $2 AND s.kind = 'restore' AND s.status <> 'ok'
+            AND t.id = s.target_id AND t.server_id = r.to_server_id",
+    )
+    .bind(recovery)
+    .bind(app)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// The targets `hold_unrestored` covers that are still switched off, as (app, data) names.
+pub async fn held_targets(
+    pool: &PgPool,
+    recovery: Uuid,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT s.app_name, s.label
+           FROM recovery_steps s JOIN recoveries r ON r.id = s.recovery_id
+           JOIN backup_targets t ON t.id = s.target_id
+          WHERE r.id = $1 AND s.kind = 'restore' AND s.status <> 'ok'
+            AND t.server_id = r.to_server_id AND NOT t.enabled
+          ORDER BY s.app_name, s.label",
+    )
+    .bind(recovery)
+    .fetch_all(pool)
+    .await
+}
+
 /// How the newest backup of `target` that ended at or after `since_ms` (unix milliseconds)
 /// ended: whole seconds would let a backup that failed a moment before the request count:
 /// `Some(Ok(()))` succeeded, `Some(Err(code))` failed, `None` nothing has ended yet.

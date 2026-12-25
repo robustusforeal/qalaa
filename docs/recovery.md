@@ -47,8 +47,11 @@ A stopped panel takes the run up again on start: a step it left running is faile
   Containers that are not apps in the panel (for example a database container you started by
   hand) are not recreated, so a restore into them fails and the app is marked failed.
 - **Scheduled backups** of the moved targets are held back six hours, so none is taken of
-  data that is not restored yet. After a failed app, fix it and restore by hand from the
-  backups page, or run the recovery again for the apps left on the lost server.
+  data that is not restored yet. A target whose data was not restored on the new server (a
+  volume, MySQL, no backup at the point, or a failed restore) is then switched off, so backups
+  of empty data cannot push the good copies out of retention. The checklist page names those
+  targets. Fix the data by hand, then switch each target on again on the backups page. Apps
+  left on the lost server are not touched: run the recovery again for them.
 - The lost server is not removed. Remove it from the Servers page once nothing is left on it.
 
 ## Drill against a test server

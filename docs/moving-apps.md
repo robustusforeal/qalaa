@@ -38,7 +38,9 @@ failed (`interrupted`) and the remaining steps are skipped.
   whose copy is stopped, cannot serve them.
 - **Writes after the backup.** Anything written between the backup and the switch is lost. For
   exact data put the app in maintenance mode first.
-- **Data other than PostgreSQL.** Volumes and MySQL are listed as not copied. An app is
+- **Data other than PostgreSQL.** Volumes and MySQL are listed as not copied, and their
+  backup targets are switched off after the switch so that backups of empty data cannot
+  replace the good ones. Switch them on again once you have moved the data. An app is
   deployed without volume mounts, so move that data by hand.
 - **Containers the panel does not manage.** A PostgreSQL target is restored into the container
   of the same name on the new server. If it does not exist there, the restore fails and the app
