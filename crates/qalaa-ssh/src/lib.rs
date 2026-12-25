@@ -14,6 +14,7 @@ mod monitor;
 mod opscmd;
 mod panelkey;
 mod pin;
+mod scancmd;
 mod stackcmd;
 mod target;
 mod tty;
@@ -478,6 +479,10 @@ impl Runtime for SshDocker {
         self.run_with(&cmd::stop(container)?, None, SHORT)
             .await
             .map(drop)
+    }
+
+    async fn scan(&self, image: &str, scanner: &str) -> Result<String, RuntimeError> {
+        self.scan_image(image, scanner).await
     }
 
     async fn restart(&self, container: &str) -> Result<(), RuntimeError> {

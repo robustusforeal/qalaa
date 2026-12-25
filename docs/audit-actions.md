@@ -77,6 +77,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 |--------|--------------------|
 | `app.create` | An app was created. |
 | `app.import` | Apps were imported. See [import.md](import.md). |
+| `workspace.apply` | A workspace file plan was applied. See [workspace.md](workspace.md). |
 | `app.restart` | An app was restarted. |
 | `app.move_start` | Moving an app to another server started. See [moving-apps.md](moving-apps.md). |
 | `app.move_finish` | Moving an app ended. |
@@ -87,6 +88,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `app.delete` | An app was deleted. The detail says whether its data was deleted too. |
 | `app.maintenance_set` | Maintenance mode was changed. |
 | `app.auto_rollback_set` | The automatic rollback setting was changed. |
+| `app.scan_policy_set` | The scan rule of an app was changed (Owner). See [image-scanning.md](image-scanning.md). |
 | `app.secret_set` | An environment variable was set. |
 | `app.secret_delete` | An environment variable was deleted. |
 | `app.secrets_import` | Environment variables were imported. |
@@ -101,6 +103,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `deploy.refuse` | A held deploy was refused by a person. |
 | `deploy.refused` | A deploy was refused by a rule. |
 | `deploy.freeze_override` | A deploy ran in spite of a freeze. |
+| `deploy.scan_override` | An Owner deployed an image although the scan rule would have refused it. See [image-scanning.md](image-scanning.md). |
 | `job.add` | A scheduled job was added. |
 | `job.delete` | A scheduled job was deleted. |
 | `job.toggle` | A scheduled job was turned on or off. |

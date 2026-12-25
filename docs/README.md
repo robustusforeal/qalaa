@@ -28,8 +28,10 @@ Every page in this folder is listed once below. The pages are in English, except
 | [builds.md](builds.md) | Built-in builds, registries and gated promotion. |
 | [deploy-rules.md](deploy-rules.md) | Approval and freeze rules for deploys. |
 | [auto-rollback.md](auto-rollback.md) | Roll back automatically after a bad deploy. |
+| [image-scanning.md](image-scanning.md) | Scan an image for known vulnerabilities before a deploy, and refuse it by rule. |
 | [templates.md](templates.md) | One-click templates. |
 | [import.md](import.md) | Import apps from another panel. |
+| [workspace.md](workspace.md) | Describe apps, domains and health checks in one file, review the plan, apply it. |
 | [moving-apps.md](moving-apps.md) | Move an app to another server. |
 | [projects.md](projects.md) | Projects with staging and production environments, and promotion. |
 | [self-update.md](self-update.md) | Update the panel from its own page. |
