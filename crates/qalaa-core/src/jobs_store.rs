@@ -4,7 +4,10 @@
 //! previous run still going skips that slot instead of piling up. A queued run is claimed
 //! with `UPDATE ... SKIP LOCKED`, the same way backups are.
 
+use std::time::Duration;
+
 use sqlx::{PgPool, Row};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::jobs::{JobSpec, RUNS_KEEP, keep_output, next_after};
@@ -333,7 +336,7 @@ pub async fn finish_run(
     let ok = exit == Some(0) && error_code.is_none();
     let job: Option<Uuid> = sqlx::query_scalar(
         "UPDATE app_job_runs SET status = $2, finished_at = now(), exit_code = $3, output = $4,
-                error_code = $5
+                error_code = CASE WHEN $2 = 'succeeded' THEN NULL ELSE COALESCE(error_code, $5) END
           WHERE id = $1 AND status = 'running' RETURNING job_id",
     )
     .bind(run)
@@ -355,6 +358,52 @@ pub async fn finish_run(
     .execute(pool)
     .await?;
     Ok(true)
+}
+
+/// The error code of a run whose container a deploy stopped.
+pub const STOPPED_BY_DEPLOY: &str = "stopped_by_deploy";
+
+/// Waits up to `limit` for the runs of `app` that are running now, then marks those still
+/// going as stopped by the deploy. Runs started later are not waited for. Returns how many
+/// were marked; their own end keeps the code.
+pub async fn wait_before_stop(
+    pool: &PgPool,
+    app: Uuid,
+    limit: Duration,
+    every: Duration,
+) -> Result<u64, sqlx::Error> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM app_job_runs r JOIN app_jobs j ON j.id = r.job_id
+          WHERE j.app_id = $1 AND r.status = 'running'",
+    )
+    .bind(app)
+    .fetch_all(pool)
+    .await?;
+    let deadline = Instant::now() + limit;
+    while !ids.is_empty() {
+        let left: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM app_job_runs WHERE id = ANY($1) AND status = 'running')",
+        )
+        .bind(&ids)
+        .fetch_one(pool)
+        .await?;
+        if !left {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Ok(sqlx::query(
+                "UPDATE app_job_runs SET error_code = $2
+                  WHERE id = ANY($1) AND status = 'running'",
+            )
+            .bind(&ids)
+            .bind(STOPPED_BY_DEPLOY)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        }
+        tokio::time::sleep(every).await;
+    }
+    Ok(0)
 }
 
 /// After a stop, runs that were running will never finish. Returns them, so the caller can

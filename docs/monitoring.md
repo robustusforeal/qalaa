@@ -294,6 +294,9 @@ expression, a time zone and a command.
   message. A run longer than one hour is given up on; the process inside the container may
   still be running, so the job is **switched off** (code "timed out") until a person enables
   it again. A run cut short by a panel restart raises the same failure alert as any other.
+- **Deploys.** A deploy switches the traffic first, then waits up to 10 minutes for runs
+  still going in the old container before it stops it. A run cut off then fails with "a deploy
+  stopped the job". A gradual rollout does not wait when it is promoted.
 - **Results.** The last 64 KiB of output (stdout and stderr together) and the exit code of
   the latest 20 runs are kept. The page shows the latest five per job.
 - **Alerts.** After each run the metric `job_ok` (1 or 0) goes through the alert rules and

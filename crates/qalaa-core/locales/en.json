@@ -1215,6 +1215,7 @@
   "jobs.code.run_failed": "The command could not be started on the server",
   "jobs.code.no_exit_status": "The command ended without an exit code",
   "jobs.code.interrupted": "The panel stopped while the job was running",
+  "jobs.code.stopped_by_deploy": "A deploy stopped the job after waiting 10 minutes for it",
   "jobs.invalid.name": "The job name is not valid. Use 1 to 64 letters, digits, spaces or the characters . _ -.",
   "jobs.invalid.cron": "The schedule is not valid. Use five fields (minute hour day month weekday) with numbers, ranges, lists and steps, and a date that exists.",
   "jobs.invalid.timezone": "The time zone is not valid. Use UTC or an offset such as +03:00 or -05:30.",
