@@ -23,7 +23,7 @@ The container always runs the official image pinned by digest, not by tag. The t
 
 The list shows each database with the connection string and the password hidden as `****`, its status (Creating, Running or Failed) and its backup state.
 
-If creation fails, the status shows one of these reasons: the image could not be pulled, the container could not be started, the database did not become ready in time, a data volume with this name already exists on the server, or the panel stopped while it was being created. The Owner and Admin can open the captured output, with the password removed. A failed creation removes the container and the volume it made, except when the volume already existed: Qalaa never reuses old data, because the old data would ignore the new password.
+If creation fails, the status shows one of these reasons: the image could not be pulled, the container could not be started, the database did not become ready in time, a data volume with this name already exists on the server, or the panel stopped while it was being created. The Owner and Admin can open the captured output, with the password removed. A failed creation removes the container and the volume it made. A volume or container that already existed is never removed. If the connection to the server drops, the panel removes nothing. Delete the database before trying again: if its volume holds nothing you need, tick **Also delete the data volume**, otherwise keep the volume and choose another name. Qalaa never reuses old data, because the old data would ignore the new password.
 
 ## Where the data lives
 
