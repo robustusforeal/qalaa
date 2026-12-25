@@ -27,7 +27,7 @@ use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::deploy::{Job, refused, run_job};
-use super::html::{alert, esc, field, form, redirect, submit, time};
+use super::html::{alert, app_done, esc, field, form, submit, time};
 use super::monitoring::utc_text;
 use super::state::AppState;
 
@@ -356,7 +356,7 @@ pub async fn policy_post(
                 }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "approval_policy_saved")
         }
         Ok(false) => not_found(cx.locale),
         Err(e) => {
@@ -476,9 +476,9 @@ pub async fn approve_post(
                 rollback_of: None,
             };
             tokio::spawn(run_job(st.clone(), job));
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "deploy_queued")
         }
-        Ok(Begin::Replay(_)) => redirect(&format!("/apps/{id}")),
+        Ok(Begin::Replay(_)) => app_done(id, "deploy_queued"),
         // Approved, but another deploy holds the app: the request is used up, ask again.
         Ok(Begin::Busy | Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
         Err(e) => {
@@ -511,7 +511,7 @@ pub async fn refuse_post(
                 }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "approval_refused")
         }
         Ok(Decided::NotPending) => refused(&cx, StatusCode::CONFLICT, "gate.not_pending"),
         Ok(Decided::Missing | Decided::Own) => not_found(cx.locale),

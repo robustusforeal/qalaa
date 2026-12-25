@@ -667,11 +667,20 @@ pub async fn get_backup(pool: &PgPool, id: Uuid) -> Result<Option<BackupRow>, sq
     .transpose()
 }
 
-pub async fn list_backups(pool: &PgPool, limit: i64) -> Result<Vec<BackupRow>, sqlx::Error> {
+/// The newest backups first; with `before`, only those older than that one.
+pub async fn list_backups(
+    pool: &PgPool,
+    limit: i64,
+    before: Option<Uuid>,
+) -> Result<Vec<BackupRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {BACKUP_COLS} {BACKUP_FROM} ORDER BY b.created_at DESC LIMIT $1"
+        "SELECT {BACKUP_COLS} {BACKUP_FROM}
+          WHERE $2::uuid IS NULL
+             OR (b.created_at, b.id) < (SELECT created_at, id FROM backups WHERE id = $2)
+          ORDER BY b.created_at DESC, b.id DESC LIMIT $1"
     )))
     .bind(limit)
+    .bind(before)
     .fetch_all(pool)
     .await?
     .iter()

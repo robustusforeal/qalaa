@@ -22,7 +22,7 @@ use super::apps::short;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::{Job, refused, run_job};
-use super::html::{esc, form, hidden, redirect, submit, time};
+use super::html::{app_done, esc, form, hidden, submit, time};
 use super::state::AppState;
 
 const TARGETS: i64 = 10;
@@ -162,9 +162,9 @@ pub async fn rollback_post(
                 rollback_of: Some(target),
             };
             tokio::spawn(run_job(st.clone(), job));
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "rollback_queued")
         }
-        Ok(Begin::Replay(_)) => redirect(&format!("/apps/{id}")),
+        Ok(Begin::Replay(_)) => app_done(id, "rollback_queued"),
         Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
         Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
         Err(e) => {

@@ -31,8 +31,8 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
-    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, page, redirect,
-    submit, submit_danger, submit_quiet, time,
+    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, latest_note, page,
+    redirect, submit, submit_danger, submit_quiet, time,
 };
 use super::s3::S3Store;
 use super::state::AppState;
@@ -119,6 +119,8 @@ struct View<'a> {
     can_restore: bool,
     /// The kind whose fields the add-target form draws.
     kind: &'static str,
+    /// Set on an "older" page: the backups listed are those older than this one.
+    before: Option<Uuid>,
 }
 
 async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
@@ -126,7 +128,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     let loaded = tokio::try_join!(
         backups::get_storage(&st.pool),
         backups::list_targets(&st.pool),
-        backups::list_backups(&st.pool, LIST_BACKUPS),
+        backups::list_backups(&st.pool, LIST_BACKUPS, v.before),
         backups::list_drills(&st.pool, LIST_DRILLS),
         backups::last_success_times(&st.pool),
         qalaa_core::apps::list_apps(&st.pool),
@@ -230,8 +232,18 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
         .collect();
     let to_targets = v.can_manage && !targets.is_empty();
     body.push_str(&backups_table(v, &recent, &postgres, to_targets));
+    if let Some(last) = recent.last()
+        && i64::try_from(recent.len()).is_ok_and(|n| n == LIST_BACKUPS)
+    {
+        body.push_str(&format!(
+            "<p><a href=\"/backups?before={}\">{}</a></p>",
+            last.id,
+            esc(&t(l, "list.older"))
+        ));
+    }
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills, to_targets));
+    body.push_str(&latest_note(l, drills.len(), LIST_DRILLS));
     page(l, status, "backups.title", &nav(cx), &body)
 }
 
@@ -547,6 +559,7 @@ async fn view_for<'a>(st: &'a AppState, cx: &'a Ctx, action: Action) -> Result<V
         can_download: policy::allowed(a.info.role, Action::DownloadBackups),
         can_restore: policy::allowed(a.info.role, Action::RestoreBackups),
         kind: KINDS[0],
+        before: None,
     })
 }
 
@@ -558,6 +571,7 @@ pub async fn get(
     match view_for(&st, &cx, Action::ViewBackups).await {
         Ok(mut v) => {
             v.kind = known_kind(q.get("kind").map_or("", String::as_str));
+            v.before = q.get("before").and_then(|b| b.parse().ok());
             render(&v, StatusCode::OK, None).await
         }
         Err(r) => r,

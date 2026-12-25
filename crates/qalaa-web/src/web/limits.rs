@@ -20,7 +20,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, field, form, redirect, submit};
+use super::html::{alert, app_done, esc, field, form, submit};
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -172,7 +172,7 @@ pub async fn set_post(
                 serde_json::json!({ "memory": limits.memory, "cpus": limits.cpus }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "limits_saved")
         }
         Ok(false) => not_found(cx.locale),
         Err(e) => {

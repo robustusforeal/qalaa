@@ -290,14 +290,23 @@ macro_rules! session_select {
     };
 }
 
-pub async fn list(pool: &PgPool, limit: i64) -> Result<Vec<SessionRow>, sqlx::Error> {
-    sqlx::query(session_select!("ORDER BY started_at DESC LIMIT $1"))
-        .bind(limit)
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(session_of)
-        .collect()
+pub async fn list(
+    pool: &PgPool,
+    limit: i64,
+    before: Option<Uuid>,
+) -> Result<Vec<SessionRow>, sqlx::Error> {
+    sqlx::query(session_select!(
+        "WHERE $2::uuid IS NULL OR (started_at, id) < \
+         (SELECT started_at, id FROM terminal_sessions WHERE id = $2) \
+         ORDER BY started_at DESC, id DESC LIMIT $1"
+    ))
+    .bind(limit)
+    .bind(before)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(session_of)
+    .collect()
 }
 
 pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {

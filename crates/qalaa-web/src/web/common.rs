@@ -67,34 +67,56 @@ pub fn parent_page(path: &str) -> String {
     format!("/{}", parts[..keep.min(parts.len())].join("/"))
 }
 
-pub fn internal(locale: Locale) -> Response {
+tokio::task_local! {
+    /// The short id of the request being served. Its log lines carry it, and the internal
+    /// error page shows it.
+    pub static REFERENCE: String;
+}
+
+/// Eight random characters, enough to find one request in a log.
+pub fn new_reference() -> String {
+    Uuid::new_v4().simple().to_string()[..8].to_owned()
+}
+
+/// An error page: one sentence, more HTML after it, and the way home.
+fn dead_end(locale: Locale, status: StatusCode, key: &str, more: &str) -> Response {
     page(
         locale,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        status,
         "error.title",
         "",
-        &format!("<p>{}</p>", esc(&t(locale, "error.internal"))),
+        &format!(
+            "<p>{}</p>{more}<p><a href=\"/\">{}</a></p>",
+            esc(&t(locale, key)),
+            esc(&t(locale, "error.home"))
+        ),
+    )
+}
+
+pub fn internal(locale: Locale) -> Response {
+    let reference = REFERENCE
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| new_reference());
+    tracing::error!(reference, "answered with the internal error page");
+    let more = format!(
+        "<p>{}: <code dir=\"ltr\">{}</code></p>",
+        esc(&t(locale, "error.reference")),
+        esc(&reference)
+    );
+    dead_end(
+        locale,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "error.internal",
+        &more,
     )
 }
 
 pub fn not_found(locale: Locale) -> Response {
-    page(
-        locale,
-        StatusCode::NOT_FOUND,
-        "error.title",
-        "",
-        &format!("<p>{}</p>", esc(&t(locale, "error.not_found"))),
-    )
+    dead_end(locale, StatusCode::NOT_FOUND, "error.not_found", "")
 }
 
 pub fn forbidden(locale: Locale) -> Response {
-    page(
-        locale,
-        StatusCode::FORBIDDEN,
-        "error.title",
-        "",
-        &format!("<p>{}</p>", esc(&t(locale, "error.forbidden"))),
-    )
+    dead_end(locale, StatusCode::FORBIDDEN, "error.forbidden", "")
 }
 
 pub fn with_cookies(mut r: Response, cookies: &[String]) -> Response {
@@ -300,5 +322,23 @@ mod nav_tests {
             assert!(h.contains("name=\"next\" value=\"/apps\""), "{h}");
             assert!(h.contains("action=\"/login\""), "{h}");
         }
+    }
+}
+
+#[cfg(test)]
+mod error_page_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_internal_error_page_shows_its_reference_and_the_way_home() {
+        let page = REFERENCE
+            .scope("abc12345".to_owned(), async { internal(Locale::En) })
+            .await;
+        let body = axum::body::to_bytes(page.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("<code dir=\"ltr\">abc12345</code>"), "{html}");
+        assert!(html.contains("href=\"/\""), "{html}");
     }
 }

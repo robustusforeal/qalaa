@@ -187,6 +187,54 @@ pub fn redirect(to: &str) -> Response {
     r
 }
 
+/// What an app page action may report. The query names one of these, never its own text.
+const DONE: &[&str] = &[
+    "aborted",
+    "app_created",
+    "approval_policy_saved",
+    "approval_refused",
+    "approval_requested",
+    "autorollback_saved",
+    "deploy_queued",
+    "domain_added",
+    "domain_removed",
+    "domain_saved",
+    "domain_verified",
+    "health_saved",
+    "job_added",
+    "job_deleted",
+    "job_queued",
+    "job_saved",
+    "limits_saved",
+    "maintenance_saved",
+    "promoted",
+    "rollback_queued",
+    "routes_applied",
+    "scan_policy_saved",
+    "secrets_saved",
+    "share_saved",
+    "volume_added",
+    "volume_removed",
+];
+
+/// Back to the app page with a status line saying what happened.
+pub fn app_done(id: uuid::Uuid, what: &str) -> Response {
+    debug_assert!(DONE.contains(&what), "unknown done key {what}");
+    redirect(&format!("/apps/{id}?done={what}"))
+}
+
+/// The status line for a `done` query value; nothing for a value not in the list.
+pub fn done_note(locale: Locale, query: &[(String, String)]) -> String {
+    query
+        .iter()
+        .find(|(k, v)| k == "done" && DONE.contains(&v.as_str()))
+        .map(|(_, v)| {
+            let text = t(locale, &format!("done.{v}"));
+            format!("<p role=\"status\">{}</p>", esc(&text))
+        })
+        .unwrap_or_default()
+}
+
 pub fn alert(locale: Locale, key: &str) -> String {
     format!(
         "<p role=\"alert\" class=\"err\">{}</p>",
@@ -200,6 +248,15 @@ pub fn hidden(name: &str, value: &str) -> String {
         esc(name),
         esc(value)
     )
+}
+
+/// The line under a list that is cut at `limit` rows; empty when the list holds all there is.
+pub fn latest_note(locale: Locale, shown: usize, limit: i64) -> String {
+    if i64::try_from(shown).unwrap_or(i64::MAX) < limit {
+        return String::new();
+    }
+    let text = t(locale, "list.latest").replace("{n}", &limit.to_string());
+    format!("<p class=\"muted\">{}</p>", esc(&text))
 }
 
 /// A panel timestamp: UTC, labelled, and kept left to right so an Arabic page does not swap
@@ -681,6 +738,12 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_list_says_how_many_it_shows() {
+        assert_eq!(latest_note(Locale::En, 9, 10), "");
+        assert!(latest_note(Locale::En, 10, 10).contains("latest 10"));
+    }
+
+    #[test]
     fn a_timestamp_is_utc_labelled_and_left_to_right() {
         let want = "<time dir=\"ltr\">2026-12-09 14:03 UTC</time>";
         for stamp in [
@@ -693,5 +756,27 @@ mod tests {
         }
         assert_eq!(time("-"), "-");
         assert_eq!(time("<b>"), "&lt;b&gt;");
+    }
+}
+
+#[cfg(test)]
+mod done_tests {
+    use super::*;
+
+    #[test]
+    fn only_known_done_keys_are_shown() {
+        let q = |v: &str| vec![("done".to_string(), v.to_string())];
+        for key in DONE {
+            for l in [Locale::En, Locale::Ar] {
+                let shown = done_note(l, &q(key));
+                assert!(
+                    shown.contains("role=\"status\"") && !shown.contains(key),
+                    "{key}"
+                );
+            }
+        }
+        for bad in ["<script>", "Your password was changed", "title", ""] {
+            assert_eq!(done_note(Locale::En, &q(bad)), "", "{bad}");
+        }
     }
 }

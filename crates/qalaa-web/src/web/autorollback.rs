@@ -33,7 +33,7 @@ use super::alerts::{self, FailureAlert, Kind};
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::{Job, refused, run_job};
-use super::html::{alert, esc, field, form, redirect, submit};
+use super::html::{alert, app_done, esc, field, form, submit};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -138,7 +138,7 @@ pub async fn set_post(
                 }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "autorollback_saved")
         }
         Ok(false) => not_found(cx.locale),
         Err(e) => {

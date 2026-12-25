@@ -563,7 +563,7 @@ async fn a_terminal_session_is_recorded_sealed_and_listed() {
     assert!(String::from_utf8(cast).unwrap().contains("file"));
     assert!(terminal::open_recording(&vault, Uuid::new_v4(), &stored).is_err());
     assert!(
-        terminal::list(&pool, 1000)
+        terminal::list(&pool, 1000, None)
             .await
             .unwrap()
             .iter()
