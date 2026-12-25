@@ -960,6 +960,7 @@
   "activity.col.action": "الإجراء",
   "activity.col.resource": "المورد",
   "activity.col.outcome": "النتيجة",
+  "activity.detail": "التفاصيل",
   "activity.outcome.success": "نجح",
   "activity.outcome.denied": "مرفوض",
   "activity.outcome.failure": "فشل",

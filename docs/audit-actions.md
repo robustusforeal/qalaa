@@ -20,7 +20,7 @@ The log is append-only. A database trigger rejects `UPDATE`, `DELETE` and `TRUNC
 
 ## Where you can see and export it
 
-- The **Activity** page lists the rows with filters (outcome, dates, action prefix, actor). Its CSV download has the columns `id`, `at`, `actor_kind`, `actor_id`, `actor_role`, `action`, `resource`, `outcome`. **The `detail` column is never in the CSV.** The download holds every row that matches the filters, however many. Downloading the CSV writes an `activity.export` row.
+- The **Activity** page lists the rows with filters (outcome, dates, action prefix, actor). It shows the username or token name of the actor, and the Owner can open the `detail` of a row. Its CSV download has the columns `id`, `at`, `actor_kind`, `actor_id`, `actor_role`, `action`, `resource`, `outcome`. **The `detail` column is never in the CSV.** The download holds every row that matches the filters, however many. Downloading the CSV writes an `activity.export` row.
 - The daily audit export to the S3 store holds the whole row, including `detail`, as JSON lines in a gzip file that is encrypted before upload. See [backups.md](backups.md#audit-export-and-retention).
 
 ## The actions
