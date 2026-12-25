@@ -12,9 +12,10 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::token::{ct_eq, hash_token, new_token};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store::{self, SessionInfo};
+use tracing::Instrument;
 
 use super::actions;
-use super::common::{audit, parent_page, who};
+use super::common::{REFERENCE, audit, new_reference, parent_page, who};
 use super::html::{BACK, esc, page};
 use super::state::AppState;
 
@@ -441,11 +442,13 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         ip,
         side,
     });
-    let mut resp = if posted {
-        let back = parent_page(req.uri().path());
-        BACK.scope(back, next.run(req)).await
-    } else {
-        next.run(req).await
+    let reference = new_reference();
+    let span = tracing::error_span!("request", reference);
+    let back = posted.then(|| parent_page(req.uri().path()));
+    let answer = REFERENCE.scope(reference, next.run(req).instrument(span));
+    let mut resp = match back {
+        Some(back) => BACK.scope(back, answer).await,
+        None => answer.await,
     };
     if new_csrf_cookie {
         add_cookie(

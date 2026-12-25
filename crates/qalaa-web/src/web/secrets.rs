@@ -21,7 +21,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, empty_section, esc, field, form, form_l, hidden, page, redirect, submit,
+    alert, anchored, app_done, empty_section, esc, field, form, form_l, hidden, page, submit,
     submit_danger, textarea, time,
 };
 use super::state::AppState;
@@ -348,7 +348,7 @@ pub async fn paste_confirm_post(
                 serde_json::json!({ "count": names.len(), "names": names }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "secrets_saved")
         }
         Ok(Imported::Refused(key)) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, key),
         Ok(Imported::NoApp) => not_found(cx.locale),
@@ -380,7 +380,7 @@ async fn apply(st: AppState, cx: Ctx, id: Uuid, action: &str, change: Change) ->
                 serde_json::json!({ "name": name }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "secrets_saved")
         }
         Ok(Edited::Refused(key)) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, key),
         Ok(Edited::NoVar) => refused(&cx, StatusCode::NOT_FOUND, "secrets.no_var"),

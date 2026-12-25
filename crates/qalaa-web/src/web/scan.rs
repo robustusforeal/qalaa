@@ -24,7 +24,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
-use super::html::{alert, esc, form, redirect, submit, time};
+use super::html::{alert, app_done, esc, form, submit, time};
 use super::state::AppState;
 
 /// Findings listed on the page. The rest are counted.
@@ -247,7 +247,7 @@ pub async fn policy_post(
                 serde_json::json!({ "mode": p.mode.as_str(), "threshold": p.threshold.as_str() }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "scan_policy_saved")
         }
         Ok(false) => not_found(cx.locale),
         Err(e) => {

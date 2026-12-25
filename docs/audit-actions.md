@@ -50,6 +50,8 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `2fa.enrol` | A user enrolled a second factor. |
 | `user.invite` | An invitation was created. |
 | `user.invite_accept` | An invitation was accepted. |
+| `2fa.replace` | A user moved to a new authenticator, or was refused. |
+| `2fa.recovery_codes` | A user made new recovery codes, or was refused. |
 | `user.invite_revoke` | The Owner cancelled an unused invitation. |
 | `invite.mail_sent` | The invitation mail was sent. |
 | `invite.mail_failed` | The invitation mail could not be sent. |
@@ -154,7 +156,7 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `preview.settings_set` | The pull request preview settings of an app were changed. See [previews.md](previews.md). |
 | `preview.create` | A preview was created for a pull request. |
 | `preview.redeploy` | A new commit on a pull request queued a rebuild of its preview. |
-| `preview.remove` | A preview was removed because its pull request closed or merged. |
+| `preview.remove` | A preview was removed because its pull request closed or merged, or a user removed it. |
 | `preview.refused` | A preview was not made: the limit was reached, the pull request came from a fork, or the name or address was taken. The row says which. |
 | `registry.add` | A registry login was added. |
 | `registry.remove` | A registry login was removed. |
@@ -192,6 +194,9 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `backup.storage` | The backup storage settings were changed. See [backups.md](backups.md). |
 | `backup.target_add` | A backup target was added. |
 | `backup.target_remove` | A backup target was removed. |
+| `backup.target_edit` | The schedule, retention or drill settings of a backup target were changed. |
+| `backup.target_pause` | A backup target was paused. |
+| `backup.target_resume` | A paused backup target was resumed. |
 | `backup.run` | A backup started. |
 | `backup.finish` | A backup ended. |
 | `backup.prune` | Old backups were pruned. |

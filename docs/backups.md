@@ -27,7 +27,10 @@ audit export (daily)
    never shown again; leave them empty on a later save to keep them. The endpoint must be
    HTTPS, must not resolve to a loopback, link-local or metadata address, is resolved once
    and pinned for the connection, and redirects are not followed. Turn on *path-style*
-   for most self-hosted stores (MinIO and similar).
+   for most self-hosted stores (MinIO and similar). Once backups are stored, changing the
+   endpoint or bucket asks for a confirmation: the old objects stay where they are, restore
+   and download stop working for them unless you copy them (same keys) to the new bucket,
+   and retention no longer deletes their records. Switching back makes them normal again.
 2. **A target** per database or volume: the app, the server, and one of
    * PostgreSQL: container, database, user. Runs `pg_dump -Fc` inside the container, which
      must accept local connections for that user without a password (the default of the
@@ -113,8 +116,7 @@ counts the safety backup like any other, so restore it before newer backups push
 A MySQL restore drill loads the dump into a throwaway `mysql:8.4` container with no network
 (use the source's major version) and counts the rows of the configured table, or the number of
 tables. Write the table name without a database. A target added before drills existed has no
-scheduled drill: use *Drill now*. Removing the target and adding it again also schedules one, but
-removing it deletes its backup history, and the new target does not get it back.
+scheduled drill: turn it on from the target's *Edit* page, or use *Drill now*.
 
 ## Volumes
 

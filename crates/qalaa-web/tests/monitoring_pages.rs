@@ -699,3 +699,35 @@ async fn a_wrong_password_does_not_confirm_and_a_return_address_outside_the_area
     assert_eq!(n, 1, "the failed attempt is audited");
     f.cleanup().await;
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_long_list_of_terminal_sessions_links_to_older_ones() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let f = setup().await;
+    assert!(store::mark_reauth(&f.pool, &f.id_hash).await.unwrap());
+    // 201 sessions, the oldest of which only the second page shows.
+    sqlx::query("DELETE FROM terminal_sessions")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO terminal_sessions (id, user_id, username, server_name, container, ip, started_at)
+         SELECT gen_random_uuid(), NULL, 'u', 's', 'box-' || n, '203.0.113.9',
+                now() - make_interval(mins => n)
+           FROM generate_series(1, 201) n",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let (s, html) = f.get(Role::Owner, "/terminal-sessions").await;
+    assert_eq!(s, StatusCode::OK, "{html}");
+    assert!(html.contains("box-200<") && !html.contains("box-201<"));
+    let at = html.find("/terminal-sessions?before=").expect("older link");
+    let older: String = html[at..].chars().take_while(|c| *c != '"').collect();
+    let (s, html) = f.get(Role::Owner, &older).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains("box-201<") && !html.contains("box-200<"));
+    assert!(!html.contains("?before="));
+    f.cleanup().await;
+}

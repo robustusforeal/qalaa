@@ -55,7 +55,7 @@ and the proxy, which logs only errors unless `RUST_LOG` is set:
 
 ## Rotating the sealing key
 
-Rotate when the key may have been seen by someone it should not. The panel must be stopped while you do it. Put the new key (base64 of 32 random bytes) in a file, and the current key in another file.
+Rotate when the key may have been seen by someone it should not. The panel must be stopped while you do it. A rotation is refused while a panel is connected to the database, and so is a second panel on the same database. Put the new key (base64 of 32 random bytes) in a file, and the current key in another file.
 
 1. Stop the panel.
 2. Check: `qalaa-web rotate-key --old-file /root/old.key --new-file /root/new.key --check`. It opens every sealed row, prints the count per table and column, and writes nothing. If any row does not open, it stops and names the table and column, never a value.

@@ -71,6 +71,7 @@ const OPEN_TREES: &[&str] = &[
     "/settings/tokens",
     "/settings/sessions",
     "/settings/password",
+    "/settings/2fa",
     "/settings/language",
     "/invite",
     "/login",

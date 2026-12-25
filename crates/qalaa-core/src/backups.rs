@@ -128,6 +128,18 @@ pub async fn save_storage(
     let secret = pick(s.secret_key, existing.as_ref().map(|e| &e.secret_key))?;
     let access_enc = vault.seal(access.as_bytes(), &aad("access"))?;
     let secret_enc = vault.seal(secret.as_bytes(), &aad("secret"))?;
+    let mut tx = pool.begin().await?;
+    // Changing the endpoint or bucket leaves the stored objects behind. Remember where
+    // they are, so retention does not delete their rows against the new store.
+    sqlx::query(
+        "UPDATE backups b SET store = s.endpoint || ' ' || s.bucket FROM backup_storage s
+          WHERE b.store IS NULL AND b.object_key IS NOT NULL
+            AND (s.endpoint <> $1 OR s.bucket <> $2)",
+    )
+    .bind(s.endpoint)
+    .bind(s.bucket)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO backup_storage
              (singleton, endpoint, region, bucket, path_style, access_key_enc, secret_key_enc, object_lock_days)
@@ -145,9 +157,17 @@ pub async fn save_storage(
     .bind(access_enc)
     .bind(secret_enc)
     .bind(s.object_lock_days.map(|d| i32::try_from(d).unwrap_or(i32::MAX)))
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
+}
+
+/// Backups that have an object in some store.
+pub async fn stored_backups(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT count(*) FROM backups WHERE object_key IS NOT NULL")
+        .fetch_one(pool)
+        .await
 }
 
 // ---- targets ---------------------------------------------------------------
@@ -408,16 +428,62 @@ pub async fn delete_target(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error>
         == 1)
 }
 
-pub async fn set_enabled(pool: &PgPool, id: Uuid, on: bool) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query("UPDATE backup_targets SET enabled = $2 WHERE id = $1")
-            .bind(id)
-            .bind(on)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            == 1,
+/// Pauses or resumes. A resumed target next runs at `next_run`; a running one keeps its
+/// own time.
+pub async fn set_enabled(
+    pool: &PgPool,
+    id: Uuid,
+    on: bool,
+    next_run: i64,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE backup_targets SET enabled = $2,
+                next_run_at = CASE WHEN $2 AND NOT enabled
+                                   THEN to_timestamp($3::double precision) ELSE next_run_at END
+          WHERE id = $1",
     )
+    .bind(id)
+    .bind(on)
+    .bind(next_run as f64)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Saves the schedule, retention and drill settings of a target. The source and the
+/// history stay. The next drill moves only if its interval changed.
+pub async fn update_target(
+    pool: &PgPool,
+    id: Uuid,
+    t: &NewTarget,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let i = &t.input;
+    Ok(sqlx::query(
+        "UPDATE backup_targets SET frequency = $2, at_hour = $3, at_minute = $4, retention = $5,
+                next_run_at = to_timestamp($6::double precision), drill_enabled = $7,
+                next_drill_at = CASE WHEN drill_every_days <> $8
+                                     THEN to_timestamp($9::double precision) ELSE next_drill_at END,
+                drill_every_days = $8, drill_server_id = $10, drill_image = $11, drill_table = $12
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(t.schedule.frequency.as_str())
+    .bind(i16::from(t.schedule.hour))
+    .bind(i16::from(t.schedule.minute))
+    .bind(i32::try_from(t.retention).unwrap_or(i32::MAX))
+    .bind(t.schedule.next_after(now) as f64)
+    .bind(i.drill_enabled)
+    .bind(i32::try_from(t.drill_every_days).unwrap_or(i32::MAX))
+    .bind(next_drill_after(now, t.drill_every_days) as f64)
+    .bind(i.drill_server_id)
+    .bind(&i.drill_image)
+    .bind(empty_none(&i.drill_table))
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 /// Binds every encrypted frame of a backup to the backup it belongs to.
@@ -647,11 +713,20 @@ pub async fn get_backup(pool: &PgPool, id: Uuid) -> Result<Option<BackupRow>, sq
     .transpose()
 }
 
-pub async fn list_backups(pool: &PgPool, limit: i64) -> Result<Vec<BackupRow>, sqlx::Error> {
+/// The newest backups first; with `before`, only those older than that one.
+pub async fn list_backups(
+    pool: &PgPool,
+    limit: i64,
+    before: Option<Uuid>,
+) -> Result<Vec<BackupRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {BACKUP_COLS} {BACKUP_FROM} ORDER BY b.created_at DESC LIMIT $1"
+        "SELECT {BACKUP_COLS} {BACKUP_FROM}
+          WHERE $2::uuid IS NULL
+             OR (b.created_at, b.id) < (SELECT created_at, id FROM backups WHERE id = $2)
+          ORDER BY b.created_at DESC, b.id DESC LIMIT $1"
     )))
     .bind(limit)
+    .bind(before)
     .fetch_all(pool)
     .await?
     .iter()
@@ -883,7 +958,8 @@ pub async fn retention_candidates(
         "SELECT id, status = 'succeeded' AS ok, object_key,
                 extract(epoch from finished_at)::bigint AS finished
            FROM backups WHERE target_id = $1 AND status IN ('succeeded', 'failed')
-            AND finished_at IS NOT NULL",
+            AND finished_at IS NOT NULL
+            AND (store IS NULL OR store = (SELECT endpoint || ' ' || bucket FROM backup_storage))",
     )
     .bind(target)
     .fetch_all(pool)

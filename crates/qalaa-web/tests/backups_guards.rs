@@ -76,6 +76,12 @@ fn writes(id: Uuid) -> Vec<(String, String)> {
         (format!("/backups/targets/{id}/run"), String::new()),
         (format!("/backups/targets/{id}/drill"), String::new()),
         (format!("/backups/targets/{id}/remove"), String::new()),
+        (format!("/backups/targets/{id}/pause"), String::new()),
+        (format!("/backups/targets/{id}/resume"), String::new()),
+        (
+            format!("/backups/targets/{id}/edit"),
+            "frequency=daily&retention=7".to_owned(),
+        ),
         (
             "/backups/storage".into(),
             "endpoint=https://s3.example.org&region=us-east-1&bucket=qalaa".into(),

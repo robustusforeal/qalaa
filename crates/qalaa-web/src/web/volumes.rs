@@ -26,7 +26,7 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, esc, field, field_err, form, hidden, page, redirect, submit, submit_danger,
+    alert, app_done, esc, field, field_err, form, hidden, page, redirect, submit, submit_danger,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -216,7 +216,7 @@ pub async fn add_post(
                 serde_json::json!({ "name": name, "path": path }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "volume_added")
         }
         Ok(AddOutcome::Taken) => {
             refused_add(&cx, StatusCode::CONFLICT, id, &f, "volumes.conflict.taken")
@@ -268,7 +268,7 @@ pub async fn remove_post(
                 serde_json::json!({ "name": name }),
             )
             .await;
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "volume_removed")
         }
         Ok(false) => not_found(cx.locale),
         Err(e) => {

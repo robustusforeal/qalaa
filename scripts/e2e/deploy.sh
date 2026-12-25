@@ -190,6 +190,7 @@ server="$(grep -oE '<option value="[0-9a-f-]{36}"' "$work/page" | head -n 1 | cu
 post /apps/new 303 "name=whoami" "server=$server" "repo=traefik/whoami" "digest=$digest" \
   "port=80" "health=$health" "env=" "template=whoami"
 app="${location#"$panel"}"
+app="${app%%\?*}" # drop ?done=..., which only picks the status line
 case "$app" in
   /apps/*) ;;
   *) fail "creating the app redirected to '$location'" ;;

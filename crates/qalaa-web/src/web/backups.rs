@@ -31,8 +31,8 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
-    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, page, redirect,
-    submit, submit_danger, submit_quiet, time,
+    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, latest_note, page,
+    redirect, submit, submit_danger, submit_quiet, time,
 };
 use super::s3::S3Store;
 use super::state::AppState;
@@ -119,6 +119,8 @@ struct View<'a> {
     can_restore: bool,
     /// The kind whose fields the add-target form draws.
     kind: &'static str,
+    /// Set on an "older" page: the backups listed are those older than this one.
+    before: Option<Uuid>,
 }
 
 async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
@@ -126,7 +128,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     let loaded = tokio::try_join!(
         backups::get_storage(&st.pool),
         backups::list_targets(&st.pool),
-        backups::list_backups(&st.pool, LIST_BACKUPS),
+        backups::list_backups(&st.pool, LIST_BACKUPS, v.before),
         backups::list_drills(&st.pool, LIST_DRILLS),
         backups::last_success_times(&st.pool),
         qalaa_core::apps::list_apps(&st.pool),
@@ -183,7 +185,14 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                         form(&format!("/backups/targets/{}/{path}", tg.id), &cx.csrf, &button)
                     };
                     format!(
-                        "{}{}{}",
+                        "<a href=\"/backups/targets/{}/edit\">{}</a>{}{}{}{}",
+                        tg.id,
+                        esc(&t(l, "backups.edit")),
+                        if tg.enabled {
+                            one("pause", submit_quiet(l, "backups.pause"))
+                        } else {
+                            one("resume", submit_quiet(l, "backups.resume"))
+                        },
                         one("run", submit_quiet(l, "backups.run_now")),
                         one("drill", submit_quiet(l, "backups.drill_now")),
                         one("remove", submit_danger(l, "backups.remove")),
@@ -196,7 +205,11 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                     esc(&tg.app_name),
                     esc(&tg.name),
                     esc(&kind_text(l, tg)),
-                    esc(&schedule_text(l, tg)),
+                    esc(&if tg.enabled {
+                        schedule_text(l, tg)
+                    } else {
+                        format!("{} ({})", schedule_text(l, tg), t(l, "backups.paused"))
+                    }),
                     tg.retention,
                     esc(&when_opt(times.0)),
                     esc(&when_opt(times.1)),
@@ -222,8 +235,18 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     let restorable: Vec<Uuid> = targets.iter().map(|tg| tg.id).collect();
     let to_targets = v.can_manage && !targets.is_empty();
     body.push_str(&backups_table(v, &recent, &restorable, to_targets));
+    if let Some(last) = recent.last()
+        && i64::try_from(recent.len()).is_ok_and(|n| n == LIST_BACKUPS)
+    {
+        body.push_str(&format!(
+            "<p><a href=\"/backups?before={}\">{}</a></p>",
+            last.id,
+            esc(&t(l, "list.older"))
+        ));
+    }
     body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
     body.push_str(&drills_table(l, &drills, to_targets));
+    body.push_str(&latest_note(l, drills.len(), LIST_DRILLS));
     page(l, status, "backups.title", &nav(cx), &body)
 }
 
@@ -384,7 +407,15 @@ fn source_fields(l: Locale, kind: &str) -> String {
     out
 }
 
-fn schedule_fields(l: Locale) -> String {
+pub(super) fn schedule_fields(l: Locale, tg: Option<&Target>) -> String {
+    let (freq, hour, minute, retention) = tg.map_or(("daily", 3, 0, 7), |t| {
+        (
+            t.schedule.frequency.as_str(),
+            t.schedule.hour,
+            t.schedule.minute,
+            t.retention,
+        )
+    });
     let freqs: Vec<(String, String)> = ["daily", "hourly"]
         .iter()
         .map(|k| ((*k).to_owned(), t(l, &format!("backups.freq.{k}"))))
@@ -393,14 +424,14 @@ fn schedule_fields(l: Locale) -> String {
         labelled(
             l,
             "backups.field.frequency",
-            &select("frequency", &freqs, "daily"),
+            &select("frequency", &freqs, freq),
         ),
         field(
             l,
             "backups.field.hour",
             "hour",
             "number",
-            "3",
+            &hour.to_string(),
             "min=\"0\" max=\"23\"",
         ),
         field(
@@ -408,7 +439,7 @@ fn schedule_fields(l: Locale) -> String {
             "backups.field.minute",
             "minute",
             "number",
-            "0",
+            &minute.to_string(),
             "min=\"0\" max=\"59\"",
         ),
         field(
@@ -416,7 +447,7 @@ fn schedule_fields(l: Locale) -> String {
             "backups.field.retention",
             "retention",
             "number",
-            "7",
+            &retention.to_string(),
             "min=\"1\" max=\"365\" required",
         ),
     ]
@@ -427,11 +458,24 @@ fn drill_image_of(kind: &str) -> &'static str {
     Kind::parse(kind).unwrap_or(Kind::Postgres).drill_image()
 }
 
-fn drill_fields(l: Locale, drill_srv: &[(String, String)], kind: &str) -> String {
+pub(super) fn drill_fields(
+    l: Locale,
+    drill_srv: &[(String, String)],
+    tg: Option<&Target>,
+    kind: &str,
+) -> String {
+    let checked = if tg.is_none_or(|t| t.drill_enabled) {
+        " checked"
+    } else {
+        ""
+    };
+    let server = tg
+        .and_then(|t| t.drill_server_id)
+        .map_or_else(String::new, |s| s.to_string());
     let ltr = "dir=\"ltr\"";
     [
         format!(
-            "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\" checked> {}</label></p>",
+            "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\"{checked}> {}</label></p>",
             esc(&t(l, "backups.field.drill_enabled"))
         ),
         field(
@@ -439,16 +483,19 @@ fn drill_fields(l: Locale, drill_srv: &[(String, String)], kind: &str) -> String
             "backups.field.drill_days",
             "drill_every_days",
             "number",
-            "7",
+            &tg.map_or(7, |t| t.drill_every_days).to_string(),
             "min=\"1\" max=\"90\"",
         ),
-        labelled(l, "backups.field.drill_server", &select("drill_server", drill_srv, "")),
+        labelled(l, "backups.field.drill_server", &select("drill_server", drill_srv, &server)),
         field(
             l,
             "backups.field.drill_image",
             "drill_image",
             "text",
-            drill_image_of(kind),
+            // An older MySQL target holds the column default, which the worker replaces.
+            tg.map(|t| t.drill_image.as_str())
+                .filter(|i| kind != "mysql" || !i.starts_with("postgres:"))
+                .unwrap_or(drill_image_of(kind)),
             &format!("maxlength=\"200\" {ltr}"),
         ),
         field(
@@ -456,7 +503,7 @@ fn drill_fields(l: Locale, drill_srv: &[(String, String)], kind: &str) -> String
             "backups.field.drill_table",
             "drill_table",
             "text",
-            "",
+            tg.and_then(|t| t.drill_table.as_deref()).unwrap_or(""),
             &format!("maxlength=\"127\" {ltr}"),
         ),
     ]
@@ -515,11 +562,11 @@ fn target_form(
         ]
         .concat(),
     );
-    let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l));
+    let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l, None));
     let drill = fieldset(
         l,
         "backups.legend.drill",
-        &drill_fields(l, &drill_srv, kind),
+        &drill_fields(l, &drill_srv, None, kind),
     );
     let inner = format!("{target}{schedule}{drill}{}", submit(l, "backups.add"));
     anchored(
@@ -542,6 +589,7 @@ async fn view_for<'a>(st: &'a AppState, cx: &'a Ctx, action: Action) -> Result<V
         can_download: policy::allowed(a.info.role, Action::DownloadBackups),
         can_restore: policy::allowed(a.info.role, Action::RestoreBackups),
         kind: KINDS[0],
+        before: None,
     })
 }
 
@@ -553,6 +601,7 @@ pub async fn get(
     match view_for(&st, &cx, Action::ViewBackups).await {
         Ok(mut v) => {
             v.kind = known_kind(q.get("kind").map_or("", String::as_str));
+            v.before = q.get("before").and_then(|b| b.parse().ok());
             render(&v, StatusCode::OK, None).await
         }
         Err(r) => r,
@@ -828,6 +877,8 @@ pub struct StorageForm {
     access_key: String,
     #[serde(default)]
     secret_key: String,
+    #[serde(default)]
+    move_ack: Option<String>,
 }
 
 fn valid_host_part(s: &str) -> bool {
@@ -874,10 +925,29 @@ pub async fn storage_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     storage_page(&v, StatusCode::OK, None).await
 }
 
+/// Shown while there are backups that a change of endpoint or bucket would leave behind.
+fn move_warning(l: Locale, stored: i64) -> String {
+    if stored == 0 {
+        return String::new();
+    }
+    format!(
+        "<p>{}</p><p><label><input type=\"checkbox\" name=\"move_ack\" value=\"1\"> {}</label></p>",
+        esc(&t(l, "backups.storage.move_warning")),
+        esc(&t(l, "backups.storage.move_ack")),
+    )
+}
+
 async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
     let (st, cx, l) = (v.st, v.cx, v.cx.locale);
     let s = match backups::get_storage(&st.pool).await {
         Ok(s) => s,
+        Err(e) => {
+            tracing::error!("storage page: {e}");
+            return internal(l);
+        }
+    };
+    let stored = match backups::stored_backups(&st.pool).await {
+        Ok(n) => n,
         Err(e) => {
             tracing::error!("storage page: {e}");
             return internal(l);
@@ -967,6 +1037,7 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "",
                 &format!("maxlength=\"256\" autocomplete=\"new-password\" {ltr}")
             ),
+            move_warning(l, stored),
             submit(l, "backups.storage.save"),
         ]
         .concat();
@@ -1021,6 +1092,26 @@ pub async fn storage_post(
             &v,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("backups.invalid.storage"),
+        )
+        .await;
+    }
+    let moved = match (
+        backups::get_storage(&st.pool).await,
+        backups::stored_backups(&st.pool).await,
+    ) {
+        (Ok(old), Ok(n)) => {
+            n > 0 && old.is_some_and(|o| o.endpoint != endpoint || o.bucket != f.bucket.trim())
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!("save backup storage: {e}");
+            return internal(cx.locale);
+        }
+    };
+    if moved && f.move_ack.is_none() {
+        return storage_page(
+            &v,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("backups.storage.move_required"),
         )
         .await;
     }

@@ -84,3 +84,23 @@ test('a perpetually running deployment stops at the deadline', async () => {
   );
   assert.equal(clock, 3000);
 });
+
+test('rides out two failed status requests in a row, not three, and never a 4xx', async () => {
+  const id = '11111111-2222-3333-4444-555555555555';
+  const config = { url: 'https://panel.example', token: 'qlk_x', app: id, digest: `sha256:${'a'.repeat(64)}`, timeout: 600 };
+  const answer = (body, status = 200) => ({ ok: status < 300, status, json: async () => body });
+  const script = (...polls) => {
+    let calls = 0;
+    return async (_url, options) => {
+      if (options.method === 'POST') return answer({ deployment: { id } });
+      const next = polls[Math.min(calls++, polls.length - 1)];
+      if (next === 'down') throw new TypeError('fetch failed');
+      if (typeof next === 'number') return answer({}, next);
+      return answer({ deployment: { status: next } });
+    };
+  };
+  const go = (...polls) => run(config, script(...polls), async () => {});
+  await go(502, 'down', 'running', 502, 502, 'succeeded');
+  await assert.rejects(go(502, 'down', 503, 'succeeded'), /HTTP 503/);
+  await assert.rejects(go(401, 'succeeded'), /HTTP 401/);
+});

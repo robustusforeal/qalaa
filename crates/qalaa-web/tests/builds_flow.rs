@@ -12,6 +12,7 @@ use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::builds::{self, BuildFinish, Enqueued};
 use qalaa_core::hook::signature_header;
 use qalaa_core::i18n::Locale;
+use qalaa_core::proxy_store;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
 use qalaa_core::{db, previews, secret::Secret, volumes_store};
@@ -572,6 +573,43 @@ async fn a_second_preview_on_a_busy_builder_is_refused() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_unverified_domain_is_verified_once_its_dns_points_at_the_server() {
+    let f = setup().await;
+    // `localhost` resolves to the server's address; the other name never resolves.
+    sqlx::query("UPDATE servers SET host = '127.0.0.1' WHERE id = $1")
+        .bind(f.server)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM domains WHERE hostname = 'localhost'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (good, bad) = (Uuid::new_v4(), Uuid::new_v4());
+    let missing = format!("{}.invalid", bad.simple());
+    for (id, host) in [(good, "localhost"), (bad, missing.as_str())] {
+        let added = proxy_store::add_domain(&f.pool, id, f.app, host)
+            .await
+            .unwrap();
+        assert_eq!(added, proxy_store::AddDomain::Added);
+    }
+
+    qalaa_web::web::DomainRecheck::default().pass(&f.st).await;
+
+    let (pool, app) = (&f.pool, f.app);
+    let verified = |id| async move {
+        proxy_store::get_domain(pool, app, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .verified
+    };
+    assert!(verified(good).await);
+    assert!(!verified(bad).await);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn an_app_with_a_preview_cannot_be_deleted() {
     let f = setup().await;
     f.configure("main").await;
@@ -650,4 +688,64 @@ async fn an_app_with_a_preview_cannot_be_deleted() {
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_close_during_a_running_deploy_is_retried_until_the_preview_is_gone() {
+    let f = setup().await;
+    f.configure("main").await;
+    let config = previews::parse_settings(true, "app.example.com", "3", false, "").unwrap();
+    assert!(
+        previews::save_config(&f.pool, f.app, &config)
+            .await
+            .unwrap()
+    );
+    let preview = Uuid::new_v4();
+    let env = apps::seal_env(&f.st.vault, preview, &[]).unwrap();
+    let name = format!("{}-pr-7", f.name);
+    let new = previews::NewPreview {
+        app_id: preview,
+        domain_id: Uuid::new_v4(),
+        parent: f.app,
+        name: &name,
+        number: 7,
+        host: &format!("pr-7.{}.example.com", preview.simple()),
+        sha: SHA,
+        branch: "feature",
+        fetch_ref: "refs/pull/7/head",
+        fork: false,
+        env_enc: &env,
+        deploy_key_enc: None,
+    };
+    let created = previews::create(&f.pool, &new).await.unwrap();
+    assert!(matches!(created, previews::Created::Done));
+    let dep = apps::begin_deployment(&f.pool, preview, DIGEST, "running-deploy", Uuid::nil())
+        .await
+        .unwrap();
+    let apps::Begin::Started(dep) = dep else {
+        panic!("the deploy starts");
+    };
+
+    let body = r#"{"action":"closed","number":7,"pull_request":{"head":{"repo":{"full_name":"acme/web"}},"base":{"repo":{"full_name":"acme/web"}}}}"#;
+    let status = f
+        .hook("pull_request", "close-7", body, Some(&f.secret))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let row = previews::get_by_pr(&f.pool, f.app, 7).await.unwrap();
+    assert!(row.is_some_and(|p| p.closing), "kept and marked");
+
+    sqlx::query("UPDATE deployments SET status = 'failed' WHERE id = $1")
+        .bind(dep)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    qalaa_web::web::remove_closing_previews(&f.st).await;
+    assert!(
+        previews::get_by_pr(&f.pool, f.app, 7)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(apps::get_app(&f.pool, preview).await.unwrap().is_none());
 }

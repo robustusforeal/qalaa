@@ -712,3 +712,112 @@ async fn a_restore_and_a_deploy_or_restart_of_one_app_never_overlap() {
         apps::Begin::Started(_)
     ));
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn retention_leaves_the_backups_of_another_store_alone() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    sqlx::query("DELETE FROM backup_storage")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let vault = random_vault();
+    let key = random_text();
+    let store = |bucket: &'static str| NewStorage {
+        endpoint: "https://s3.example.com",
+        region: "us-east-1",
+        bucket,
+        path_style: true,
+        object_lock_days: None,
+        access_key: &key,
+        secret_key: &key,
+    };
+    backups::save_storage(&pool, &vault, &store("first"))
+        .await
+        .unwrap();
+    let target = new_target(&pool, 1_800_000_000).await;
+    for i in 0..3 {
+        sqlx::query(
+            "INSERT INTO backups (id, target_id, status, trigger, object_key, finished_at)
+             VALUES ($1, $2, 'succeeded', 'manual', $3, now() - make_interval(hours => $4))",
+        )
+        .bind(Uuid::new_v4())
+        .bind(target)
+        .bind(format!("backups/k/{i}.qbk"))
+        .bind(10 - i)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let victims = || async {
+        backups::retention_candidates(&pool, target, 1)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(victims().await, 2);
+    backups::save_storage(&pool, &vault, &store("second"))
+        .await
+        .unwrap();
+    assert_eq!(victims().await, 0);
+    backups::save_storage(&pool, &vault, &store("first"))
+        .await
+        .unwrap();
+    assert_eq!(victims().await, 2);
+    sqlx::query("DELETE FROM backup_storage")
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_target_is_edited_paused_and_resumed_without_losing_its_history() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let now = 1_800_000_000;
+    let target = new_target(&pool, now).await;
+    assert!(
+        backups::enqueue_backup_now(&pool, target, Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+    let before = backups::get_target(&pool, target).await.unwrap().unwrap();
+    let mut changed = input(before.app_id, before.server_id, "main");
+    changed.retention = "30".into();
+    changed.hour = "5".into();
+    let changed = validate_target(&changed).unwrap();
+    assert!(
+        backups::update_target(&pool, target, &changed, now)
+            .await
+            .unwrap()
+    );
+    let after = backups::get_target(&pool, target).await.unwrap().unwrap();
+    assert_eq!((after.retention, after.schedule.hour), (30, 5));
+    assert_eq!(after.next_drill_at, before.next_drill_at);
+    assert_eq!(count(&pool, BACKUPS_OF, target).await, 1);
+
+    // Paused: nothing is queued however late it is. Resumed: it waits for its next time.
+    let late = now + 30 * 86_400;
+    assert!(
+        backups::set_enabled(&pool, target, false, late)
+            .await
+            .unwrap()
+    );
+    assert_eq!(backups::enqueue_due_backups(&pool, late).await.unwrap(), 0);
+    let next = after.schedule.next_after(late);
+    assert!(
+        backups::set_enabled(&pool, target, true, next)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        backups::get_target(&pool, target)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_run_at,
+        next
+    );
+}

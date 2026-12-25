@@ -11,6 +11,7 @@ mod apps;
 mod audit_export;
 mod auth;
 mod autorollback;
+mod backup_edit;
 mod backup_worker;
 mod backups;
 mod build_worker;
@@ -25,6 +26,7 @@ mod demo;
 mod deploy;
 mod dns;
 mod dns_http;
+mod domain_recheck;
 mod domains;
 mod health;
 mod healthz;
@@ -77,6 +79,7 @@ mod status;
 mod templates;
 mod terminal;
 mod tokens;
+mod two_factor;
 mod update;
 mod usage;
 mod users;
@@ -174,6 +177,10 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
         .route("/apps/{id}/previews", get(previews::get))
         .route(
+            "/apps/{id}/previews/{number}/remove",
+            post(previews::remove_post),
+        )
+        .route(
             "/apps/{id}/previews/settings",
             post(previews::settings_post),
         )
@@ -183,6 +190,15 @@ pub fn routes() -> Router<AppState> {
             get(backups::storage_get).post(backups::storage_post),
         )
         .route("/backups/targets", post(backups::add_post))
+        .route(
+            "/backups/targets/{id}/edit",
+            get(backup_edit::get).post(backup_edit::post),
+        )
+        .route("/backups/targets/{id}/pause", post(backup_edit::pause_post))
+        .route(
+            "/backups/targets/{id}/resume",
+            post(backup_edit::resume_post),
+        )
         .route("/backups/targets/{id}/run", post(backups::run_post))
         .route("/backups/targets/{id}/drill", post(backups::drill_post))
         .route("/backups/targets/{id}/remove", post(backups::remove_post))
@@ -403,6 +419,8 @@ pub fn routes() -> Router<AppState> {
             get(tokens::get).post(tokens::create_post),
         )
         .route("/settings/tokens/{id}/revoke", post(tokens::revoke_post))
+        .route("/settings/2fa", get(two_factor::get).post(two_factor::post))
+        .route("/settings/2fa/confirm", post(two_factor::confirm_post))
         .route("/settings/sessions", get(sessions::get))
         .route(
             "/settings/sessions/end-others",
@@ -466,8 +484,16 @@ pub fn app(state: AppState) -> Router {
     router
 }
 
+pub use domain_recheck::Recheck as DomainRecheck;
+/// One pass over the previews whose removal did not finish. The build worker starts the
+/// loop that repeats it.
+pub async fn remove_closing_previews(state: &AppState) {
+    previews::remove_closing(state).await;
+}
+
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
+    tokio::spawn(previews::retry_removals(state.clone()));
     build_worker::start(state).await
 }
 
@@ -503,6 +529,8 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
             "{stale} terminal session(s) were interrupted by the last stop and are closed"
         );
     }
+    autorollback::resume(&state).await?;
+    tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);
     Ok(())
 }

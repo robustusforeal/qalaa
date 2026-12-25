@@ -17,6 +17,7 @@ Adding and changing a domain needs the Owner or Admin role (`ManageApps`, see [r
 2. Type the name in the field "Domain name, for example app.example.com" and press **Add a domain**.
 3. The panel checks the name. It must be a DNS name in lower case with at least two labels. An IP address is refused ("The domain name is not valid..."). A name that another app already uses is refused ("This domain is already in use").
 4. The panel then looks up the domain and the server host. If they share at least one address, the domain becomes **Verified**. If not, it stays **Not verified**. The check only does DNS lookups. It opens no connection to either side.
+The panel checks a domain that is not verified again by itself: after 1 minute, then with a doubling gap up to 1 hour, for 2 days after it was added. **Check DNS** works at any time.
 5. When the domain is verified, the panel writes the proxy config to the server. A domain that is not verified is not routed.
 
 If DNS was not ready, fix the record and press **Check DNS** next to the domain. A mismatch shows "The domain does not point to this server yet. Update its DNS record and check again."
@@ -63,7 +64,7 @@ On the app page, **Maintenance mode** switches on a page that answers every visi
 Open the domain's **Access control** row to set:
 
 - **Allowed addresses**: one address or range per line (IPv4 or IPv6, at most 100 entries). Empty means everyone. Any bad line refuses the whole list.
-- **Basic auth**: a user name (1 to 64 letters, digits or `. _ @ -`) and a password of 12 to 256 characters. Only an Argon2 hash is stored.
+- **Basic auth**: a user name (1 to 64 letters, digits or `. _ @ -`) and a password of 12 to 256 characters. Only an Argon2 hash is stored. A new or changed user name needs a new password with it.
 
 The proxy applies the checks in this order, and a denied client never costs a password hash:
 

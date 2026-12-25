@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::i18n::Locale;
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord, Stage};
 use qalaa_core::terminal::{self, Deny, NewSession, Progress, Recorder, Stream};
@@ -486,6 +487,17 @@ impl Why {
     }
 }
 
+/// The catalog text of a stored end reason; a code this panel does not know is shown as is.
+fn reason_text(l: Locale, code: &str) -> String {
+    match code {
+        "ended" | "ssh_failed" | "client_closed" | "idle_timeout" | "max_duration"
+        | "session_ended" | "interrupted" => {
+            qalaa_core::i18n::t(l, &format!("terminal.reason.{code}"))
+        }
+        _ => code.to_owned(),
+    }
+}
+
 /// Whether the browser session behind the terminal is still a full Owner session. A
 /// failed check counts as no: a terminal is never kept open on a guess.
 async fn still_owner(st: &AppState, id_hash: &[u8; 32]) -> bool {
@@ -701,12 +713,23 @@ fn duration_text(started: i64, ended: Option<i64>) -> String {
     ended.map_or_else(|| "-".to_owned(), |e| format!("{}s", (e - started).max(0)))
 }
 
-pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
+const SESSIONS_PAGE: i64 = 200;
+
+#[derive(Deserialize, Default)]
+pub struct SessionsQuery {
+    before: Option<Uuid>,
+}
+
+pub async fn sessions_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Query(q): Query<SessionsQuery>,
+) -> Response {
     if let Err(r) = gate(&st, &cx, "/terminal-sessions").await {
         return r;
     }
     let l = cx.locale;
-    let rows = match terminal::list(&st.pool, 200).await {
+    let rows = match terminal::list(&st.pool, SESSIONS_PAGE, q.before).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!("terminal sessions not listed: {e}");
@@ -762,10 +785,19 @@ pub async fn sessions_get(State(st): State<AppState>, Extension(cx): Extension<C
                 esc(&r.container),
                 esc(&r.ip),
                 esc(&duration_text(r.started_at, r.ended_at)),
-                esc(r.end_reason.as_deref().unwrap_or("-")),
+                esc(&r.end_reason.as_deref().map_or_else(|| "-".to_owned(), |c| reason_text(l, c))),
             ));
         }
         body.push_str("</table>");
+        if let Some(last) = rows.last()
+            && i64::try_from(rows.len()).is_ok_and(|n| n == SESSIONS_PAGE)
+        {
+            body.push_str(&format!(
+                "<p><a href=\"/terminal-sessions?before={}\">{}</a></p>",
+                last.id,
+                esc(&t(l, "list.older"))
+            ));
+        }
     }
     page(l, StatusCode::OK, "terminal.sessions", &nav(&cx), &body)
 }
@@ -1033,5 +1065,12 @@ mod tests {
         ];
         let set: std::collections::BTreeSet<_> = all.iter().map(|w| w.code()).collect();
         assert_eq!(set.len(), all.len());
+        for code in all.iter().map(|w| w.code()).chain(["interrupted"]) {
+            for l in Locale::ALL {
+                let text = reason_text(l, code);
+                assert!(text != code && !text.contains('.'), "{code}: {text}");
+            }
+        }
+        assert_eq!(reason_text(Locale::En, "new_code"), "new_code");
     }
 }

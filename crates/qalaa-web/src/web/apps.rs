@@ -28,8 +28,8 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{
-    alert, empty_state, err_if, esc, field, field_err, form, hidden, page, redirect, submit,
-    textarea, time,
+    alert, app_done, done_note, empty_state, err_if, esc, field, field_err, form, hidden,
+    latest_note, page, redirect, submit, textarea, time,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -568,7 +568,7 @@ pub async fn new_post(
             if let Err(e) = app_env::record_names(&st.pool, id, &keys).await {
                 tracing::error!("env names of app {id} not recorded: {e}");
             }
-            redirect(&format!("/apps/{id}"))
+            app_done(id, "app_created")
         }
         Ok(CreateOutcome::DuplicateName) => {
             again(StatusCode::CONFLICT, "apps.invalid.duplicate").await
@@ -790,6 +790,7 @@ pub async fn detail_get(
             esc(&t(l, "apps.col.result")),
         )
     };
+    let hist = hist + &latest_note(l, history.len(), HISTORY);
     let domains = super::domains::section(&st, &cx, &app, can_manage).await;
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
     let restart = super::restart::section(&cx, &app, can_manage);
@@ -817,8 +818,9 @@ pub async fn detail_get(
         app.id,
         esc(&t(l, "usage.link")),
     );
+    let done = done_note(l, &cx.side.query);
     let body = format!(
-        "<h2>{}</h2><p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{rollout}{restart}{gate}{rollback}{auto_rollback}{scan_rule}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
+        "<h2>{}</h2>{done}<p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{rollout}{restart}{gate}{rollback}{auto_rollback}{scan_rule}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),
