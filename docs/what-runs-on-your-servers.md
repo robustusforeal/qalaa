@@ -29,6 +29,7 @@ The commands are built in [`crates/qalaa-ssh/src`](../crates/qalaa-ssh/src): `cm
 
 | Purpose | Commands |
 |---------|----------|
+| Install from a template | `docker buildx imagetools inspect REPO:TAG` to read the digest of the template's pinned tag. A server without buildx runs `docker pull REPO:TAG`, then `docker image inspect`. Only when the digest field is left empty. |
 | Deploy | `docker pull REPO@sha256:...`, then `docker network create qalaa` if it is missing, then `docker run -d --name NAME --network qalaa --restart unless-stopped [--memory ..] [--cpus ..] --label qalaa.managed=true --env-file ... IMAGE` |
 | Switch | The proxy routes are written (see files below). Then the old container is stopped with `docker stop -t 30` and removed with `docker rm -f`. |
 | Failed deploy | The new container's logs are read, then the new container is removed with `docker rm -f NAME`. The old container is not touched. |

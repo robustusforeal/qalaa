@@ -28,6 +28,7 @@ use super::html::{
     alert, empty_state, err_if, esc, field, field_err, form, hidden, page, redirect, submit,
     textarea,
 };
+use super::servers::docker_of;
 use super::state::AppState;
 
 const HISTORY: i64 = 10;
@@ -142,11 +143,19 @@ struct Valid {
     name: AppName,
     server: Uuid,
     repo: ImageRepo,
-    digest: Digest,
+    /// None for a template whose pinned tag is still to be looked up on the server.
+    digest: Option<Digest>,
     port: u16,
     health: String,
     env: Vec<(String, String)>,
     template: Option<&'static Template>,
+}
+
+/// The template whose pinned tag stands in for an empty digest field. A repository the
+/// operator changed is another image, so the template's tag says nothing about it.
+fn tagged_template(f: &NewAppForm) -> Option<&'static Template> {
+    let tpl = templates::find(f.template.trim())?;
+    (f.digest.trim().is_empty() && f.repo.trim() == tpl.repo).then_some(tpl)
 }
 
 /// Validated input. The error is the i18n key to show.
@@ -160,7 +169,10 @@ fn validate(f: &NewAppForm) -> Result<Valid, &'static str> {
         name: AppName::parse(f.name.trim())?,
         server: Uuid::parse_str(f.server.trim()).map_err(|_| "apps.invalid.server")?,
         repo: ImageRepo::parse(f.repo.trim())?,
-        digest: Digest::parse(f.digest.trim())?,
+        digest: match tagged_template(f) {
+            Some(_) => None,
+            None => Some(Digest::parse(f.digest.trim())?),
+        },
         port: parse_port(&f.port)?,
         health: parse_health_path(health)?,
         env: parse_env(&f.env)?,
@@ -223,7 +235,11 @@ fn new_form(
             "digest",
             "text",
             g(|n| &n.digest),
-            "required maxlength=\"71\" dir=\"ltr\" placeholder=\"sha256:\"",
+            if tpl.is_some() {
+                "maxlength=\"71\" dir=\"ltr\" placeholder=\"sha256:\""
+            } else {
+                "required maxlength=\"71\" dir=\"ltr\" placeholder=\"sha256:\""
+            },
             err_if(error_key, &["apps.invalid.digest"])
         ),
         field_err(
@@ -262,7 +278,7 @@ fn new_form(
     )
 }
 
-/// The tag to resolve and the secrets that will be generated, for a template form.
+/// The tag the panel resolves and the secrets that will be generated, for a template form.
 fn template_notes(l: Locale, tpl: &Template) -> String {
     let generated: Vec<&str> = tpl.generated_keys().collect();
     let gen_note = if generated.is_empty() {
@@ -305,7 +321,8 @@ pub struct NewQuery {
     template: String,
 }
 
-/// The form pre-filled from a template. Server and digest stay empty.
+/// The form pre-filled from a template. Server and digest stay empty; an empty digest means
+/// the pinned tag is looked up on the chosen server when the form is sent.
 fn from_template(tpl: &Template) -> NewAppForm {
     NewAppForm {
         name: tpl.id.to_owned(),
@@ -378,6 +395,23 @@ pub async fn new_post(
             Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
         }
     }
+    // Last, so that a form with a mistake never waits for a server.
+    let (digest, resolved_tag) = match (v.digest, tagged_template(&f)) {
+        (Some(d), _) => (d, None),
+        (None, Some(tpl)) => {
+            let Some(server) = servers.iter().find(|s| s.id == v.server) else {
+                return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server");
+            };
+            match docker_of(server).resolve_digest(&v.repo, tpl.tag).await {
+                Ok(d) => (d, Some(tpl.tag)),
+                Err(e) => {
+                    tracing::warn!("digest of {}:{} not resolved: {e}", tpl.repo, tpl.tag);
+                    return again(StatusCode::BAD_GATEWAY, "apps.digest.unresolved");
+                }
+            }
+        }
+        (None, None) => return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.digest"),
+    };
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &v.env) else {
         tracing::error!("sealing the app env failed");
@@ -390,7 +424,7 @@ pub async fn new_post(
             name: v.name.as_str(),
             server_id: v.server,
             image_repo: v.repo.as_str(),
-            digest: v.digest.as_str(),
+            digest: digest.as_str(),
             port: v.port,
             health_path: &v.health,
             env_enc: &sealed,
@@ -419,7 +453,7 @@ pub async fn new_post(
                 Outcome::Success,
                 serde_json::json!({
                     "name": v.name.as_str(), "server": v.server, "image": v.repo.as_str(),
-                    "digest": v.digest.as_str(), "env_keys": keys,
+                    "digest": digest.as_str(), "resolved_tag": resolved_tag, "env_keys": keys,
                 }),
             )
             .await;
@@ -712,6 +746,25 @@ mod tests {
         let mut f = input();
         f.name = "Web;rm".into();
         assert_eq!(validate(&f).err(), Some("apps.invalid.name"));
+    }
+
+    #[test]
+    fn only_an_untouched_template_may_leave_the_digest_empty() {
+        let mut f = from_template(templates::find("whoami").unwrap());
+        f.server = Uuid::new_v4().to_string();
+        let v = validate(&f).ok().unwrap();
+        assert!(v.digest.is_none() && tagged_template(&f).is_some());
+        f.digest = D.into();
+        assert!(validate(&f).ok().unwrap().digest.is_some());
+        assert!(tagged_template(&f).is_none());
+        // Another repository is another image: the template's tag says nothing about it.
+        f.digest = String::new();
+        f.repo = "ghcr.io/acme/web".into();
+        assert_eq!(validate(&f).err(), Some("apps.invalid.digest"));
+        // And an app that did not come from a template still needs its digest.
+        let mut f = input();
+        f.digest = String::new();
+        assert_eq!(validate(&f).err(), Some("apps.invalid.digest"));
     }
 
     #[test]

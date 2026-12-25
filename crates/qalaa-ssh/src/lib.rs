@@ -8,6 +8,7 @@ mod build;
 mod buildcmd;
 mod cmd;
 mod dbcmd;
+mod imagecmd;
 mod keyload;
 mod logs;
 mod monitor;
