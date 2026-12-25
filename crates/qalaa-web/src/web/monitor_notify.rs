@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qalaa_core::audit::Outcome;
+use qalaa_core::audit::{self, AuditEvent, Outcome};
 use qalaa_core::monitor::channels::{self, ChannelConfig, Kind as ChanKind};
 use qalaa_core::monitor::outbox::{self, Due, Message};
 use qalaa_core::monitor::store as mstore;
@@ -18,7 +18,6 @@ use qalaa_core::outgoing as retry;
 
 use super::actions;
 use super::alerts::{FailureAlert, Kind, MailFailure, RuleAlertText, one_line};
-use super::common::audit;
 use super::state::AppState;
 
 const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -206,7 +205,11 @@ async fn targets(st: &AppState, mail: bool) -> Vec<&'static str> {
     }
     match channels::list_enabled(&st.pool, &st.vault).await {
         Ok(list) => out.extend(list.iter().map(|c| c.kind.as_str())),
-        Err(e) => tracing::error!("alert channels not read: {e}"),
+        // As for the webhook: queue them all, the sender drops the ones that are not set up.
+        Err(e) => {
+            tracing::error!("alert channels not read: {e}");
+            out.extend(ChanKind::ALL.map(ChanKind::as_str));
+        }
     }
     out
 }
@@ -226,7 +229,19 @@ pub struct Notice {
 
 /// Stores the notice for every channel and wakes the sender. Returns once it is stored, so
 /// a stop of the panel right after cannot lose it.
-pub async fn notify(st: &AppState, n: Notice) {
+pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
+    let message = Message {
+        history_id: Some(n.history_id),
+        event: if n.firing { "firing" } else { "resolved" }.to_owned(),
+        metric: n.metric.clone(),
+        severity: n.severity.clone(),
+        target: n.target.clone(),
+        label: n.label.clone(),
+        value: n.value,
+        threshold: n.threshold,
+        at: now_secs(),
+    };
+    queue(st, &message, true).await?;
     if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
         super::outgoing::emit(
             st,
@@ -247,29 +262,17 @@ pub async fn notify(st: &AppState, n: Notice) {
             }),
         );
     }
-    let message = Message {
-        history_id: Some(n.history_id),
-        event: if n.firing { "firing" } else { "resolved" }.to_owned(),
-        metric: n.metric,
-        severity: n.severity,
-        target: n.target,
-        label: n.label,
-        value: n.value,
-        threshold: n.threshold,
-        at: now_secs(),
-    };
-    queue(st, &message, true).await;
+    Ok(())
 }
 
-async fn queue(st: &AppState, message: &Message, mail: bool) {
+async fn queue(st: &AppState, message: &Message, mail: bool) -> Result<(), sqlx::Error> {
     let channels = targets(st, mail).await;
     if channels.is_empty() {
-        return;
+        return Ok(());
     }
-    match outbox::enqueue(&st.pool, message, &channels).await {
-        Ok(_) => st.alert_sender.notify_one(),
-        Err(e) => tracing::error!("alert notification of {} not queued: {e}", message.metric),
-    }
+    outbox::enqueue(&st.pool, message, &channels).await?;
+    st.alert_sender.notify_one();
+    Ok(())
 }
 
 /// A failed backup, drill or audit export also goes to the webhook and chat channels. The
@@ -298,7 +301,18 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
         at: now_secs(),
     };
     let st = st.clone();
-    tokio::spawn(async move { queue(&st, &message, false).await });
+    // Nothing raises a job failure again, so a queue that cannot be written is retried.
+    tokio::spawn(async move {
+        let mut tries = 0;
+        while let Err(e) = queue(&st, &message, false).await {
+            tracing::error!("alert notification of {metric} not queued: {e}");
+            tries += 1;
+            let Some(wait) = retry::backoff(tries) else {
+                break;
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
 }
 
 /// What one try of one channel came to.
@@ -409,45 +423,59 @@ async fn record(st: &AppState, due: &Due, result: Attempt) -> Result<(), sqlx::E
         }
         Attempt::Gone => outbox::forget(&st.pool, due.id).await?,
     }
-    if let Some(id) = due.message.history_id {
-        outbox::note_on_history(&st.pool, id).await?;
-    }
-    audit_if_done(st, due).await
+    // The sender writes history and audit, one at a time.
+    st.alert_sender.notify_one();
+    Ok(())
 }
 
-/// One audit row per notice, once every channel of it is finished.
-async fn audit_if_done(st: &AppState, due: &Due) -> Result<(), sqlx::Error> {
-    let ended = outbox::settle(&st.pool, due.notice).await?;
-    if ended.is_empty() {
-        return Ok(());
+/// Writes what finished channels came to on the history row, and one audit row per notice
+/// once every channel of it is finished. Whatever fails stays stored and is tried again.
+async fn report(st: &AppState) -> Result<(), sqlx::Error> {
+    for n in outbox::unreported(&st.pool).await? {
+        if let Some(id) = n.history_id
+            && let Err(e) = outbox::note_on_history(&st.pool, id).await
+        {
+            tracing::error!("alert delivery not written on history: {e}");
+            continue;
+        }
+        if !n.done {
+            continue;
+        }
+        let channels: Vec<String> = n
+            .ended
+            .iter()
+            .map(|r| format!("{}:{}", r.channel, if r.ok { "ok" } else { "failed" }))
+            .collect();
+        let reasons: Vec<String> = n
+            .ended
+            .iter()
+            .filter(|r| !r.ok)
+            .map(|r| format!("{}: {}", r.channel, r.error))
+            .collect();
+        let (action, outcome) = if reasons.is_empty() {
+            (actions::ALERT_SENT, Outcome::Success)
+        } else {
+            (actions::ALERT_FAILED, Outcome::Failure)
+        };
+        let event = AuditEvent {
+            actor_kind: "system",
+            actor_id: "anonymous".to_owned(),
+            actor_role: None,
+            action: action.to_owned(),
+            resource: format!("alert:{}", n.metric),
+            outcome,
+            detail: serde_json::json!({
+                "event": n.event,
+                "channels": channels.join(" "),
+                "reason": reasons.join("; "),
+            }),
+        };
+        let mut tx = st.pool.begin().await?;
+        audit::append(&mut *tx, &event).await?;
+        outbox::mark_audited(&mut *tx, n.notice).await?;
+        tx.commit().await?;
+        super::outgoing::emit_for_audit(st, action, &event.resource, outcome, event.detail);
     }
-    let channels: Vec<String> = ended
-        .iter()
-        .map(|r| format!("{}:{}", r.channel, if r.ok { "ok" } else { "failed" }))
-        .collect();
-    let reasons: Vec<String> = ended
-        .iter()
-        .filter(|r| !r.ok)
-        .map(|r| format!("{}: {}", r.channel, r.error))
-        .collect();
-    let (action, outcome) = if reasons.is_empty() {
-        (actions::ALERT_SENT, Outcome::Success)
-    } else {
-        (actions::ALERT_FAILED, Outcome::Failure)
-    };
-    audit(
-        st,
-        None,
-        action,
-        &format!("alert:{}", due.message.metric),
-        outcome,
-        serde_json::json!({
-            "event": due.message.event,
-            "channels": channels.join(" "),
-            "reason": reasons.join("; "),
-        }),
-    )
-    .await;
     Ok(())
 }
 
@@ -457,13 +485,16 @@ pub fn start_sender(st: AppState) {
     tokio::spawn(async move {
         let busy: Arc<Mutex<HashSet<i64>>> = Arc::default();
         loop {
+            // Taken before the read: a row finished while it runs must not be sent again.
+            let was_busy = busy.lock().unwrap_or_else(PoisonError::into_inner).clone();
             match outbox::due(&st.pool).await {
                 Ok(rows) => {
                     for due in rows {
-                        let claimed = busy
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .insert(due.id);
+                        let claimed = !was_busy.contains(&due.id)
+                            && busy
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .insert(due.id);
                         if !claimed {
                             continue;
                         }
@@ -480,6 +511,9 @@ pub fn start_sender(st: AppState) {
                     }
                 }
                 Err(e) => tracing::error!("queued alerts not read: {e}"),
+            }
+            if let Err(e) = report(&st).await {
+                tracing::error!("alert delivery not reported: {e}");
             }
             tokio::select! {
                 () = st.alert_sender.notified() => {}
@@ -609,6 +643,8 @@ mod tests {
         assert_eq!((again[0].channel.as_str(), again[0].attempts), ("slack", 1));
         record(&st, &again[0], answered(Ok(200))).await.unwrap();
         assert!(mine().await.is_empty());
+        report(&st).await.unwrap();
+        report(&st).await.unwrap();
 
         let delivery: String =
             sqlx::query_scalar("SELECT delivery FROM alert_history WHERE id = $1")
@@ -617,6 +653,26 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(delivery, "slack:ok discord:ok");
+
+        // A notice that expires without a try is still written down and audited once.
+        let old = outbox::enqueue(&pool, &message, &["slack"]).await.unwrap();
+        sqlx::query(
+            "UPDATE alert_outbox SET created_at = now() - interval '2 days' WHERE notice = $1",
+        )
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+        outbox::due(&pool).await.unwrap();
+        report(&st).await.unwrap();
+        let left: bool = sqlx::query_scalar(
+            "SELECT bool_or(status <> 'failed' OR NOT audited) FROM alert_outbox WHERE notice = $1",
+        )
+        .bind(old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!left);
     }
 
     #[test]

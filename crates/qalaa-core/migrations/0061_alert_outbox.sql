@@ -27,3 +27,4 @@ CREATE TABLE alert_outbox (
 );
 CREATE INDEX alert_outbox_pending_idx ON alert_outbox (next_at) WHERE status = 'pending';
 CREATE INDEX alert_outbox_notice_idx ON alert_outbox (notice);
+CREATE INDEX alert_outbox_unaudited_idx ON alert_outbox (notice) WHERE NOT audited;

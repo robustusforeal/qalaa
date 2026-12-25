@@ -160,10 +160,10 @@ pub async fn forget(pool: &PgPool, id: i64) -> Result<(), sqlx::Error> {
 /// Writes the finished channels on the history row, as `email:ok slack:failed`.
 pub async fn note_on_history(pool: &PgPool, history_id: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE alert_history SET delivery = coalesce((
-             SELECT string_agg(channel || ':' || status, ' ' ORDER BY id) FROM alert_outbox
-              WHERE history_id = $1 AND status <> 'pending'), '')
-         WHERE id = $1",
+        "UPDATE alert_history h SET delivery = s.d
+           FROM (SELECT coalesce(string_agg(channel || ':' || status, ' ' ORDER BY id), '') AS d
+                   FROM alert_outbox WHERE history_id = $1 AND status <> 'pending') s
+          WHERE h.id = $1 AND h.delivery IS DISTINCT FROM s.d",
     )
     .bind(history_id)
     .execute(pool)
@@ -171,7 +171,7 @@ pub async fn note_on_history(pool: &PgPool, history_id: i64) -> Result<(), sqlx:
     Ok(())
 }
 
-/// How one channel of a finished notice ended.
+/// How one channel of a notice ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
     pub channel: String,
@@ -179,27 +179,66 @@ pub struct Ended {
     pub error: String,
 }
 
-/// The results of a notice once every channel is finished, to exactly one caller, so it is
-/// audited once. Empty otherwise.
-pub async fn settle(pool: &PgPool, notice: Uuid) -> Result<Vec<Ended>, sqlx::Error> {
-    sqlx::query(
-        "UPDATE alert_outbox SET audited = true
-          WHERE notice = $1 AND NOT audited
-            AND NOT EXISTS (SELECT 1 FROM alert_outbox WHERE notice = $1 AND status = 'pending')
-          RETURNING channel, status, error",
+/// A notice with finished channels that is not in the audit log yet.
+#[derive(Debug, Clone)]
+pub struct Unreported {
+    pub notice: Uuid,
+    pub history_id: Option<i64>,
+    pub event: String,
+    pub metric: String,
+    /// No channel is still waiting.
+    pub done: bool,
+    /// The finished channels.
+    pub ended: Vec<Ended>,
+}
+
+/// Read from the stored rows, so a report that failed, or that a stop of the panel cut
+/// short, is found again.
+pub async fn unreported(pool: &PgPool) -> Result<Vec<Unreported>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT notice, history_id, event, metric, channel, status, error,
+                NOT EXISTS (SELECT 1 FROM alert_outbox p
+                             WHERE p.notice = o.notice AND p.status = 'pending') AS done
+           FROM alert_outbox o
+          WHERE NOT audited AND status <> 'pending'
+          ORDER BY notice, id",
     )
-    .bind(notice)
     .fetch_all(pool)
-    .await?
-    .iter()
-    .map(|r| {
-        Ok(Ended {
-            channel: r.try_get("channel")?,
-            ok: r.try_get::<String, _>("status")? == "ok",
-            error: r.try_get("error")?,
-        })
-    })
-    .collect()
+    .await?;
+    let mut out: Vec<Unreported> = Vec::new();
+    for r in &rows {
+        let notice: Uuid = r.try_get("notice")?;
+        if out.last().is_none_or(|u| u.notice != notice) {
+            out.push(Unreported {
+                notice,
+                history_id: r.try_get("history_id")?,
+                event: r.try_get("event")?,
+                metric: r.try_get("metric")?,
+                done: r.try_get("done")?,
+                ended: Vec::new(),
+            });
+        }
+        if let Some(u) = out.last_mut() {
+            u.ended.push(Ended {
+                channel: r.try_get("channel")?,
+                ok: r.try_get::<String, _>("status")? == "ok",
+                error: r.try_get("error")?,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Marks a notice as audited. Run it in the same transaction as the audit row.
+pub async fn mark_audited<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    notice: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE alert_outbox SET audited = true WHERE notice = $1")
+        .bind(notice)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// A notification that was given up on, for the Alerts page.
@@ -215,11 +254,12 @@ pub struct Failed {
 }
 
 /// What was given up on in the last week, newest first.
+/// shortcut: the newest 200 only, add pages if a week can hold more.
 pub async fn recent_failures(pool: &PgPool) -> Result<Vec<Failed>, sqlx::Error> {
     sqlx::query(
         "SELECT at, channel, event, metric, label, error FROM alert_outbox
           WHERE status = 'failed' AND updated_at > now() - interval '7 days'
-          ORDER BY id DESC LIMIT 20",
+          ORDER BY id DESC LIMIT 200",
     )
     .fetch_all(pool)
     .await?
