@@ -268,12 +268,12 @@ pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
 }
 
 /// Removes the stack and its app row. Domains, routes and the env go with it.
-pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn delete(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query(
         "DELETE FROM apps WHERE id = $1 AND EXISTS (SELECT 1 FROM app_stacks WHERE app_id = $1)",
     )
     .bind(id)
-    .execute(pool)
+    .execute(db)
     .await?
     .rows_affected();
     Ok(n == 1)

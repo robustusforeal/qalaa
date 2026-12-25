@@ -722,11 +722,19 @@ pub async fn delete_post(
         );
     }
     // The delete takes the rules scoped to its app with it.
-    let Some(_held) = super::monitor_worker::end_alerts_of(&st, id).await else {
-        return internal(cx.locale);
+    let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts not ended before a delete: {e}");
+            return internal(cx.locale);
+        }
     };
-    match store_db::delete(&st.pool, id).await {
+    match store_db::delete(&mut *ending.tx, id).await {
         Ok(_) => {
+            if let Err(e) = ending.commit(&st).await {
+                tracing::error!("delete not committed: {e}");
+                return internal(cx.locale);
+            }
             audit(
                 &st,
                 who(a),

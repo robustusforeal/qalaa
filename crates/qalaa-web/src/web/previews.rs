@@ -400,12 +400,23 @@ async fn remove(
         return (StatusCode::BAD_GATEWAY, "removal failed");
     }
     // Conditional on the container and on no running deploy, like any app deletion.
-    let Some(_held) = super::monitor_worker::end_alerts_of(st, app.id).await else {
-        failed("alerts").await;
-        return (StatusCode::INTERNAL_SERVER_ERROR, "removal failed");
+    let mut ending = match super::monitor_worker::retire_scoped(st, app.id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts not ended before a delete: {e}");
+            failed("alerts").await;
+            return (StatusCode::INTERNAL_SERVER_ERROR, "removal failed");
+        }
     };
-    match volumes_store::delete_app(&st.pool, app.id, app.current_container.as_deref()).await {
-        Ok(true) => {}
+    match volumes_store::delete_app(&mut *ending.tx, app.id, app.current_container.as_deref()).await
+    {
+        Ok(true) => {
+            if let Err(e) = ending.commit(st).await {
+                tracing::error!("previews: app row not deleted: {e}");
+                failed("database").await;
+                return SERVER_ERROR;
+            }
+        }
         Ok(false) => {
             failed("busy").await;
             return (StatusCode::CONFLICT, "preview is busy");

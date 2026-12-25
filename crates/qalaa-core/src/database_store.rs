@@ -181,10 +181,10 @@ pub async fn set_status(
 }
 
 /// Removes the database and its app row. Backup targets of the app go with it.
-pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn delete(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query("DELETE FROM apps WHERE id = $1 AND EXISTS (SELECT 1 FROM managed_databases WHERE app_id = $1)")
         .bind(id)
-        .execute(pool)
+        .execute(db)
         .await?
         .rows_affected();
     Ok(n == 1)

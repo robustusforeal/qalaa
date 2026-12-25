@@ -26,7 +26,7 @@ use super::html::{
     alert, err_attrs, err_msg, esc, form, hidden, latest_note, page, redirect, submit,
     submit_danger, time,
 };
-use super::monitor_worker::end_alerts;
+use super::monitor_worker::{end_alerts, retire_rule};
 use super::sparkline::sparkline;
 use super::state::AppState;
 
@@ -745,17 +745,20 @@ pub async fn rule_delete_post(
     ) {
         return r;
     }
-    // Before the delete: the history row and the state need the rule.
-    let Some(_held) = end_alerts(&st, |rule, _, _| {
-        (rule == id).then_some("the rule was deleted")
-    })
-    .await
-    else {
-        // Deleting now would drop the alert with no word of it.
-        return internal(cx.locale);
+    // Its alerts end only if it is deleted: one without the other loses or invents a notice.
+    let mut ending = match retire_rule(&st, id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts of the rule not ended: {e}");
+            return internal(cx.locale);
+        }
     };
-    match mstore::delete_rule(&st.pool, id).await {
+    match mstore::delete_rule(&mut *ending.tx, id).await {
         Ok(true) => {
+            if let Err(e) = ending.commit(&st).await {
+                tracing::error!("delete rule not committed: {e}");
+                return internal(cx.locale);
+            }
             audit(
                 &st,
                 who(a),

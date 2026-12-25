@@ -460,10 +460,14 @@ pub async fn delete_post(
     }
     // Conditional on the container and on no running deploy: if a deploy started or finished
     // while the server was cleaned, nothing is deleted and the operator retries.
-    let Some(_held) = super::monitor_worker::end_alerts_of(&st, id).await else {
-        return internal(cx.locale);
+    let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts not ended before a delete: {e}");
+            return internal(cx.locale);
+        }
     };
-    match volumes_store::delete_app(&st.pool, id, app.current_container.as_deref()).await {
+    match volumes_store::delete_app(&mut *ending.tx, id, app.current_container.as_deref()).await {
         Ok(false) => {
             audit(
                 &st,
@@ -477,6 +481,10 @@ pub async fn delete_post(
             page_with(StatusCode::CONFLICT, "volumes.delete.busy")
         }
         Ok(true) => {
+            if let Err(e) = ending.commit(&st).await {
+                tracing::error!("delete not committed: {e}");
+                return internal(cx.locale);
+            }
             audit(
                 &st,
                 who(a),

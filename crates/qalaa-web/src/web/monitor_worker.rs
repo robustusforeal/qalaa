@@ -392,44 +392,46 @@ async fn watch_server(
 }
 
 /// Ends every firing alert that `why` gives a reason for, and tells the channels: nothing
-/// else would ever end it, and it must not end silently. `None` when one could not be
-/// ended: it stays firing and is tried again. No rule is checked while the returned guard is
-/// held, so a caller that deletes what the alerts belong to holds it until that is done.
+/// else would ever end it, and it must not end silently. One that cannot be ended stays
+/// firing and is tried again.
 pub(super) async fn end_alerts(
     st: &AppState,
     why: impl Fn(Uuid, &str, bool) -> Option<&'static str>,
-) -> Option<OwnedMutexGuard<()>> {
-    let one = st.alert_states.clone().lock_owned().await;
+) {
+    let _one = st.alert_states.lock().await;
     let firing = match mstore::firing_states(&st.pool).await {
         Ok(f) => f,
-        Err(e) => {
-            tracing::error!("monitoring: firing alerts not read: {e}");
-            return None;
-        }
+        Err(e) => return tracing::error!("monitoring: firing alerts not read: {e}"),
     };
-    let mut all = true;
     for (rule, target, enabled) in firing {
         let Some(detail) = why(rule, &target, enabled) else {
             continue;
         };
-        if let Err(e) = end_alert(st, rule, &target, detail).await {
+        let ended = async {
+            let mut tx = st.pool.begin().await?;
+            let notice = end_alert(st, &mut tx, rule, &target, detail).await?;
+            tx.commit().await?;
+            if let Some(n) = notice {
+                announce(st, &n);
+            }
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(e) = ended.await {
             tracing::error!("monitoring: alert of {target} not ended: {e}");
-            all = false;
         }
     }
-    all.then_some(one)
 }
 
-/// The end and its notice are stored together, so neither is left without the other.
+/// Ends one alert and queues its notice on `db`, so that neither is stored without the other.
 async fn end_alert(
     st: &AppState,
+    db: &mut sqlx::PgConnection,
     rule: Uuid,
     target: &str,
     detail: &'static str,
-) -> Result<(), sqlx::Error> {
-    let mut tx = st.pool.begin().await?;
-    let Some(e) = mstore::end_firing(&mut *tx, rule, target).await? else {
-        return Ok(());
+) -> Result<Option<Notice>, sqlx::Error> {
+    let Some(e) = mstore::end_firing(&mut *db, rule, target).await? else {
+        return Ok(None);
     };
     let notice = Notice {
         history_id: e.history_id,
@@ -442,30 +444,62 @@ async fn end_alert(
         threshold: e.threshold,
         detail,
     };
-    queue_notice(st, &mut tx, &notice).await?;
-    tx.commit().await?;
-    announce(st, &notice);
-    Ok(())
+    queue_notice(st, db, &notice).await?;
+    Ok(Some(notice))
 }
 
-/// Removing a server or app also removes the rules scoped to it, and their alerts with
-/// them, so those are ended first.
-pub(super) async fn end_alerts_of(st: &AppState, id: Uuid) -> Option<OwnedMutexGuard<()>> {
-    let rules: Vec<Uuid> = match mstore::list_rules(&st.pool).await {
-        Ok(all) => all
-            .into_iter()
-            .filter(|r| r.server_id == Some(id) || r.app_id == Some(id))
-            .map(|r| r.id)
-            .collect(),
-        Err(e) => {
-            tracing::error!("monitoring: rules not read: {e}");
-            return None;
+/// Alerts that end only if what they belong to is really deleted: delete on `tx`, then
+/// [`Retiring::commit`]. Dropping this leaves them firing. No rule is checked meanwhile.
+pub(super) struct Retiring {
+    pub tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    notices: Vec<Notice>,
+    _held: OwnedMutexGuard<()>,
+}
+
+impl Retiring {
+    pub async fn commit(self, st: &AppState) -> Result<(), sqlx::Error> {
+        self.tx.commit().await?;
+        self.notices.iter().for_each(|n| announce(st, n));
+        Ok(())
+    }
+}
+
+/// `covered` says which rules' alerts the delete takes with it.
+async fn retire(
+    st: &AppState,
+    covered: impl Fn(Uuid) -> bool,
+    detail: &'static str,
+) -> Result<Retiring, sqlx::Error> {
+    let held = st.alert_states.clone().lock_owned().await;
+    let firing = mstore::firing_states(&st.pool).await?;
+    let mut tx = st.pool.begin().await?;
+    let mut notices = Vec::new();
+    for (rule, target, _) in firing {
+        if covered(rule) {
+            notices.extend(end_alert(st, &mut tx, rule, &target, detail).await?);
         }
-    };
-    end_alerts(st, |rule, _, _| {
-        rules.contains(&rule).then_some("the target was removed")
+    }
+    Ok(Retiring {
+        tx,
+        notices,
+        _held: held,
     })
-    .await
+}
+
+/// For the delete of one rule.
+pub(super) async fn retire_rule(st: &AppState, id: Uuid) -> Result<Retiring, sqlx::Error> {
+    retire(st, |rule| rule == id, "the rule was deleted").await
+}
+
+/// Removing a server or app also removes the rules scoped to it, and their alerts with them.
+pub(super) async fn retire_scoped(st: &AppState, id: Uuid) -> Result<Retiring, sqlx::Error> {
+    let rules: Vec<Uuid> = mstore::list_rules(&st.pool)
+        .await?
+        .into_iter()
+        .filter(|r| r.server_id == Some(id) || r.app_id == Some(id))
+        .map(|r| r.id)
+        .collect();
+    retire(st, |rule| rules.contains(&rule), "the target was removed").await
 }
 
 /// The targets of a server's containers, mounts and certificates that are no longer there.
@@ -1165,17 +1199,32 @@ mod tests {
         .await
         .unwrap();
 
-        let held = end_alerts(&st, |_, _, _| None).await.unwrap();
+        // An alert whose delete did not happen is still firing.
+        sqlx::query("UPDATE alert_rules SET server_id = NULL WHERE id = $1")
+            .bind(rule)
+            .execute(&pool)
+            .await
+            .unwrap();
+        check_rules(&st, &obs, 2).await.unwrap();
+        assert_eq!(rows().await, 1);
+        drop(retire_rule(&st, rule).await.unwrap());
+        assert_eq!(rows().await, 1, "no notice of an end that did not happen");
+
+        let mut held = retire_rule(&st, rule).await.unwrap();
         let checked = tokio::spawn({
             let st = st.clone();
             let obs = obs.clone();
-            async move { check_rules(&st, &obs, 2).await }
+            async move { check_rules(&st, &obs, 3).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(!checked.is_finished(), "rules wait for the delete");
-        mstore::delete_rule(&pool, rule).await.unwrap();
-        drop(held);
+        mstore::delete_rule(&mut *held.tx, rule).await.unwrap();
+        held.commit(&st).await.unwrap();
         checked.await.unwrap().unwrap();
-        assert_eq!(rows().await, 0, "a deleted rule fires nothing");
+        assert_eq!(
+            rows().await,
+            2,
+            "one firing, one end, and no more of a deleted rule"
+        );
     }
 }

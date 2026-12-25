@@ -322,10 +322,10 @@ pub async fn add_rule(pool: &PgPool, r: &NewRule) -> Result<Option<Uuid>, sqlx::
     }
 }
 
-pub async fn delete_rule(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn delete_rule(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query("DELETE FROM alert_rules WHERE id = $1")
         .bind(id)
-        .execute(pool)
+        .execute(db)
         .await?
         .rows_affected()
         == 1)

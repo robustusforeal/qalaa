@@ -948,20 +948,20 @@ pub async fn remove_post(
     ) {
         return r;
     }
-    // A server with apps is refused below, so its alerts stay as they are.
-    let has_apps = qalaa_core::apps::list_apps(&st.pool)
-        .await
-        .is_ok_and(|all| all.iter().any(|a| a.server_id == id));
-    let _held = if has_apps {
-        None
-    } else {
-        match super::monitor_worker::end_alerts_of(&st, id).await {
-            Some(held) => Some(held),
-            None => return internal(cx.locale),
+    // A refused or failed removal leaves the alerts firing.
+    let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts of the server not ended: {e}");
+            return internal(cx.locale);
         }
     };
-    match store::remove_server(&st.pool, id).await {
+    match store::remove_server(&mut *ending.tx, id).await {
         Ok(true) => {
+            if let Err(e) = ending.commit(&st).await {
+                tracing::error!("server removal not committed: {e}");
+                return internal(cx.locale);
+            }
             audit(
                 &st,
                 who(a),
