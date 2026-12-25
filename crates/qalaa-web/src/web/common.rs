@@ -52,6 +52,7 @@ pub fn parent_page(path: &str) -> String {
     let keep = match parts.as_slice() {
         ["servers", "new" | "key" | "confirm", ..] => return "/servers/new".to_owned(),
         ["servers", _, "remove" | "builder"] | ["logout"] | ["demo", ..] => return "/".to_owned(),
+        ["monitoring", "mutes", ..] => 1,
         ["backups", "files", _, "restore"] => 4,
         ["servers", _, _, ..] | ["users", _, "apps"] => 3,
         [

@@ -127,7 +127,13 @@ that answered no longer has its container, mount or certificate (a deployment re
 container, for example). A server that does not answer ends nothing, and neither does a list
 that could not be read whole (`docker` or `df` failed, or more than 300 entries).
 
-Known limit: there is no maintenance window yet.
+**Muting.** The Owner or Admin can mute a server or an app on the Monitoring page for 30
+minutes to 24 hours. A server's mute covers its disks, containers, certificates and apps. A
+muted alert is written to the history with the delivery `muted` and sent to no channel or
+webhook. If it is still firing when the mute ends, it is sent then. The end of an alert that
+was sent is sent too. An app in maintenance mode is muted the same way for `app_health_ok` and
+`container_running`. Failed jobs, security checks, deployments and backups are never muted.
+Muting and unmuting are audited.
 
 If the monitor makes no progress for five minutes, the Monitoring page says so, and
 `GET /metrics` gives the age as `qalaa_monitor_last_round_age_seconds`. It watches the loop, not

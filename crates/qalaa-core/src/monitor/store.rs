@@ -499,11 +499,15 @@ pub async fn add_history(
     .await
 }
 
-pub async fn set_delivery(pool: &PgPool, id: i64, delivery: &str) -> Result<(), sqlx::Error> {
+pub async fn set_delivery(
+    db: impl sqlx::PgExecutor<'_>,
+    id: i64,
+    delivery: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE alert_history SET delivery = $2 WHERE id = $1")
         .bind(id)
         .bind(delivery)
-        .execute(pool)
+        .execute(db)
         .await?;
     Ok(())
 }

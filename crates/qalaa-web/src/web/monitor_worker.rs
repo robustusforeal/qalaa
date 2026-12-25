@@ -14,6 +14,7 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::deploy::{Expect, HealthTarget};
 use qalaa_core::health_store;
+use qalaa_core::monitor::mutes;
 use qalaa_core::monitor::outbox;
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
 use qalaa_core::monitor::store as mstore;
@@ -80,6 +81,9 @@ async fn worker(st: AppState) {
                     p.hourly_deleted
                 ),
                 Err(e) => tracing::error!("metrics retention failed: {e}"),
+            }
+            if let Err(e) = mutes::prune(&st.pool).await {
+                tracing::error!("expired mutes not removed: {e}");
             }
             if let Err(e) = outbox::prune(&st.pool).await {
                 tracing::error!("alert queue retention failed: {e}");
@@ -316,6 +320,7 @@ async fn round(st: &AppState, busy: &InFlight) {
         }
     })
     .await;
+    release_muted(st).await;
     if servers.is_empty() {
         st.monitor_seen.store(now_secs(), Ordering::Relaxed);
     }
@@ -465,8 +470,7 @@ async fn end_alert(
         threshold: e.threshold,
         detail,
     };
-    queue_notice(st, db, &notice).await?;
-    Ok(Some(notice))
+    Ok(queue_notice(st, db, &notice).await?.then_some(notice))
 }
 
 /// Alerts that end only if what they belong to is really deleted: delete on `tx`, then
@@ -571,6 +575,50 @@ fn unregistered(target: &str, servers: &[ServerRecord], apps: &[AppRecord]) -> b
         .or_else(|| target.strip_prefix("container:"))
         .and_then(id_of)
         .is_some_and(|id| !servers.iter().any(|s| s.id == id))
+}
+
+/// Sends the alerts that were muted and still fire now that nothing mutes them.
+async fn release_muted(st: &AppState) {
+    // A rule being switched off must not end an alert halfway through its release.
+    let _one = st.alert_states.lock().await;
+    let held = match mutes::held(&st.pool).await {
+        Ok(h) => h,
+        Err(e) => return tracing::error!("monitoring: muted alerts not read: {e}"),
+    };
+    for h in held {
+        match mutes::covers(&st.pool, &h.target, &h.metric).await {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                tracing::error!("monitoring: mutes not read: {e}");
+                continue;
+            }
+        }
+        let notice = Notice {
+            history_id: h.history_id,
+            firing: true,
+            metric: h.metric,
+            severity: h.severity,
+            target: h.target,
+            label: h.label,
+            value: h.value,
+            threshold: h.threshold,
+            detail: "it was muted until now",
+        };
+        // One transaction: an alert that cannot be queued stays held for the next round.
+        let released = async {
+            let mut tx = st.pool.begin().await?;
+            mstore::set_delivery(&mut *tx, h.history_id, "").await?;
+            let queued = queue_notice(st, &mut tx, &notice).await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(queued)
+        };
+        match released.await {
+            Ok(true) => announce(st, &notice),
+            Ok(false) => {}
+            Err(e) => tracing::error!("monitoring: released alert not queued: {e}"),
+        }
+    }
 }
 
 /// The proxy containers `scripts/proxy-update.sh` runs.
@@ -701,10 +749,12 @@ async fn store_event(st: &AppState, e: &Event, state: &State) -> Result<(), sqlx
         threshold: e.rule.threshold,
         detail: "",
     };
-    queue_notice(st, &mut tx, &notice).await?;
+    let queued = queue_notice(st, &mut tx, &notice).await?;
     mstore::save_state(&mut *tx, e.rule.id, &e.obs.target, state).await?;
     tx.commit().await?;
-    announce(st, &notice);
+    if queued {
+        announce(st, &notice);
+    }
     Ok(())
 }
 
@@ -1348,5 +1398,63 @@ mod tests {
             unwatched(server().id, &samples, &obs),
             HashSet::from([samples[2].entity.target(server().id)])
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_muted_alert_is_held_and_sent_when_the_mute_ends() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
+        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let mut rec = server();
+        rec.name = format!("srv-{}", Uuid::new_v4().simple());
+        assert!(store::add_server(&pool, &rec).await.unwrap());
+        let sid: Uuid = sqlx::query_scalar("SELECT id FROM servers WHERE name = $1")
+            .bind(&rec.name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs, server_id)
+             VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0, $1) RETURNING id",
+        )
+        .bind(sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        mutes::add(&pool, Some(sid), None, 60).await.unwrap();
+        let obs = [Obs {
+            target: format!("server:{sid}"),
+            label: "srv".into(),
+            metric: "cpu_pct",
+            value: 99.0,
+            server_id: sid,
+            app_id: None,
+        }];
+        check_rules(&st, &obs, 1).await.unwrap();
+        let delivery = || async {
+            sqlx::query_scalar::<_, String>("SELECT delivery FROM alert_history WHERE rule_id = $1")
+                .bind(rule)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(delivery().await, mutes::MUTED);
+        release_muted(&st).await;
+        assert_eq!(delivery().await, mutes::MUTED, "still muted");
+        sqlx::query("DELETE FROM alert_mutes WHERE server_id = $1")
+            .bind(sid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        release_muted(&st).await;
+        assert_ne!(delivery().await, mutes::MUTED);
+        mstore::delete_rule(&pool, rule).await.unwrap();
+        assert!(store::remove_server(&pool, sid).await.unwrap());
     }
 }

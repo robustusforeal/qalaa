@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use qalaa_core::audit::{self, AuditEvent, Outcome};
 use qalaa_core::monitor::channels::{self, ChannelConfig, Kind as ChanKind};
+use qalaa_core::monitor::mutes;
 use qalaa_core::monitor::outbox::{self, Due, Message};
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::monitor::webhook::{self, AlertEvent, Resolve};
@@ -230,12 +231,29 @@ pub struct Notice {
 }
 
 /// Stores the notice for every channel, for a caller that commits it together with the change
-/// it reports. [`announce`] follows once it is stored.
+/// it reports. `false` when a mute holds it back; otherwise [`announce`] follows once it is
+/// stored.
 pub async fn queue_notice(
     st: &AppState,
     db: &mut sqlx::PgConnection,
     n: &Notice,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
+    let muted = if n.firing {
+        mutes::covers(&st.pool, &n.target, &n.metric).await
+    } else {
+        // Read through `db`: the row that ends the alert may not be committed yet.
+        mutes::ends_a_muted_alert(&mut *db, n.history_id).await
+    };
+    match muted {
+        Ok(false) => {}
+        Ok(true) => {
+            // Noting it is what keeps it to be sent later, so a failure is retried.
+            mstore::set_delivery(&mut *db, n.history_id, mutes::MUTED).await?;
+            return Ok(false);
+        }
+        // Sent: an alert too many is better than a lost one.
+        Err(e) => tracing::error!("mutes not read, the alert is sent: {e}"),
+    }
     let message = Message {
         history_id: Some(n.history_id),
         event: if n.firing { "firing" } else { "resolved" }.to_owned(),
@@ -248,7 +266,8 @@ pub async fn queue_notice(
         at: now_secs(),
         detail: n.detail.into(),
     };
-    queue(st, db, &message, true).await
+    queue(st, db, &message, true).await?;
+    Ok(true)
 }
 
 /// Wakes the sender and tells the outgoing webhooks.

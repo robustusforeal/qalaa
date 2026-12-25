@@ -383,6 +383,11 @@ pub fn routes() -> Router<AppState> {
             post(monitoring::rule_delete_post),
         )
         .route("/monitoring/history", get(monitoring::history_get))
+        .route("/monitoring/mutes", post(monitoring::mute_post))
+        .route(
+            "/monitoring/mutes/{id}/delete",
+            post(monitoring::unmute_post),
+        )
         .route("/monitoring/usage", get(usage::ranking_get))
         .route("/apps/{id}/usage", get(usage::app_get))
         .route(

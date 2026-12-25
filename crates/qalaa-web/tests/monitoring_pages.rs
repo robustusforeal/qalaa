@@ -736,3 +736,57 @@ async fn a_long_list_of_terminal_sessions_links_to_older_ones() {
     assert!(!html.contains("?before="));
     f.cleanup().await;
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn only_managers_mute_and_a_mute_covers_the_server_and_ends() {
+    use qalaa_core::monitor::mutes;
+    let f = setup().await;
+    let server: Uuid = sqlx::query_scalar(
+        "INSERT INTO servers (name, host, port, ssh_user, ssh_key_path, host_key_fingerprint)
+         VALUES ($1, '203.0.113.7', 22, 'deploy', '/k', 'SHA256:test') RETURNING id",
+    )
+    .bind(format!("srv-{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let form = format!("target=server:{server}&minutes=60");
+    let (s, _, _) = f.post(Role::Viewer, "/monitoring/mutes", &form).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = f
+        .post(
+            Role::Admin,
+            "/monitoring/mutes",
+            &format!("target=server:{server}&minutes=100000"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _, _) = f.post(Role::Admin, "/monitoring/mutes", &form).await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+
+    let disk = format!("server:{server}/disk:/");
+    assert!(mutes::covers(&f.pool, &disk, "disk_pct").await.unwrap());
+    assert!(!mutes::covers(&f.pool, &disk, "job_ok").await.unwrap());
+    let other = format!("server:{}", Uuid::new_v4());
+    assert!(!mutes::covers(&f.pool, &other, "server_up").await.unwrap());
+
+    let mine = mutes::list(&f.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.server_id == Some(server))
+        .unwrap();
+    let (s, html) = f.get(Role::Admin, "/monitoring").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(html.contains(&format!("/monitoring/mutes/{}/delete", mine.id)));
+    let (s, _, _) = f
+        .post(
+            Role::Admin,
+            &format!("/monitoring/mutes/{}/delete", mine.id),
+            "",
+        )
+        .await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    assert!(!mutes::covers(&f.pool, &disk, "disk_pct").await.unwrap());
+    f.cleanup().await;
+}
