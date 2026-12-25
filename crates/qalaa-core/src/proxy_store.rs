@@ -418,6 +418,25 @@ pub async fn server_proxy_mode(
     Ok((mode, r.try_get("proxy_entrypoint")?))
 }
 
+/// The first host (or app without a domain) on `server` with a rule only `qalaa-proxy`
+/// can enforce, stored whether or not its domain is verified yet. The SQL twin of
+/// `proxy_external::first_unsupported`.
+pub async fn first_ruled_host(pool: &PgPool, server: Uuid) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(d.hostname, a.name)
+         FROM apps a LEFT JOIN domains d ON d.app_id = a.id
+              LEFT JOIN rollouts ro ON ro.app_id = a.id
+         WHERE a.server_id = $1
+           AND (a.maintenance OR ro.app_id IS NOT NULL OR d.basic_auth_user IS NOT NULL
+                OR d.ip_allow <> '' OR d.ip_block <> '' OR d.rate_rps IS NOT NULL
+                OR d.hsts_max_age IS NOT NULL OR d.redirect_to IS NOT NULL)
+         ORDER BY 1 LIMIT 1",
+    )
+    .bind(server)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Stores the mode and entrypoint of a server. False if there is no such server. The caller
 /// has validated `entrypoint` with `valid_entrypoint`; the database checks it again.
 pub async fn set_server_proxy_mode(

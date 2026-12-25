@@ -217,6 +217,8 @@
   "proxy.apply": "Apply the config again",
   "proxy.apply_failed": "The proxy config could not be applied. The previous config is still in place.",
   "proxy.apply_unsupported": "This server uses a proxy you run, and it cannot enforce the access rules of a domain (password, allow and block lists, rate limit, maintenance, HSTS or redirect). Remove them from the domain, or switch the server back to the managed proxy.",
+  "proxy.rule_refused": "This server uses a proxy you run, which cannot enforce this rule. Nothing was saved. Switch the server to the managed proxy first.",
+  "proxy.mode.has_rules": "This server cannot move to a proxy you run while an access rule, maintenance page or gradual rollout is set. Remove it first. Found on:",
   "proxy.mode.title": "Reverse proxy",
   "proxy.mode.label": "Proxy that serves this server",
   "proxy.mode.qalaa": "The managed proxy (qalaa-proxy)",

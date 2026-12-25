@@ -118,6 +118,9 @@ pub async fn set_post(
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Err(r) = domains::enforceable(&st, &cx, server.id, row.on).await {
+        return r;
+    }
     match app_ops_store::set_maintenance(&st.pool, id, &row).await {
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
