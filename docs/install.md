@@ -279,6 +279,8 @@ There is no automatic downgrade. To go back, restore the database backup and ins
 
 ## Recover a locked-out account
 
+A signed-in user changes their own authenticator or makes new recovery codes on **Two-factor sign-in** (`/settings/2fa`), which also shows how many codes are left. It asks for the password and a current code or recovery code. The old authenticator works until a code from the new one is accepted, and the user's other sessions end.
+
 Two-factor sign-in is required for every role. If the only Owner loses the phone and the recovery codes, nobody inside the panel can reset them. The way back is a command on the panel host, which already holds the database:
 
 ```

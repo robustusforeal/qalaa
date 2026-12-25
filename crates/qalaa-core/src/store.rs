@@ -665,6 +665,69 @@ pub async fn confirm_totp(
     Ok(true)
 }
 
+pub async fn recovery_codes_left(pool: &PgPool, user: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+}
+
+/// An authenticator that replaces the confirmed one: the sealed secret and the step of the
+/// code that proved it.
+pub struct NewFactor<'a> {
+    pub sealed: &'a [u8],
+    pub step: i64,
+}
+
+/// Replaces an enrolled user's recovery codes, and the authenticator when `factor` is given,
+/// and ends the user's other sessions, all or nothing. `None` if the user is not enrolled.
+pub async fn renew_second_factor(
+    pool: &PgPool,
+    user: Uuid,
+    factor: Option<NewFactor<'_>>,
+    recovery_hashes: &[[u8; 32]],
+    keep: &[u8],
+) -> Result<Option<u64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // Locks the user row, so two renewals cannot mix their codes.
+    let found: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE id = $1 AND totp_enrolled_at IS NOT NULL FOR UPDATE",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if found.is_none() {
+        return Ok(None);
+    }
+    if let Some(f) = factor {
+        sqlx::query("UPDATE users SET totp_secret_enc = $2, totp_last_step = $3 WHERE id = $1")
+            .bind(user)
+            .bind(f.sealed)
+            .bind(f.step)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    for h in recovery_hashes {
+        sqlx::query("INSERT INTO recovery_codes (user_id, code_hash) VALUES ($1, $2)")
+            .bind(user)
+            .bind(h.as_slice())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let ended = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2")
+        .bind(user)
+        .bind(keep)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(Some(ended))
+}
+
 /// Atomic replay guard: true only if `step` is newer than the last accepted one.
 pub async fn advance_totp_step(pool: &PgPool, user: Uuid, step: i64) -> Result<bool, sqlx::Error> {
     let n =
