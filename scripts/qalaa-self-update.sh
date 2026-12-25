@@ -129,6 +129,52 @@ db_migrations() {
   with_db "$DB_URL" psql -X -A -t -c "SELECT count(*) FROM _sqlx_migrations" 2>/dev/null || true
 }
 
+# restore_database <url> <dump> <work file>: puts the database back to the dump, in one
+# transaction. Everything this role owns in "public" is dropped first: pg_restore --clean only
+# drops what is in the dump, so tables added by newer migrations would block it or survive it.
+restore_database() {
+  cat >"$3" <<'SQL' || return 1
+SET client_min_messages = warning;
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass::text AS name,
+           CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                          WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE'
+                          ELSE 'TABLE' END AS kind
+      FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','v','m','S','f')
+       AND c.relowner = current_user::regrole
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('DROP %s IF EXISTS %s CASCADE', r.kind, r.name);
+  END LOOP;
+  FOR r IN
+    SELECT p.oid::regprocedure::text AS name FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = current_user::regrole
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+                        AND d.objid = p.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('DROP ROUTINE IF EXISTS %s CASCADE', r.name);
+  END LOOP;
+  FOR r IN
+    SELECT t.oid::regtype::text AS name FROM pg_type t
+     WHERE t.typnamespace = 'public'::regnamespace AND t.typowner = current_user::regrole
+       AND t.typtype IN ('e','d')
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
+                        AND d.objid = t.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('DROP TYPE IF EXISTS %s CASCADE', r.name);
+  END LOOP;
+END
+$$;
+SQL
+  pg_restore --no-owner -f - "$2" >>"$3" || return 1
+  with_db "$1" sh -c 'exec psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$PGDATABASE" -f "$1"' sh "$3" >/dev/null
+}
+
 # restore_binaries: put the saved programs back, each with an atomic rename. Returns 1 if any
 # one could not be restored; the saved copies stay in $PREV either way.
 restore_binaries() {
@@ -280,9 +326,13 @@ fi
 systemctl stop "$SERVICE" || true
 AFTER_MIG="$(db_migrations)"
 if [ -z "$BEFORE_MIG" ] || [ "$BEFORE_MIG" != "$AFTER_MIG" ]; then
-  if ! with_db "$DB_URL" sh -c 'exec pg_restore --clean --if-exists --no-owner --single-transaction -d "$PGDATABASE" "$1"' sh "$BACKUP" 2>/dev/null; then
+  if ! restore_database "$DB_URL" "$BACKUP" "$WORK/restore.sql" 2>/dev/null; then
+    # The restore changed nothing (one transaction), so the database is still the new one and
+    # the old program may not start on it. Start what we can and say how to finish by hand.
     restore_binaries || true
+    systemctl start "$SERVICE" || true
     write_result failed health_failed_rollback_failed
+    echo "rollback failed: the database was not restored. Backup: $BACKUP. See docs/self-update.md, \"When the rollback fails\"." >&2
     exit 1
   fi
 fi

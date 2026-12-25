@@ -57,6 +57,9 @@ jobs:
       - name: Test (includes the Postgres audit-log test)
         run: cargo test --workspace -- --include-ignored
 
+      - name: Self-update database rollback
+        run: sh scripts/self-update-restore-test.sh
+
       - name: Proxy (Unix only code, built and tested on Linux)
         run: |
           cargo build -p qalaa-proxy
@@ -152,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: ShellCheck
-        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh scripts/e2e/deploy.sh scripts/install-test.sh
+        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh scripts/e2e/deploy.sh scripts/install-test.sh scripts/self-update-restore-test.sh
       - name: Installer keeps an existing sealing key
         run: sh scripts/install-test.sh
 
