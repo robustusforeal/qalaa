@@ -12,6 +12,7 @@ use crate::app_env::validate_name;
 use crate::build::{Branch, CommitSha};
 use crate::deploy::AppName;
 use crate::hook::GitHost;
+use crate::limits::{MAX_HOOK_BODY, within_size};
 use crate::proxy_config::Hostname;
 
 /// Every i18n key a validator in this module can return. A test elsewhere checks each one exists.
@@ -207,6 +208,7 @@ fn head_of(sha: Option<&str>, branch: Option<&str>) -> Result<PrHead, BadPayload
 
 /// `Ok(None)`: a valid event whose action needs no preview change (labels, reviews, ...).
 pub fn parse_event(host: GitHost, body: &[u8]) -> Result<Option<PrEvent>, BadPayload> {
+    let body = within_size(body, MAX_HOOK_BODY).ok_or(BadPayload)?;
     match host {
         GitHost::GitHub | GitHost::Gitea => from_github(body),
         GitHost::GitLab => from_gitlab(body),
@@ -628,6 +630,17 @@ mod tests {
 
     fn ev(host: GitHost, body: &[u8]) -> PrEvent {
         parse_event(host, body).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_body_over_the_size_limit_is_refused() {
+        let mut body = github("opened", "acme/web", "");
+        body.resize(MAX_HOOK_BODY, b' ');
+        assert!(matches!(parse_event(GitHost::GitHub, &body), Ok(Some(_))));
+        body.push(b' ');
+        for host in [GitHost::GitHub, GitHost::Gitea, GitHost::GitLab] {
+            assert_eq!(parse_event(host, &body), Err(BadPayload));
+        }
     }
 
     #[test]
