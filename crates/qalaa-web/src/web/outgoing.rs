@@ -82,6 +82,9 @@ pub fn emit_for_audit(st: &AppState, action: &str, resource: &str, outcome: Outc
     }
 }
 
+/// What the "send test" button sends. No webhook subscribes to it.
+const TEST_EVENT: &str = "webhook.test";
+
 /// Queues `event` for every webhook that listens to it and returns at once.
 pub fn emit(
     st: &AppState,
@@ -237,9 +240,18 @@ fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView]) -> String {
     }
     let mut out = String::from("<ul>");
     for h in hooks {
+        let test = form(
+            &format!("/integrations/webhooks/{}/test", h.id),
+            &cx.csrf,
+            &format!(
+                "<p><button type=\"submit\">{}</button></p>",
+                esc(&t(l, "hooks.test"))
+            ),
+        );
+        let edit = edit_form(l, cx, h);
         let names: Vec<String> = h.events.iter().map(|e| esc(&event_name(l, e))).collect();
         out.push_str(&format!(
-            "<li><code dir=\"ltr\">{}</code>: {}{}</li>",
+            "<li><code dir=\"ltr\">{}</code>: {}{test}{edit}{}</li>",
             esc(&shown_address(&h.url)),
             names.join(", "),
             form(
@@ -256,6 +268,44 @@ fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView]) -> String {
     out
 }
 
+fn event_boxes(l: Locale, chosen: &[String]) -> String {
+    EVENTS
+        .iter()
+        .map(|e| {
+            let checked = if chosen.iter().any(|c| c == e) {
+                " checked"
+            } else {
+                ""
+            };
+            format!(
+                "<p><label><input type=\"checkbox\" name=\"events\" value=\"{e}\"{checked}> {}</label></p>",
+                esc(&event_name(l, e))
+            )
+        })
+        .collect()
+}
+
+/// The stored address is never shown in full, so an empty field keeps it.
+fn edit_form(l: Locale, cx: &Ctx, h: &HookView) -> String {
+    let inner = format!(
+        "<p><label>{}<br><input type=\"url\" name=\"url\" autocomplete=\"off\" placeholder=\"https://\"></label></p>\
+         <fieldset><legend>{}</legend>{}</fieldset><p><button type=\"submit\">{}</button></p>",
+        esc(&t(l, "hooks.edit.url")),
+        esc(&t(l, "hooks.events")),
+        event_boxes(l, &h.events),
+        esc(&t(l, "hooks.edit.save")),
+    );
+    format!(
+        "<details><summary>{}</summary>{}</details>",
+        esc(&t(l, "hooks.edit")),
+        form(
+            &format!("/integrations/webhooks/{}/edit", h.id),
+            &cx.csrf,
+            &inner
+        )
+    )
+}
+
 /// Every refusal of the address, which the `url` field owns.
 const URL_ERRORS: [&str; 5] = [
     "webhook.invalid.scheme",
@@ -266,15 +316,7 @@ const URL_ERRORS: [&str; 5] = [
 ];
 
 fn add_form(l: Locale, cx: &Ctx, error: Option<&str>) -> String {
-    let boxes: String = EVENTS
-        .iter()
-        .map(|e| {
-            format!(
-                "<p><label><input type=\"checkbox\" name=\"events\" value=\"{e}\"> {}</label></p>",
-                esc(&event_name(l, e))
-            )
-        })
-        .collect();
+    let boxes = event_boxes(l, &[]);
     let inner = format!(
         "{}<fieldset><legend>{}</legend>{boxes}</fieldset><p><button type=\"submit\">{}</button></p>",
         field_err(
@@ -426,6 +468,105 @@ pub async fn add_post(
         esc(&t(l, "hooks.secret.done")),
     );
     page(l, StatusCode::OK, "webhook.secret.title", &nav(&cx), &body)
+}
+
+pub async fn edit_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageAlerts, "integrations").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let url = pairs
+        .iter()
+        .find(|(k, _)| k == "url")
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty());
+    let chosen: Vec<&str> = pairs
+        .iter()
+        .filter(|(k, _)| k == "events")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let unproc = StatusCode::UNPROCESSABLE_ENTITY;
+    let Some(events) = outgoing::parse_events(&chosen) else {
+        return render(&st, &cx, unproc, Some("hooks.invalid.events")).await;
+    };
+    if let Some(url) = url
+        && let Err(e) = check(url, &SystemResolver).await
+    {
+        return render(&st, &cx, unproc, Some(e.key())).await;
+    }
+    match outgoing::update(&st.pool, id, url, &events).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("outgoing webhook not changed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    audit(
+        &st,
+        who(a),
+        actions::WEBHOOK_OUT_UPDATE,
+        &format!("webhook:{id}"),
+        Outcome::Success,
+        json!({ "events": events, "address_changed": url.is_some() }),
+    )
+    .await;
+    redirect("/integrations/webhooks")
+}
+
+/// Sends one delivery of the event `webhook.test`, recorded like any other.
+pub async fn test_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageAlerts, "integrations").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let hook = match outgoing::config(&st.pool, &st.vault, id).await {
+        Ok(Some(h)) => h,
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("outgoing webhook not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let (delivery, at) = (Uuid::new_v4(), now_secs());
+    let body = outgoing::body(
+        TEST_EVENT,
+        delivery,
+        at,
+        &format!("webhook:{id}"),
+        "success",
+        &json!({}),
+    );
+    if let Err(e) = outgoing::create_delivery(&st.pool, delivery, id, TEST_EVENT, &body).await {
+        tracing::error!("test delivery not recorded: {e}");
+        return internal(cx.locale);
+    }
+    audit(
+        &st,
+        who(a),
+        actions::WEBHOOK_OUT_TEST,
+        &format!("webhook:{id}"),
+        Outcome::Success,
+        json!({ "delivery": delivery }),
+    )
+    .await;
+    let job = Job {
+        id: delivery,
+        webhook: id,
+        event: TEST_EVENT.to_owned(),
+        body,
+    };
+    tokio::spawn(run(st.clone(), hook, job, 0));
+    redirect("/integrations/webhooks")
 }
 
 pub async fn delete_post(

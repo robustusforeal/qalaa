@@ -193,6 +193,25 @@ pub async fn list(pool: &PgPool) -> Result<Vec<HookView>, sqlx::Error> {
         .collect()
 }
 
+/// Changes the events and, when one is given, the address. The secret and the history stay.
+pub async fn update(
+    pool: &PgPool,
+    id: Uuid,
+    url: Option<&str>,
+    events: &[String],
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE outgoing_webhooks SET url = coalesce($2, url), events = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(url)
+    .bind(events)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 /// Removes the webhook and, with it, its delivery history.
 pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query("DELETE FROM outgoing_webhooks WHERE id = $1")
