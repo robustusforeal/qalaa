@@ -42,7 +42,10 @@ pub fn event_for(action: &str, outcome: Outcome) -> Option<&'static str> {
     match (action, outcome) {
         (actions::DEPLOY_START, Outcome::Success) => Some(outgoing::DEPLOY_STARTED),
         (actions::DEPLOY_FINISH, Outcome::Success) => Some(outgoing::DEPLOY_FINISHED),
-        (actions::DEPLOY_FINISH, Outcome::Failure) => Some(outgoing::DEPLOY_FAILED),
+        (actions::DEPLOY_FINISH | actions::STACK_DEPLOY_FINISH, Outcome::Failure) => {
+            Some(outgoing::DEPLOY_FAILED)
+        }
+        (actions::BUILD_FINISH, Outcome::Failure) => Some(outgoing::BUILD_FAILED),
         (actions::BACKUP_FINISH, Outcome::Failure) => Some(outgoing::BACKUP_FAILED),
         _ => None,
     }
@@ -521,7 +524,17 @@ mod tests {
             event_for(actions::BACKUP_FINISH, Outcome::Failure),
             Some(outgoing::BACKUP_FAILED)
         );
+        assert_eq!(
+            event_for(actions::BUILD_FINISH, Outcome::Failure),
+            Some(outgoing::BUILD_FAILED)
+        );
+        assert_eq!(
+            event_for(actions::STACK_DEPLOY_FINISH, Outcome::Failure),
+            Some(outgoing::DEPLOY_FAILED)
+        );
         for (a, o) in [
+            (actions::BUILD_FINISH, Outcome::Success),
+            (actions::STACK_DEPLOY_FINISH, Outcome::Success),
             (actions::DEPLOY_START, Outcome::Failure),
             (actions::DEPLOY_START, Outcome::Denied),
             (actions::DEPLOY_FINISH, Outcome::Denied),

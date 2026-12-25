@@ -9,7 +9,9 @@ use std::time::Duration;
 use qalaa_core::apps::{self, AppRecord, Begin};
 use qalaa_core::audit::Outcome;
 use qalaa_core::build::{Branch, CommitSha, RepoUrl, parse_repo_path, registry_host_of};
-use qalaa_core::build_flow::{self, BuildPlan, Deployer, Launch, MigrationPlan, RegistryLogin};
+use qalaa_core::build_flow::{
+    self, BuildPlan, DeployState, Deployer, Launch, MigrationPlan, RegistryLogin,
+};
 use qalaa_core::build_source::{Overrides, SourceBuild};
 use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow, PlanLook, PlanSource};
 use qalaa_core::deploy::{AppName, Digest, ImageRepo};
@@ -24,6 +26,7 @@ use super::alerts::{self, FailureAlert, Kind};
 use super::approvals::{self, Verdict};
 use super::common::audit;
 use super::deploy::{Job, run_job};
+use super::outgoing;
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -165,6 +168,57 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow, slot: OwnedSemaphore
         }),
     )
     .await;
+    // A good build whose deploy could not start changed nothing on the server either.
+    let not_deployed = match &outcome {
+        Ok(o) => match &o.deploy {
+            DeployState::Failed(why) => Some(why.clone()),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    if let Some(why) = &not_deployed {
+        outgoing::emit(
+            st,
+            qalaa_core::outgoing::BUILD_FAILED,
+            resource,
+            "failure",
+            serde_json::json!({
+                "build": row.id, "commit": row.commit_sha, "digest": digest,
+                "code": "deploy_not_started",
+            }),
+        );
+        alert_failure(st, &row, digest, "deploy_not_started", why).await;
+    } else if !ok {
+        alert_failure(st, &row, digest, code.unwrap_or("unknown"), "").await;
+    }
+}
+
+/// The failure mail of a build. Logs are never included.
+async fn alert_failure(
+    st: &AppState,
+    row: &BuildRow,
+    digest: Option<&str>,
+    code: &str,
+    error: &str,
+) {
+    let app = match apps::get_app(&st.pool, row.app_id).await {
+        Ok(Some(app)) => app,
+        other => return tracing::error!("build {}: no alert, app not read: {other:?}", row.id),
+    };
+    let env = apps::open_env(&st.vault, app.id, &app.env_enc).unwrap_or_default();
+    alerts::spawn_failure(
+        st,
+        FailureAlert {
+            kind: Kind::Build,
+            app_id: app.id,
+            app: app.name,
+            server: app.server_name,
+            digest: digest.unwrap_or("-").to_owned(),
+            code: code.to_owned(),
+            error: error.to_owned(),
+        },
+        env,
+    );
 }
 
 /// Everything a build needs, validated, with secrets opened. Any problem is a refusal

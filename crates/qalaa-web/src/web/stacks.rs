@@ -35,6 +35,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::alerts::{self, FailureAlert, Kind};
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
@@ -802,6 +803,26 @@ async fn run_deploy(st: AppState, job: Job) {
         serde_json::json!({ "code": code }),
     )
     .await;
+    if status == Status::Failed {
+        alerts::spawn_failure(
+            &st,
+            FailureAlert {
+                kind: Kind::StackDeploy,
+                app_id: job.id,
+                app: job.name.clone(),
+                server: job.server.name.clone(),
+                digest: "-".to_owned(),
+                code: code.unwrap_or("unknown").to_owned(),
+                // The first line only: a kept log tail stays on the stack page.
+                error: detail
+                    .as_deref()
+                    .and_then(|d| d.lines().next())
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            job.env.clone(),
+        );
+    }
 }
 
 pub async fn deploy_post(
