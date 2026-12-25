@@ -234,6 +234,10 @@ pub fn detect(plan: &BuildPlan) -> Result<Start, String> {
     Ok(Start { script: s, stdin })
 }
 
+/// Build and push together must end on the builder within this, before the SSH limit:
+/// giving up on the client side alone would leave `docker build` running there.
+pub(crate) const REMOTE_BUILD_SECS: u64 = 43 * 60;
+
 /// Builds the image from the repository root, tags it `repo:sha`, pushes it. The last
 /// lines of the push output hold the digest.
 pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
@@ -257,8 +261,11 @@ pub fn build_push(plan: &BuildPlan) -> Result<Start, String> {
     }
     s.push_str(&format!(
         "cd {dir}\n{inside}\
-         docker build --pull -t {tag} {file_arg}{ctx_arg} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n\
-         docker push {tag} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 8000 \"$t/log\"; [ \"$rc\" -eq 0 ] || exit \"$rc\"\n",
+         end=$(($(date +%s) + {REMOTE_BUILD_SECS}))\n\
+         bounded() {{ l=$((end - $(date +%s))); [ \"$l\" -gt 0 ] || l=1; timeout -k 30 \"$l\" \"$@\"; }}\n\
+         failed() {{ [ \"$(date +%s)\" -lt \"$end\" ] || exit {EXIT_TIMEOUT}; exit \"$1\"; }}\n\
+         bounded docker build --pull -t {tag} {file_arg}{ctx_arg} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 24000 \"$t/log\"; [ \"$rc\" -eq 0 ] || failed \"$rc\"\n\
+         bounded docker push {tag} >\"$t/log\" 2>&1 && rc=0 || rc=$?; tail -c 8000 \"$t/log\"; [ \"$rc\" -eq 0 ] || failed \"$rc\"\n",
         dir = src_dir(plan),
         inside = stay_inside(&must, &may),
         file_arg = if generated {
@@ -936,5 +943,31 @@ mod tests {
         let c = cleanup(&plan());
         assert!(c.ends_with("exit 0"));
         assert!(c.contains("qalaa-chk-a1b2c3d4") && c.contains("qalaa-mig-a1b2c3d4"));
+    }
+
+    /// Runs the build and push lines in a real shell, with `docker` replaced by a function
+    /// and the deadline cut to one second.
+    #[cfg(unix)]
+    #[test]
+    fn a_build_or_push_past_the_deadline_is_stopped_and_exits_as_a_time_out() {
+        let script = build_push(&plan()).unwrap().script;
+        let tail = &script[script.find("end=$((").unwrap()..];
+        let tail = tail.replace(&format!("+ {REMOTE_BUILD_SECS}))"), "+ 1))");
+        let run = |docker: &str| {
+            let t = std::env::temp_dir().join(format!("qalaa-t-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&t).unwrap();
+            std::fs::write(t.join("docker"), format!("#!/bin/sh\n{docker}\n")).unwrap();
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("chmod +x \"$t/docker\"; PATH=\"$t:$PATH\"\n{tail}"))
+                .env("t", &t)
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(&t).unwrap();
+            status.code().unwrap()
+        };
+        assert_eq!(run("exit 0"), 0);
+        assert_eq!(run("exit 3"), 3);
+        assert_eq!(run("exec sleep 20"), i32::try_from(EXIT_TIMEOUT).unwrap());
     }
 }

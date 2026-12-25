@@ -25,6 +25,7 @@ mod demo;
 mod deploy;
 mod dns;
 mod dns_http;
+mod domain_recheck;
 mod domains;
 mod health;
 mod healthz;
@@ -469,6 +470,8 @@ pub fn app(state: AppState) -> Router {
     router
 }
 
+pub use domain_recheck::Recheck as DomainRecheck;
+
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
     build_worker::start(state).await
@@ -506,6 +509,7 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
             "{stale} terminal session(s) were interrupted by the last stop and are closed"
         );
     }
+    tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);
     Ok(())
 }

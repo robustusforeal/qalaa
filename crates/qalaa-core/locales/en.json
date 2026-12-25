@@ -1139,6 +1139,7 @@
   "access.password": "New password (leave empty to keep the current one)",
   "access.remove_auth": "Remove the password requirement",
   "access.save": "Save access rules",
+  "access.invalid.rename": "To set or change the user name, enter a new password too.",
   "access.invalid.cidr": "One of the addresses is not valid. Write an IPv4 or IPv6 address, or a range such as 10.0.0.0/8, one per line.",
   "access.invalid.user": "The user name is not valid. Use 1 to 64 letters, digits or the characters . _ @ -.",
   "access.invalid.password": "The password must be between 12 and 256 characters, and a user name is required with it.",
