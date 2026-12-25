@@ -3,6 +3,8 @@
 target
 crates/*/target
 docs
+# The panel compiles the logo in as its favicon (crates/qalaa-web/src/web/mod.rs).
+!docs/assets/logo.svg
 site
 *.md
 .env
