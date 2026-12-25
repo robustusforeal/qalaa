@@ -57,6 +57,7 @@ mod restart;
 mod restore;
 mod rollback;
 mod s3;
+mod scan;
 mod scope;
 mod search;
 mod secrets;
@@ -74,6 +75,7 @@ mod update;
 mod usage;
 mod users;
 mod volumes;
+mod workspace;
 
 use axum::Router;
 use axum::middleware;
@@ -196,6 +198,20 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/import", get(import::get).post(import::preview_post))
         .route("/apps/import/apply", post(import::apply_post))
+        .route("/workspace", get(workspace::get))
+        // The Form extractor has its own 2 MB default: raise it to the limit the middleware uses.
+        .route(
+            "/workspace/plan",
+            post(workspace::plan_post).layer(axum::extract::DefaultBodyLimit::max(
+                ctx::WORKSPACE_FORM_BYTES,
+            )),
+        )
+        .route(
+            "/workspace/apply",
+            post(workspace::apply_post).layer(axum::extract::DefaultBodyLimit::max(
+                ctx::WORKSPACE_FORM_BYTES,
+            )),
+        )
         .route("/apps/templates", get(templates::list_get))
         .route("/apps/templates/{id}", get(templates::detail_get))
         .route("/apps/{id}", get(apps::detail_get))
@@ -242,6 +258,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/apps/{id}/health", post(health::set_post))
         .route("/apps/{id}/auto-rollback", post(autorollback::set_post))
+        .route("/apps/{id}/scan-policy", post(scan::policy_post))
         .route("/apps/{id}/limits", post(limits::set_post))
         .route("/apps/{id}/volumes", post(volumes::add_post))
         .route("/apps/{id}/volumes/remove", post(volumes::remove_post))
