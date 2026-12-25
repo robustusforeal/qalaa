@@ -31,8 +31,8 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
-    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, latest_note, page,
-    redirect, submit, submit_danger, submit_quiet, time,
+    alert, anchored, empty_section, esc, field, fieldset, form, form_l, hidden, latest_note, named,
+    page, redirect, submit, submit_danger, submit_quiet, time,
 };
 use super::s3::S3Store;
 use super::state::AppState;
@@ -181,18 +181,19 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             .map(|tg| {
                 let times = last.get(&tg.id).copied().unwrap_or((None, None));
                 let actions = if v.can_manage {
+                    let row = format!("{} {}", tg.app_name, tg.name);
                     let one = |path: &str, button: String| {
                         form(&format!("/backups/targets/{}/{path}", tg.id), &cx.csrf, &button)
                     };
                     format!(
                         "{}{}{}",
-                        one("run", submit_quiet(l, "backups.run_now")),
+                        one("run", named(submit_quiet(l, "backups.run_now"), &row)),
                         if tg.kind.has_drill() {
-                            one("drill", submit_quiet(l, "backups.drill_now"))
+                            one("drill", named(submit_quiet(l, "backups.drill_now"), &row))
                         } else {
                             String::new()
                         },
-                        one("remove", submit_danger(l, "backups.remove")),
+                        one("remove", named(submit_danger(l, "backups.remove"), &row)),
                     )
                 } else {
                     String::new()

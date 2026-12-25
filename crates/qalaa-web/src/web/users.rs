@@ -28,7 +28,9 @@ use super::common::{
 };
 use super::confirm;
 use super::ctx::{Authed, Ctx};
-use super::html::{alert, err_if, esc, field_err, form, page, redirect, required_note, submit};
+use super::html::{
+    alert, err_if, esc, field_err, form, named, page, redirect, required_note, submit,
+};
 use super::state::AppState;
 
 /// `of` names the user of a row select; the invite select is named by its visible label.
@@ -84,20 +86,26 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                         &format!("/users/{}/role", u.id),
                         &cx.csrf,
                         &format!(
-                            "{}<button type=\"submit\">{}</button>",
+                            "{}{}",
                             role_select(l, "role", Some(u.role), Some(&u.username)),
-                            esc(&t(l, "users.change_role"))
+                            named(
+                                format!(
+                                    "<button type=\"submit\">{}</button>",
+                                    esc(&t(l, "users.change_role"))
+                                ),
+                                &u.username
+                            )
                         ),
                     ),
                     form(
                         &format!("/users/{}/{switch_path}", u.id),
                         &cx.csrf,
-                        &submit(l, switch_label),
+                        &named(submit(l, switch_label), &u.username),
                     ),
                     form(
                         &format!("/users/{}/reset-2fa", u.id),
                         &cx.csrf,
-                        &submit(l, "users.reset_2fa"),
+                        &named(submit(l, "users.reset_2fa"), &u.username),
                     ),
                 )
             };
@@ -244,10 +252,17 @@ fn email_cell(cx: &Ctx, u: &store::UserListItem) -> String {
         &cx.csrf,
         &format!(
             "<input type=\"email\" name=\"email\" value=\"{}\" maxlength=\"254\" dir=\"ltr\" \
-             aria-label=\"{}\" autocomplete=\"off\"><button type=\"submit\">{}</button>",
+             aria-label=\"{} {}\" autocomplete=\"off\">{}",
             esc(u.email.as_deref().unwrap_or("")),
             esc(&t(l, "users.col.email")),
-            esc(&t(l, "users.email_save"))
+            esc(&u.username),
+            named(
+                format!(
+                    "<button type=\"submit\">{}</button>",
+                    esc(&t(l, "users.email_save"))
+                ),
+                &u.username
+            )
         ),
     )
 }

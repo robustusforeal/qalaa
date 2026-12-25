@@ -144,6 +144,16 @@ async fn a_saved_secret_is_never_shown_and_only_its_name_is_audited() {
     let (s, html) = page(st.clone()).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains("DB_PASSWORD") && html.contains("Set"));
+    let admin = send(
+        &st,
+        Role::Admin,
+        Request::get(format!("/apps/{app}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .1;
+    assert!(admin.contains("aria-label=\"Delete DB_PASSWORD\">"));
     assert!(
         !html.contains("secrets/paste"),
         "a viewer gets no paste form"
