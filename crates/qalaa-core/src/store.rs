@@ -178,6 +178,7 @@ pub async fn set_user_disabled(
         for sql in [
             "DELETE FROM sessions WHERE user_id = $1",
             "DELETE FROM enrol_tokens WHERE user_id = $1",
+            "DELETE FROM password_reset_tokens WHERE user_id = $1",
             "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
         ] {
             sqlx::query(sql).bind(id).execute(&mut *tx).await?;
@@ -210,6 +211,11 @@ pub async fn change_password(
     if n != 1 {
         return Ok(None);
     }
+    // A reset token asked for before this change must not undo it.
+    sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
     let ended = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2")
         .bind(user)
         .bind(keep)
@@ -885,6 +891,119 @@ async fn reset_factor(
     crate::audit::append(&mut *tx, &ev).await?;
     tx.commit().await?;
     Ok(Some((id, role)))
+}
+
+/// Stores the hash of a one-time password reset token for `target`, replacing an earlier one.
+/// `owner` is the Owner asking from the panel, who never reaches an Owner account; `None` is
+/// the host command, which reaches any account. `None` back (nothing written) if there is no
+/// such account, it is disabled or it signs in through a provider only. Nothing about the
+/// account changes until the token is used.
+pub async fn issue_password_reset(
+    pool: &PgPool,
+    target: Uuid,
+    owner: Option<Uuid>,
+    token_hash: &[u8],
+    ttl_secs: f64,
+    audit_action: &str,
+) -> Result<Option<Role>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT role FROM users WHERE id = $1 AND password_hash <> '!' AND disabled_at IS NULL
+           AND ($2 OR role <> 'owner') FOR UPDATE",
+    )
+    .bind(target)
+    .bind(owner.is_none())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let role = role_of(&row, "role")?;
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + make_interval(secs => $3))
+         ON CONFLICT (user_id) DO UPDATE
+         SET token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at",
+    )
+    .bind(token_hash)
+    .bind(target)
+    .bind(ttl_secs)
+    .execute(&mut *tx)
+    .await?;
+    let (actor_kind, actor_id, actor_role) = match owner {
+        None => ("system", "host-cli".to_owned(), None),
+        Some(o) => ("user", o.to_string(), Some(Role::Owner)),
+    };
+    let ev = crate::audit::AuditEvent {
+        actor_kind,
+        actor_id,
+        actor_role,
+        action: audit_action.to_owned(),
+        resource: "users".to_owned(),
+        outcome: crate::audit::Outcome::Success,
+        detail: serde_json::json!({ "user": target.to_string(), "role": role.as_str() }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
+    tx.commit().await?;
+    Ok(Some(role))
+}
+
+/// Single use, in one transaction: spends the reset token, sets the new password hash, ends
+/// every session, revokes the API tokens and writes the audit row. The second factor is not
+/// touched. `None` (nothing changed) if the token is unknown, used or expired, or the account
+/// is disabled or has no password.
+pub async fn redeem_password_reset(
+    pool: &PgPool,
+    token_hash: &[u8],
+    password_hash: &str,
+    ip: &str,
+    audit_action: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // The user row first, as `issue_password_reset` and a disable lock it.
+    let user: Option<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM password_reset_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = $1 AND t.expires_at > now()
+           AND u.password_hash <> '!' AND u.disabled_at IS NULL
+         FOR UPDATE OF u",
+    )
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(user) = user else {
+        return Ok(None);
+    };
+    let spent = sqlx::query("DELETE FROM password_reset_tokens WHERE token_hash = $1")
+        .bind(token_hash)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if spent != 1 {
+        return Ok(None);
+    }
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user)
+        .bind(password_hash)
+        .execute(&mut *tx)
+        .await?;
+    for sql in [
+        "DELETE FROM sessions WHERE user_id = $1",
+        "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+    ] {
+        sqlx::query(sql).bind(user).execute(&mut *tx).await?;
+    }
+    let ev = crate::audit::AuditEvent {
+        actor_kind: "user",
+        actor_id: "anonymous".to_owned(),
+        actor_role: None,
+        action: audit_action.to_owned(),
+        resource: "users".to_owned(),
+        outcome: crate::audit::Outcome::Success,
+        detail: serde_json::json!({ "user": user.to_string(), "ip": ip }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
+    tx.commit().await?;
+    Ok(Some(user))
 }
 
 /// Single use, in one transaction: spends the recovery token and starts the enrol session

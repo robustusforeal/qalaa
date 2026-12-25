@@ -8,11 +8,13 @@ use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
-use qalaa_core::auth::password;
+use qalaa_core::auth::token::{hash_token, new_token};
+use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::t;
 use qalaa_core::store;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::time::Instant;
 
 use super::actions;
 use super::auth::{check_second_factor, ip_key, refund, reserve, user_key};
@@ -20,6 +22,7 @@ use super::common::{audit, internal, nav, need_full, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, err_if, esc, field, field_err, form, page, redirect, submit};
 use super::state::AppState;
+use qalaa_core::auth::ratelimit::Acquire;
 
 #[derive(Deserialize)]
 pub struct PasswordForm {
@@ -195,6 +198,156 @@ pub async fn post(
             refund(&st, &ik, &uk); // a server fault is not a guess; the spent code stays spent
             tracing::error!("password change failed: {e}");
             internal(cx.locale)
+        }
+    }
+}
+
+// ---- forgotten password ------------------------------------------------------
+
+/// How long a password reset token can be used.
+pub(super) const RESET_TTL_SECS: f64 = 3600.0;
+
+/// `qalaa-web reset-password --user NAME`, run on the panel host. Writes an audit row and
+/// returns the one-time token for `/reset-password`. Nothing else changes until it is used.
+pub async fn issue_reset_token(pool: &sqlx::PgPool, username: &str) -> Result<String, String> {
+    let username = normalize_username(username).map_err(|_| "not a valid username".to_owned())?;
+    let db = |e: sqlx::Error| format!("database error, nothing was changed: {e}");
+    let token = new_token().map_err(|_| "no random token".to_owned())?;
+    let user = store::find_user_by_name(pool, &username)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| format!("no user named '{username}'"))?;
+    store::issue_password_reset(
+        pool,
+        user.id,
+        None,
+        &hash_token(&token),
+        RESET_TTL_SECS,
+        actions::PASSWORD_RESET,
+    )
+    .await
+    .map_err(db)?
+    .ok_or_else(|| {
+        format!("'{username}' is disabled or signs in through the company provider only")
+    })?;
+    Ok(token)
+}
+
+#[derive(Deserialize)]
+pub struct ResetForm {
+    token: String,
+    password: String,
+    confirm: String,
+}
+
+fn reset_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
+    let l = cx.locale;
+    let secret = |label, name, extra, errors: &[&str]| {
+        field_err(
+            l,
+            label,
+            name,
+            "password",
+            "",
+            extra,
+            err_if(error_key, errors),
+        )
+    };
+    let new = "required autocomplete=\"new-password\"";
+    let inner = format!(
+        "<p>{}</p>{}{}{}{}{}",
+        esc(&t(l, "password_reset.intro")),
+        error_key.map(|k| alert(l, k)).unwrap_or_default(),
+        secret(
+            "password_reset.token",
+            "token",
+            "required autocomplete=\"off\"",
+            &["password_reset.bad_token"]
+        ),
+        secret("password_change.new", "password", new, &["password.policy"]),
+        secret("password.confirm", "confirm", new, &["password.mismatch"]),
+        submit(l, "password_reset.submit"),
+    );
+    page(
+        l,
+        status,
+        "password_reset.title",
+        &nav(cx),
+        &form("/reset-password", &cx.csrf, &inner),
+    )
+}
+
+pub async fn reset_get(Extension(cx): Extension<Ctx>) -> Response {
+    reset_page(&cx, StatusCode::OK, None)
+}
+
+/// Trades a one-time reset token for a new password. It never signs anyone in: the second
+/// factor is still asked for at the next sign-in.
+pub async fn reset_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<ResetForm>,
+) -> Response {
+    if f.password != f.confirm {
+        return reset_page(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("password.mismatch"),
+        );
+    }
+    // Per client only, like `/recover`: the token cannot be guessed, and a shared key would
+    // let any visitor lock a real reset out. A bad token keeps its slot.
+    let ik = format!("reset-ip:{}", cx.ip);
+    if st.ip_limiter.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
+        return reset_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
+    }
+    let Ok(phc) = password::hash(&f.password) else {
+        st.ip_limiter.refund(&ik);
+        return reset_page(
+            &cx,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("password.policy"),
+        );
+    };
+    let redeemed = store::redeem_password_reset(
+        &st.pool,
+        &hash_token(f.token.trim()),
+        &phc,
+        &cx.ip.to_string(),
+        actions::PASSWORD_RESET_USED,
+    )
+    .await;
+    let l = cx.locale;
+    match redeemed {
+        Ok(Some(_)) => {
+            st.ip_limiter.refund(&ik);
+            let body = format!(
+                "<p>{}</p><p><a href=\"/login\">{}</a></p>",
+                esc(&t(l, "password_reset.done")),
+                esc(&t(l, "error.sign_in")),
+            );
+            page(l, StatusCode::OK, "password_reset.title", &nav(&cx), &body)
+        }
+        Ok(None) => {
+            audit(
+                &st,
+                None,
+                actions::PASSWORD_RESET_USED,
+                "users",
+                Outcome::Failure,
+                serde_json::json!({ "ip": cx.ip }),
+            )
+            .await;
+            reset_page(
+                &cx,
+                StatusCode::UNAUTHORIZED,
+                Some("password_reset.bad_token"),
+            )
+        }
+        Err(e) => {
+            st.ip_limiter.refund(&ik);
+            tracing::error!("password reset failed: {e}");
+            internal(l)
         }
     }
 }

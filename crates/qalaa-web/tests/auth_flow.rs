@@ -1482,6 +1482,116 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_forgotten_password_is_reset_once_by_the_host_or_the_owner() {
+    let e = env().await;
+    let (boss, bsecret) = make_user(&e, "boss", Role::Owner).await;
+    let (vic, vsecret) = make_user(&e, "vic", Role::Viewer).await;
+    let mut old = full_login(&e, "vic", &vsecret).await;
+    sqlx::query(
+        "INSERT INTO api_tokens (user_id, name, role, token_hash, hint, expires_at)
+         VALUES ($1, 'ci', 'viewer', $2, 'abcd', now() + interval '1 day')",
+    )
+    .bind(vic)
+    .bind(vec![9u8; 32])
+    .execute(&e.pool)
+    .await
+    .unwrap();
+
+    // Only the Owner, only after confirming, never for an Owner account.
+    old.get("/").await;
+    let r = old
+        .post(
+            &format!("/users/{vic}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let mut owner = full_login(&e, "boss", &bsecret).await;
+    owner.get("/users").await;
+    let r = owner
+        .post(
+            &format!("/users/{vic}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert!(r.body.contains("/terminal/reauth"));
+    reauth(&e, &owner).await;
+    let r = owner
+        .post(
+            &format!("/users/{boss}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = owner
+        .post(
+            &format!("/users/{vic}/reset-password"),
+            &[("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let token = shown_token(&r.body);
+    // Making a token changes nothing for the user.
+    assert_eq!(old.get("/").await.status, StatusCode::OK);
+
+    let new = "a brand new passphrase 42";
+    let mut c = Client::new(&e.state);
+    c.get("/reset-password").await;
+    let weak = [
+        ("token", token.as_str()),
+        ("password", "a"),
+        ("confirm", "a"),
+    ];
+    assert_eq!(
+        c.post("/reset-password", &weak).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let good = [
+        ("token", token.as_str()),
+        ("password", new),
+        ("confirm", new),
+    ];
+    assert_eq!(
+        c.post("/reset-password", &good).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        c.post("/reset-password", &good).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_ne!(old.get("/").await.status, StatusCode::OK);
+    let live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(vic)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(live, 0);
+    let mut c = Client::new(&e.state);
+    c.get("/login").await;
+    assert_eq!(c.login("vic", new).await.location(), "/2fa/verify");
+
+    // The host command reaches the Owner; a provider-only account is refused.
+    assert!(
+        qalaa_web::web::issue_reset_token(&e.pool, "Boss")
+            .await
+            .is_ok()
+    );
+    sqlx::query("UPDATE users SET password_hash = '!' WHERE id = $1")
+        .bind(vic)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    assert!(
+        qalaa_web::web::issue_reset_token(&e.pool, "vic")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn signing_in_returns_to_the_page_that_was_asked_for() {
     let e = env().await;
     let (_, secret) = make_user(&e, "alice", Role::Admin).await;

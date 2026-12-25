@@ -3,6 +3,8 @@
 pub const SETUP_OWNER: &str = "setup.owner_created";
 pub const USER_2FA_RESET: &str = "user.2fa_reset";
 pub const RECOVER_ENROL: &str = "user.recover_enrol";
+pub const PASSWORD_RESET: &str = "user.password_reset";
+pub const PASSWORD_RESET_USED: &str = "user.password_reset_used";
 pub const LOGIN_SUCCESS: &str = "login.success";
 pub const LOGIN_FAILURE: &str = "login.failure";
 pub const LOGIN_RATE_LIMITED: &str = "login.rate_limited";

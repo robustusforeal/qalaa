@@ -256,7 +256,8 @@ fn came_from(headers: &HeaderMap) -> &str {
 /// Why a post without a usable token is refused. With no session on a path that needs one,
 /// the session ended while the form was open.
 fn refused_post(locale: Locale, headers: &HeaderMap, path: &str, signed_in: bool) -> Response {
-    let open = matches!(path, "/login" | "/setup" | "/recover") || path.starts_with("/invite");
+    let open = matches!(path, "/login" | "/setup" | "/recover" | "/reset-password")
+        || path.starts_with("/invite");
     if signed_in || open {
         let back = came_from(headers);
         refusal(

@@ -98,6 +98,7 @@ pub use common::parent_page;
 pub use ctx::{Authed, Ctx, Side, cookie, origin_ok, pick_ip};
 pub use deploy::reconcile_interrupted;
 pub use healthz::probe as healthcheck;
+pub use password_change::issue_reset_token;
 pub use state::{AppState, Config};
 
 const FAVICON: &str = include_str!("../../../../docs/assets/logo.svg");
@@ -128,6 +129,10 @@ pub fn routes() -> Router<AppState> {
         .route("/home/dismiss", post(home::dismiss_post))
         .route("/setup", get(auth::setup_get).post(auth::setup_post))
         .route("/recover", get(auth::recover_get).post(auth::recover_post))
+        .route(
+            "/reset-password",
+            get(password_change::reset_get).post(password_change::reset_post),
+        )
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/login/oidc", get(oidc_login::start_get))
         .route("/login/oidc/callback", get(oidc_login::callback_get))
@@ -466,6 +471,10 @@ pub fn routes() -> Router<AppState> {
         .route("/users/{id}/disable", post(users::disable_post))
         .route("/users/{id}/enable", post(users::enable_post))
         .route("/users/{id}/reset-2fa", post(users::reset_2fa_post))
+        .route(
+            "/users/{id}/reset-password",
+            post(users::reset_password_post),
+        )
         .route("/users/{id}/email", post(users::email_post))
         .route(
             "/users/{id}/apps",
