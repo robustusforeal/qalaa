@@ -1,6 +1,8 @@
 //! Apps: list, create and detail with the deploy history. Deploying itself is in
 //! `deploy.rs`. Stored env values are never shown, only the variable names.
 
+use std::collections::HashMap;
+
 use axum::Form;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
@@ -12,6 +14,7 @@ use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::auth::token::new_token;
 use qalaa_core::deploy::{AppName, Digest, ImageRepo, parse_env, parse_health_path, parse_port};
 use qalaa_core::i18n::{Locale, t};
+use qalaa_core::monitor::Entity;
 use qalaa_core::role::Role;
 use qalaa_core::scan;
 use qalaa_core::scan_store;
@@ -196,10 +199,12 @@ fn new_form(
     servers: &[ServerRecord],
     error_key: Option<&str>,
     v: Option<&NewAppForm>,
+    room: &HashMap<Uuid, Room>,
 ) -> Response {
     let l = cx.locale;
     let g = |f: fn(&NewAppForm) -> &str| v.map_or("", f);
     let chosen = g(|n| &n.server);
+    let tpl = templates::find(g(|n| &n.template));
     let options: String = servers
         .iter()
         .map(|s| {
@@ -208,10 +213,18 @@ fn new_form(
             } else {
                 ""
             };
-            format!("<option value=\"{}\"{sel}>{}</option>", s.id, esc(&s.name))
+            let free = tpl
+                .zip(room.get(&s.id))
+                .map(|(x, r)| room_note(l, x, r))
+                .unwrap_or_default();
+            format!(
+                "<option value=\"{}\"{sel}>{}{}</option>",
+                s.id,
+                esc(&s.name),
+                esc(&free)
+            )
         })
         .collect();
-    let tpl = templates::find(g(|n| &n.template));
     let inner = format!(
         "<p>{}</p>{}{}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}{}{}{}{}{}",
         esc(&t(l, "apps.add_intro")),
@@ -285,6 +298,72 @@ fn new_form(
     )
 }
 
+/// What monitoring last measured as free on a server, in MB. Either figure may be missing.
+#[derive(Default, Clone, Copy)]
+struct Room {
+    ram: Option<f64>,
+    disk: Option<f64>,
+}
+
+/// Free RAM and root disk per server from the last ten minutes of samples. Without samples,
+/// or if they cannot be read, the form simply shows no figures: installing still works.
+async fn free_room(
+    pool: &sqlx::PgPool,
+    servers: &[ServerRecord],
+    template: &str,
+) -> HashMap<Uuid, Room> {
+    // Only a template form shows figures.
+    if templates::find(template).is_none() {
+        return HashMap::new();
+    }
+    let latest = match qalaa_core::monitor::store::latest(pool).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("free memory and disk not read: {e}");
+            return HashMap::new();
+        }
+    };
+    let value = |target: &str, metric: &str| {
+        latest
+            .iter()
+            .find(|x| x.target == target && x.metric == metric)
+            .map(|x| x.value)
+    };
+    servers
+        .iter()
+        .map(|s| {
+            let room = Room {
+                ram: value(&Entity::Server.target(s.id), "mem_free_mb"),
+                disk: value(&Entity::Disk("/".into()).target(s.id), "disk_free_mb"),
+            };
+            (s.id, room)
+        })
+        .collect()
+}
+
+/// The text after a server's name: what is free, and whether the template may not fit.
+fn room_note(l: Locale, tpl: &Template, r: &Room) -> String {
+    let part = |key: &str, mb: Option<f64>| mb.map(|v| format!("{} {v:.0} MB", t(l, key)));
+    let parts: Vec<String> = [part("store.ram", r.ram), part("store.disk", r.disk)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    let short = |free: Option<f64>, need: u32| free.is_some_and(|v| v < f64::from(need));
+    let tight = if short(r.ram, tpl.min_ram_mb) || short(r.disk, tpl.min_disk_mb) {
+        format!(": {}", t(l, "templates.room.tight"))
+    } else {
+        String::new()
+    };
+    format!(
+        " ({} {}){tight}",
+        t(l, "templates.room.free"),
+        parts.join(", ")
+    )
+}
+
 /// The tag the panel resolves and the secrets that will be generated, for a template form.
 fn template_notes(l: Locale, tpl: &Template) -> String {
     let generated: Vec<&str> = tpl.generated_keys().collect();
@@ -308,12 +387,17 @@ fn template_notes(l: Locale, tpl: &Template) -> String {
         )
     };
     format!(
-        "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p>{gen_note}{volume_note}",
+        "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p><p>{} {} {} MB, {} {} MB</p>{gen_note}{volume_note}",
         esc(tpl.name),
         esc(&desc(l, tpl)),
         esc(&t(l, "templates.hint")),
         esc(tpl.repo),
         esc(tpl.tag),
+        esc(&t(l, "templates.room.needs")),
+        esc(&t(l, "store.ram")),
+        tpl.min_ram_mb,
+        esc(&t(l, "store.disk")),
+        tpl.min_disk_mb,
     )
 }
 
@@ -366,7 +450,10 @@ pub async fn new_get(
             &nav(&cx),
             &alert(cx.locale, "apps.no_servers"),
         ),
-        Ok(s) => new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref()),
+        Ok(s) => {
+            let room = free_room(&st.pool, &s, q.template.trim()).await;
+            new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref(), &room)
+        }
         Err(e) => {
             tracing::error!("list servers failed: {e}");
             internal(cx.locale)
@@ -390,16 +477,20 @@ pub async fn new_post(
             return internal(cx.locale);
         }
     };
-    let again = |status, key| new_form(&cx, status, &servers, Some(key), Some(&f));
+    // The figures are read only when the form comes back, never on the way to a create.
+    let again = async |status, key| {
+        let room = free_room(&st.pool, &servers, &f.template).await;
+        new_form(&cx, status, &servers, Some(key), Some(&f), &room)
+    };
     let v = match validate(&f) {
         Ok(v) => v,
-        Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
+        Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k).await,
     };
     let mut v = v;
     if let Some(tpl) = v.template {
         match tpl.complete_env(&v.env, || new_token().ok()) {
             Ok(env) => v.env = env,
-            Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k),
+            Err(k) => return again(StatusCode::UNPROCESSABLE_ENTITY, k).await,
         }
     }
     // Last, so that a form with a mistake never waits for a server.
@@ -408,24 +499,26 @@ pub async fn new_post(
         (None, Some(tpl)) => {
             match apps::name_taken(&st.pool, v.name.as_str()).await {
                 Ok(false) => {}
-                Ok(true) => return again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
+                Ok(true) => return again(StatusCode::CONFLICT, "apps.invalid.duplicate").await,
                 Err(e) => {
                     tracing::error!("app name lookup failed: {e}");
                     return internal(cx.locale);
                 }
             }
             let Some(server) = servers.iter().find(|s| s.id == v.server) else {
-                return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server");
+                return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server").await;
             };
             match docker_of(server).resolve_digest(&v.repo, tpl.tag).await {
                 Ok(d) => (d, Some(tpl.tag)),
                 Err(e) => {
                     tracing::warn!("digest of {}:{} not resolved: {e}", tpl.repo, tpl.tag);
-                    return again(StatusCode::BAD_GATEWAY, "apps.digest.unresolved");
+                    return again(StatusCode::BAD_GATEWAY, "apps.digest.unresolved").await;
                 }
             }
         }
-        (None, None) => return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.digest"),
+        (None, None) => {
+            return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.digest").await;
+        }
     };
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &v.env) else {
@@ -457,7 +550,7 @@ pub async fn new_post(
                 if let Err(e) = volumes_store::delete_app(&st.pool, id, None).await {
                     tracing::error!("app {id} left behind after a volume failure: {e}");
                 }
-                return again(StatusCode::CONFLICT, "volumes.conflict.taken");
+                return again(StatusCode::CONFLICT, "volumes.conflict.taken").await;
             }
             let keys: Vec<&str> = v.env.iter().map(|(k, _)| k.as_str()).collect();
             audit(
@@ -477,9 +570,11 @@ pub async fn new_post(
             }
             redirect(&format!("/apps/{id}"))
         }
-        Ok(CreateOutcome::DuplicateName) => again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
+        Ok(CreateOutcome::DuplicateName) => {
+            again(StatusCode::CONFLICT, "apps.invalid.duplicate").await
+        }
         Ok(CreateOutcome::NoServer) => {
-            again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server")
+            again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server").await
         }
         Err(e) => {
             tracing::error!("create app failed: {e}");
@@ -816,7 +911,14 @@ mod tests {
         };
         let tpl = templates::find("searxng").unwrap();
         let prefill = from_template(tpl);
-        let res = new_form(&cx, StatusCode::OK, &[], None, Some(&prefill));
+        let res = new_form(
+            &cx,
+            StatusCode::OK,
+            &[],
+            None,
+            Some(&prefill),
+            &HashMap::new(),
+        );
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();
