@@ -194,6 +194,9 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `backup.storage` | The backup storage settings were changed. See [backups.md](backups.md). |
 | `backup.target_add` | A backup target was added. |
 | `backup.target_remove` | A backup target was removed. |
+| `backup.target_edit` | The schedule, retention or drill settings of a backup target were changed. |
+| `backup.target_pause` | A backup target was paused. |
+| `backup.target_resume` | A paused backup target was resumed. |
 | `backup.run` | A backup started. |
 | `backup.finish` | A backup ended. |
 | `backup.prune` | Old backups were pruned. |

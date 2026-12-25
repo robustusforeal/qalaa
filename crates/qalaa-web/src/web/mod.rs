@@ -11,6 +11,7 @@ mod apps;
 mod audit_export;
 mod auth;
 mod autorollback;
+mod backup_edit;
 mod backup_worker;
 mod backups;
 mod build_worker;
@@ -185,6 +186,15 @@ pub fn routes() -> Router<AppState> {
             get(backups::storage_get).post(backups::storage_post),
         )
         .route("/backups/targets", post(backups::add_post))
+        .route(
+            "/backups/targets/{id}/edit",
+            get(backup_edit::get).post(backup_edit::post),
+        )
+        .route("/backups/targets/{id}/pause", post(backup_edit::pause_post))
+        .route(
+            "/backups/targets/{id}/resume",
+            post(backup_edit::resume_post),
+        )
         .route("/backups/targets/{id}/run", post(backups::run_post))
         .route("/backups/targets/{id}/drill", post(backups::drill_post))
         .route("/backups/targets/{id}/remove", post(backups::remove_post))

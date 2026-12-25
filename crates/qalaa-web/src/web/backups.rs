@@ -183,7 +183,14 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                         form(&format!("/backups/targets/{}/{path}", tg.id), &cx.csrf, &button)
                     };
                     format!(
-                        "{}{}{}",
+                        "<a href=\"/backups/targets/{}/edit\">{}</a>{}{}{}{}",
+                        tg.id,
+                        esc(&t(l, "backups.edit")),
+                        if tg.enabled {
+                            one("pause", submit_quiet(l, "backups.pause"))
+                        } else {
+                            one("resume", submit_quiet(l, "backups.resume"))
+                        },
                         one("run", submit_quiet(l, "backups.run_now")),
                         if tg.kind.has_drill() {
                             one("drill", submit_quiet(l, "backups.drill_now"))
@@ -200,7 +207,11 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                     esc(&tg.app_name),
                     esc(&tg.name),
                     esc(&kind_text(l, tg)),
-                    esc(&schedule_text(l, tg)),
+                    esc(&if tg.enabled {
+                        schedule_text(l, tg)
+                    } else {
+                        format!("{} ({})", schedule_text(l, tg), t(l, "backups.paused"))
+                    }),
                     tg.retention,
                     esc(&when_opt(times.0)),
                     esc(&if tg.kind.has_drill() { when_opt(times.1) } else { t(l, "backups.drill.none") }),
@@ -392,7 +403,15 @@ fn source_fields(l: Locale, kind: &str) -> String {
     out
 }
 
-fn schedule_fields(l: Locale) -> String {
+pub(super) fn schedule_fields(l: Locale, tg: Option<&Target>) -> String {
+    let (freq, hour, minute, retention) = tg.map_or(("daily", 3, 0, 7), |t| {
+        (
+            t.schedule.frequency.as_str(),
+            t.schedule.hour,
+            t.schedule.minute,
+            t.retention,
+        )
+    });
     let freqs: Vec<(String, String)> = ["daily", "hourly"]
         .iter()
         .map(|k| ((*k).to_owned(), t(l, &format!("backups.freq.{k}"))))
@@ -401,14 +420,14 @@ fn schedule_fields(l: Locale) -> String {
         labelled(
             l,
             "backups.field.frequency",
-            &select("frequency", &freqs, "daily"),
+            &select("frequency", &freqs, freq),
         ),
         field(
             l,
             "backups.field.hour",
             "hour",
             "number",
-            "3",
+            &hour.to_string(),
             "min=\"0\" max=\"23\"",
         ),
         field(
@@ -416,7 +435,7 @@ fn schedule_fields(l: Locale) -> String {
             "backups.field.minute",
             "minute",
             "number",
-            "0",
+            &minute.to_string(),
             "min=\"0\" max=\"59\"",
         ),
         field(
@@ -424,18 +443,30 @@ fn schedule_fields(l: Locale) -> String {
             "backups.field.retention",
             "retention",
             "number",
-            "7",
+            &retention.to_string(),
             "min=\"1\" max=\"365\" required",
         ),
     ]
     .concat()
 }
 
-fn drill_fields(l: Locale, drill_srv: &[(String, String)]) -> String {
+pub(super) fn drill_fields(
+    l: Locale,
+    drill_srv: &[(String, String)],
+    tg: Option<&Target>,
+) -> String {
+    let checked = if tg.is_none_or(|t| t.drill_enabled) {
+        " checked"
+    } else {
+        ""
+    };
+    let server = tg
+        .and_then(|t| t.drill_server_id)
+        .map_or_else(String::new, |s| s.to_string());
     let ltr = "dir=\"ltr\"";
     [
         format!(
-            "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\" checked> {}</label></p>",
+            "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\"{checked}> {}</label></p>",
             esc(&t(l, "backups.field.drill_enabled"))
         ),
         field(
@@ -443,16 +474,16 @@ fn drill_fields(l: Locale, drill_srv: &[(String, String)]) -> String {
             "backups.field.drill_days",
             "drill_every_days",
             "number",
-            "7",
+            &tg.map_or(7, |t| t.drill_every_days).to_string(),
             "min=\"1\" max=\"90\"",
         ),
-        labelled(l, "backups.field.drill_server", &select("drill_server", drill_srv, "")),
+        labelled(l, "backups.field.drill_server", &select("drill_server", drill_srv, &server)),
         field(
             l,
             "backups.field.drill_image",
             "drill_image",
             "text",
-            "postgres:16-alpine",
+            tg.map_or("postgres:16-alpine", |t| t.drill_image.as_str()),
             &format!("maxlength=\"200\" {ltr}"),
         ),
         field(
@@ -460,7 +491,7 @@ fn drill_fields(l: Locale, drill_srv: &[(String, String)]) -> String {
             "backups.field.drill_table",
             "drill_table",
             "text",
-            "",
+            tg.and_then(|t| t.drill_table.as_deref()).unwrap_or(""),
             &format!("maxlength=\"127\" {ltr}"),
         ),
     ]
@@ -519,12 +550,16 @@ fn target_form(
         ]
         .concat(),
     );
-    let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l));
+    let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l, None));
     // A MySQL dump has no restore drill, so its group is left out.
     let drill = if kind == "mysql" {
         String::new()
     } else {
-        fieldset(l, "backups.legend.drill", &drill_fields(l, &drill_srv))
+        fieldset(
+            l,
+            "backups.legend.drill",
+            &drill_fields(l, &drill_srv, None),
+        )
     };
     let inner = format!("{target}{schedule}{drill}{}", submit(l, "backups.add"));
     anchored(

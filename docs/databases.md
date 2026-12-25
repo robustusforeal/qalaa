@@ -56,7 +56,7 @@ The password reaches the server on stdin into a mode 600 file on tmpfs, and the 
 
 Only PostgreSQL and MySQL have a backup kind. Redis shows "Backups: PostgreSQL and MySQL only for now".
 
-For a running PostgreSQL or MySQL database, press **Add a daily backup schedule**. It creates a target named `NAME-daily` with these defaults: every day at 03:00 UTC, keep 7 backups, and a restore drill enabled. You can change the target afterwards on the backups page. A backup needs the S3 storage to be set up first: see [backups.md](backups.md#set-up). Adding a schedule needs the Owner or Admin role (`ManageBackups`) and a database in the Running state.
+For a running PostgreSQL or MySQL database, press **Add a daily backup schedule**. It creates a target named `NAME-daily` with these defaults: every day at 03:00 UTC, keep 7 backups, and a restore drill enabled. On the backups page you can afterwards edit its schedule, retention and drill, or pause it. A backup needs the S3 storage to be set up first: see [backups.md](backups.md#set-up). Adding a schedule needs the Owner or Admin role (`ManageBackups`) and a database in the Running state.
 
 ## What a restore does
 
