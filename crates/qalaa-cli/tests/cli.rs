@@ -960,3 +960,25 @@ fn help_works_after_any_command() {
     }
     assert!(parse(&args("nope --help")).is_err());
 }
+
+#[tokio::test]
+async fn status_of_a_failed_deployment_shows_why_when_the_token_may() {
+    let c = cred();
+    let dep = r#"{"deployment":{"id":"d-1","status":"failed","error_code":"pull_failed"}}"#;
+    let log = r#"{"error":"manifest unknown","lines":["pulling"]}"#;
+    let no = r#"{"error":{"code":"forbidden","message":"x"}}"#;
+    for (status, body, shown) in [(200, log, true), (403, no, false)] {
+        let m = mock(vec![
+            ("GET /api/v1/apps/app-1", vec![(200, "{}")]),
+            ("GET /api/v1/apps/app-1/deployments/d-1", vec![(200, dep)]),
+            (
+                "GET /api/v1/apps/app-1/deployments/d-1/log",
+                vec![(status, body)],
+            ),
+        ])
+        .await;
+        let out = go(&m, &c, "status app-1 d-1").await.unwrap();
+        assert!(out.contains("pull_failed"), "{out}");
+        assert_eq!(out.contains("manifest unknown\npulling\n"), shown, "{out}");
+    }
+}

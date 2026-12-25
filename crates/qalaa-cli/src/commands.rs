@@ -59,10 +59,14 @@ pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliE
             if json {
                 return Ok(format!("{v}\n"));
             }
-            Ok(match deployment {
-                Some(_) => one_deployment(&v["deployment"]),
-                None => app_status(&v),
-            })
+            let Some(dep) = deployment else {
+                return Ok(app_status(&v));
+            };
+            let mut out = one_deployment(&v["deployment"]);
+            if v["deployment"]["status"] == "failed" {
+                out.push_str(&why_failed(&client, &app, id(&dep)?).await?);
+            }
+            Ok(out)
         }
         Command::Logs { app, tail, json } => {
             let (app, _) = resolve_app(&client, &app).await?;
@@ -375,6 +379,23 @@ fn short_digest(d: &str) -> &str {
     } else {
         d
     }
+}
+
+/// The error text and log of a failed deployment. Nothing for a Viewer token, or a panel
+/// too old to have the address: the error code is already printed.
+async fn why_failed(client: &Client, app: &str, dep: &str) -> Result<String, CliError> {
+    let v = match client
+        .get(&format!("/apps/{app}/deployments/{dep}/log"))
+        .await
+    {
+        Ok(v) => v,
+        Err(CliError::Api {
+            status: 403 | 404, ..
+        }) => return Ok(String::new()),
+        Err(e) => return Err(e),
+    };
+    let error = v["error"].as_str().map(|e| json!({ "lines": [e] }));
+    Ok(error.map(|e| log_text(&e)).unwrap_or_default() + &log_text(&v))
 }
 
 /// The lines of a log answer. Control characters (but tab) are dropped: a container must not

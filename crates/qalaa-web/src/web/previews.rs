@@ -33,8 +33,8 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::domains::dns_points_to;
 use super::html::{
-    alert, anchored, esc, field, form, form_l, page, redirect, submit, submit_danger, textarea,
-    time,
+    alert, anchored, esc, field, form, form_l, named, page, redirect, submit, submit_danger,
+    textarea, time,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -638,7 +638,7 @@ async fn render(
                     last.push_str(&form(
                         &action,
                         &cx.csrf,
-                        &submit_danger(l, "previews.remove"),
+                        &named(submit_danger(l, "previews.remove"), &format!("#{}", p.pr_number)),
                     ));
                 }
                 format!(

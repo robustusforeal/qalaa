@@ -41,6 +41,8 @@ use super::state::AppState;
 const MAX_BODY: usize = 16 * 1024;
 const DEPLOYMENTS_SHOWN: i64 = 10;
 /// How far back a single deployment can be looked up by id.
+/// Most lines of a deployment log the API returns (the end of it).
+const DEPLOY_LOG_LINES: usize = 2000;
 const DEPLOYMENT_LOOKUP: i64 = 100;
 
 // ---- errors ----------------------------------------------------------------
@@ -457,6 +459,17 @@ async fn load_app(
     id: Uuid,
 ) -> Result<(AppRecord, ServerRecord), ApiError> {
     if !p.scope.allows(id) {
+        if super::scope::may_record(st, p.user) {
+            audit_token(
+                st,
+                p,
+                actions::TOKEN_DENIED,
+                &format!("app:{id}"),
+                Outcome::Denied,
+                json!({ "reason": "app_limit" }),
+            )
+            .await;
+        }
         return Err(ApiError::NOT_FOUND);
     }
     let app = match apps::get_app(&st.pool, id).await {
@@ -646,6 +659,49 @@ async fn refuse_managed(st: &AppState, id: Uuid) -> Result<(), ApiError> {
     }
 }
 
+/// Why a deployment failed: its error text and the end of its log. Guarded and audited like
+/// the app's logs, and passed through the log redaction again.
+async fn deployment_log_get(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Path((id, dep)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let p = authenticate(&st, &headers, peer).await?;
+    let (id, dep) = (parse_id(&id)?, parse_id(&dep)?);
+    let resource = format!("app:{id}");
+    allow(&st, &p, Action::ViewLogs, &resource).await?;
+    load_app(&st, &p, id).await?;
+    let deps = apps::list_deployments(&st.pool, id, DEPLOYMENT_LOOKUP)
+        .await
+        .map_err(|e| {
+            tracing::error!("api: list deployments failed: {e}");
+            ApiError::INTERNAL
+        })?;
+    let d = deps
+        .iter()
+        .find(|d| d.id == dep)
+        .ok_or(ApiError::NOT_FOUND)?;
+    audit_token(
+        &st,
+        &p,
+        actions::LOGS_DOWNLOAD,
+        &resource,
+        Outcome::Success,
+        json!({ "deployment": dep.to_string() }),
+    )
+    .await;
+    let clean = |l: &str| qalaa_core::logging::redact(l).into_owned();
+    let all: Vec<&str> = d.logs.as_deref().unwrap_or_default().lines().collect();
+    let skipped = all.len().saturating_sub(DEPLOY_LOG_LINES);
+    Ok(ok(json!({
+        "deployment": dep.to_string(),
+        "error": d.error.as_deref().map(clean),
+        "truncated": skipped > 0,
+        "lines": all[skipped..].iter().map(|l| clean(l)).collect::<Vec<_>>(),
+    })))
+}
+
 async fn deploy_post(
     State(st): State<AppState>,
     peer: Peer,
@@ -794,6 +850,7 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/deploy", post(deploy_post))
         .route("/apps/{id}/rollback", post(rollback_post))
         .route("/apps/{id}/deployments/{dep}", get(deployment_get))
+        .route("/apps/{id}/deployments/{dep}/log", get(deployment_log_get))
         .fallback(unknown)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(finish));

@@ -68,7 +68,8 @@ audit export (daily)
 * **A drill never touches the live database**: it runs in its own container with no
   network and removes it afterwards, on every path.
 * **Failures** (backup, drill, audit export) send the existing alert mail (one per target
-  per 10 minutes), are audited, and show on the page with a code.
+  per 10 minutes), are audited, and show on the page with a code. A failed or interrupted
+  **restore** always sends one, with the app, the safety backup and that the app may be stopped.
 
 Download of a decrypted backup is **Owner only** and is audited before the first byte. Owner
 and Admin can change settings and start jobs; Viewer can read.

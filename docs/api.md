@@ -164,7 +164,17 @@ curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps/$APP_ID/depl
   "error_code": null, "rollback_of": null, "created_at": "2026-12-12 10:00:00" } }
 ```
 
-Poll until `status` is `succeeded` or `failed`. `error_code` names the failure; the panel shows the detail.
+Poll until `status` is `succeeded` or `failed`. `error_code` names the failure.
+
+### Why a deployment failed
+
+`GET /api/v1/apps/{id}/deployments/{deployment}/log` (Admin and Owner tokens; each read is in
+the audit log as `logs.download`). The text is redacted like the panel's logs and limited to
+the last 2000 lines.
+
+```json
+{ "deployment": "...", "error": "...", "truncated": false, "lines": ["..."] }
+```
 
 ## Metrics for Prometheus
 

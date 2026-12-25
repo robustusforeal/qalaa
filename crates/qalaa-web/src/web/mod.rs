@@ -54,6 +54,7 @@ mod ops_worker;
 mod outgoing;
 mod password_change;
 mod previews;
+mod progress;
 mod projects;
 mod proxy_mode;
 mod recovery;
@@ -95,6 +96,7 @@ pub use appearance::load as load_appearance;
 pub use auth::reset_second_factor;
 pub use common::parent_page;
 pub use ctx::{Authed, Ctx, Side, cookie, origin_ok, pick_ip};
+pub use deploy::reconcile_interrupted;
 pub use healthz::probe as healthcheck;
 pub use state::{AppState, Config};
 
@@ -171,6 +173,7 @@ pub fn routes() -> Router<AppState> {
             get(update::get).post(update::settings_post),
         )
         .route("/settings/update/apply", post(update::apply_post))
+        .route("/apps/{id}/progress", get(progress::get))
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))

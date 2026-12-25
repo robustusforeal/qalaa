@@ -12,6 +12,9 @@ with the app ids. The Owner cannot be limited. A limit with no app ticked means 
 
 The limit narrows the role, it never widens it: a limited Viewer still cannot deploy.
 
+A refusal is written to the audit log: `authz.denied` with the path for the panel, `token.denied`
+with `app:<id>` for the API (`reason` is `app_limit`), at most 10 rows per user in 15 minutes.
+
 ## What a limited user can reach
 
 The rule is deny by default and lives in one place, `qalaa_core::auth::scope::check_path`,

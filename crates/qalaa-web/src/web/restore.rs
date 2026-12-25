@@ -19,6 +19,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
+use super::alerts::{self, FailureAlert, Kind as AlertKind};
 use super::backup_worker::{backup_once, prepare, server_of};
 use super::backups::{human_size, when, when_opt};
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
@@ -252,6 +253,9 @@ async fn run(st: AppState, restore: Uuid, safety: Uuid, backup: BackupRow, targe
             tracing::error!("safety backup {safety} not closed: {e}");
         }
     }
+    if let Err(f) = &outcome {
+        alert_failed(&st, &target, safety, f.code, &f.detail).await;
+    }
     audit(
         &st,
         None,
@@ -268,6 +272,39 @@ async fn run(st: AppState, restore: Uuid, safety: Uuid, backup: BackupRow, targe
         }),
     )
     .await;
+}
+
+/// Tells the operator that a restore did not finish: which app may be stopped and which
+/// safety backup holds what was there before.
+pub(super) async fn alert_failed(
+    st: &AppState,
+    target: &Target,
+    safety: Uuid,
+    code: &str,
+    detail: &str,
+) {
+    // Named only if it can really be restored from.
+    let safety = match backups::get_backup(&st.pool, safety).await {
+        Ok(Some(b)) if b.status == "succeeded" => b.id.to_string(),
+        Ok(_) => "-".to_owned(),
+        Err(e) => {
+            tracing::error!("safety backup {safety} not read: {e}");
+            safety.to_string()
+        }
+    };
+    alerts::spawn_failure(
+        st,
+        FailureAlert {
+            kind: AlertKind::RestoreFailed,
+            app_id: target.id,
+            app: format!("{} / {}", target.app_name, target.name),
+            server: "-".to_owned(),
+            digest: safety,
+            code: code.to_owned(),
+            error: detail.to_owned(),
+        },
+        Vec::new(),
+    );
 }
 
 async fn restore_once(

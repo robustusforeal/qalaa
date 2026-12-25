@@ -435,6 +435,8 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
             _ => 0,
         },
     };
+    // For layers inside the router that have no state of their own (the per-app gate).
+    req.extensions_mut().insert(st.clone());
     req.extensions_mut().insert(Ctx {
         locale,
         session,
