@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::{new_app, pool};
 use qalaa_core::cleanup::Every;
 use qalaa_core::cleanup_store;
@@ -227,4 +229,70 @@ async fn security_results_report_only_a_pass_to_warn_turn() {
             .unwrap()
             .contains(&server)
     );
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_deploy_waits_for_a_running_job_and_marks_one_it_has_to_stop() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = pool().await;
+    sqlx::query("DELETE FROM app_jobs")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (app, _server) = new_app(&pool, &[]).await;
+    let AddOutcome::Added(job) = jobs_store::add_job(&pool, app, &spec("import"))
+        .await
+        .unwrap()
+    else {
+        panic!("not added");
+    };
+    let start = || async {
+        assert!(
+            jobs_store::enqueue_now(&pool, app, job, Uuid::new_v4())
+                .await
+                .unwrap()
+        );
+        jobs_store::claim_next(&pool).await.unwrap().unwrap().run_id
+    };
+    let wait = |ms| {
+        jobs_store::wait_before_stop(
+            &pool,
+            app,
+            Duration::from_millis(ms),
+            Duration::from_millis(20),
+        )
+    };
+    let code = |run| {
+        let pool = &pool;
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT error_code FROM app_job_runs WHERE id = $1",
+            )
+            .bind(run)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    // It ends in time: nothing is marked.
+    let run = start().await;
+    let finish = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        jobs_store::finish_run(&pool, run, Some(0), "", None)
+            .await
+            .unwrap();
+    };
+    let (marked, ()) = tokio::join!(wait(5_000), finish);
+    assert_eq!(marked.unwrap(), 0);
+    assert_eq!(code(run).await, None);
+
+    // It does not: the run keeps the reason when its own end arrives.
+    let run = start().await;
+    assert_eq!(wait(50).await.unwrap(), 1);
+    jobs_store::finish_run(&pool, run, Some(137), "cut", None)
+        .await
+        .unwrap();
+    assert_eq!(code(run).await.as_deref(), Some("stopped_by_deploy"));
 }

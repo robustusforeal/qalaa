@@ -103,3 +103,9 @@ How it is wired: the panel gives every container a fixed name, `qalaa-stack-NAME
 - A deploy history table, rollback and approval rules for stacks. A stack has the state of its last run only.
 - Backups of the volumes of a stack, and recovery of a stack onto another server.
 - Image pinning by digest. An image may use a tag; pin a digest in the file if you need the same image every time.
+
+## Earlier files
+
+The panel keeps the compose file of the last 10 successful deploys of a stack. The stack page
+opens one of them in the editor; save it and deploy as usual. Secrets and volumes are not
+versioned.

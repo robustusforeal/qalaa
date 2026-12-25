@@ -10,6 +10,10 @@ pub struct ActivityRow {
     pub actor_kind: String,
     pub actor_id: String,
     pub actor_role: Option<String>,
+    /// The username, or the token name, when the actor still exists.
+    pub actor_name: Option<String>,
+    /// The `detail` object as JSON text. Never part of the CSV.
+    pub detail: String,
     pub action: String,
     pub resource: String,
     pub outcome: String,
@@ -208,11 +212,17 @@ pub async fn list(
         String,
         String,
         String,
+        Option<String>,
+        String,
     );
     let (exact, prefix) = f.action_match();
     let rows: Vec<R> = sqlx::query_as(
         "SELECT id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), \
-                actor_kind, actor_id, actor_role, action, resource, outcome \
+                actor_kind, actor_id, actor_role, action, resource, outcome, \
+                CASE actor_kind \
+                    WHEN 'user' THEN (SELECT username FROM users WHERE id::text = actor_id) \
+                    WHEN 'token' THEN (SELECT name FROM api_tokens WHERE id::text = actor_id) \
+                END, detail::text \
          FROM audit_log WHERE ($2::text IS NULL OR outcome = $2) \
            AND ($3::bigint IS NULL OR id < $3) \
            AND ($4::text IS NULL OR at >= ($4::date)::timestamp AT TIME ZONE 'UTC') \
@@ -243,6 +253,8 @@ pub async fn list(
             action: r.5,
             resource: r.6,
             outcome: r.7,
+            actor_name: r.8,
+            detail: r.9,
         })
         .collect())
 }
@@ -258,6 +270,8 @@ mod tests {
             actor_kind: "user".into(),
             actor_id: "u1".into(),
             actor_role: None,
+            actor_name: None,
+            detail: "{}".into(),
             action: String::from("deploy"),
             resource: resource.into(),
             outcome: "success".into(),

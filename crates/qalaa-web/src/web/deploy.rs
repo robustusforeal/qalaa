@@ -13,12 +13,13 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::deploy::{AppName, ContainerSpec, Digest, HealthTarget, ImageRepo};
 use qalaa_core::deploy_flow::{self, Plan, ScanPlan, Switch, SwitchError, Timing};
+use qalaa_core::reconcile::{self, Interrupted};
 use qalaa_core::role::Role;
 use qalaa_core::scan::{Mode, Scanned, Severity};
 use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::{
-    app_ops_store, database_store, health_store, proxy_apply, proxy_store, stack_store,
+    app_ops_store, database_store, health_store, jobs_store, proxy_apply, proxy_store, stack_store,
     volumes_store,
 };
 use qalaa_ssh::SshDocker;
@@ -41,6 +42,8 @@ use qalaa_core::i18n::Locale;
 
 /// Longest the proxy step may take: one write and one read over SSH.
 const PROXY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Between rounds of settling interrupted deploys.
+const RECONCILE_PAUSE: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 pub struct DeployForm {
@@ -503,6 +506,43 @@ pub(super) async fn reapply(
     }
 }
 
+/// Settles what deploys cut off by the last stop left behind, retrying while a server
+/// cannot be reached. Nothing new is added until the next start, so it ends when done.
+pub async fn reconcile_interrupted(st: AppState) {
+    loop {
+        match reconcile::pending(&st.pool).await {
+            Ok(rows) if rows.is_empty() => return,
+            Ok(rows) => {
+                for row in rows {
+                    settle_one(&st, &row).await;
+                }
+            }
+            Err(e) => tracing::error!("interrupted deploys not read: {e}"),
+        }
+        tokio::time::sleep(RECONCILE_PAUSE).await;
+    }
+}
+
+async fn settle_one(st: &AppState, row: &Interrupted) {
+    let server = match store::get_server(&st.pool, row.server).await {
+        Ok(Some(s)) => s,
+        other => {
+            tracing::error!(app = %row.app, result = ?other, "server of an interrupted deploy unreadable");
+            return;
+        }
+    };
+    let _one_at_a_time = st.proxy_locks.lock(row.server).await;
+    let docker = docker_of(&server);
+    let done = tokio::time::timeout(PROXY_TIMEOUT, reconcile::settle(&st.pool, &docker, row)).await;
+    match done {
+        Ok(Ok(())) => {
+            tracing::info!(app = %row.app, deployment = %row.deployment, "interrupted deploy settled")
+        }
+        Ok(Err(e)) => tracing::warn!(app = %row.app, "interrupted deploy not settled yet: {e}"),
+        Err(_) => tracing::warn!(app = %row.app, "interrupted deploy not settled yet: timed out"),
+    }
+}
+
 /// The label of a switch whose previous routes could not be confirmed.
 pub(super) const UNRESTORED: &str = "unrestored";
 
@@ -562,6 +602,10 @@ async fn apply_and_record(
     let recorded = proxy_store::set_current_container(&st.pool, app, container).await;
     Ok((format!("{applied:?}"), recorded))
 }
+/// How long a deploy waits for a scheduled job running in the container it replaces.
+const JOB_WAIT: Duration = Duration::from_secs(10 * 60);
+const JOB_POLL: Duration = Duration::from_secs(5);
+
 impl Switch for ProxySwitch<'_> {
     async fn switch_to(&self, container: &str) -> Result<(), SwitchError> {
         if self.hold {
@@ -587,6 +631,16 @@ impl Switch for ProxySwitch<'_> {
                     SwitchError::NotSwitched(why)
                 })
             }
+        }
+    }
+
+    async fn before_stop(&self) {
+        let app = self.job.app.id;
+        match jobs_store::wait_before_stop(&self.st.pool, app, JOB_WAIT, JOB_POLL).await {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(%app, "{n} scheduled job run(s) cut off by the deploy"),
+            // The deploy goes on: the new version already has the traffic.
+            Err(e) => tracing::error!(%app, "running jobs not read before the stop: {e}"),
         }
     }
 }

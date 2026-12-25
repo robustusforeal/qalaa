@@ -11,6 +11,7 @@ mod apps;
 mod audit_export;
 mod auth;
 mod autorollback;
+mod backup_edit;
 mod backup_worker;
 mod backups;
 mod build_worker;
@@ -53,6 +54,7 @@ mod ops_worker;
 mod outgoing;
 mod password_change;
 mod previews;
+mod progress;
 mod projects;
 mod proxy_mode;
 mod recovery;
@@ -94,6 +96,7 @@ pub use appearance::load as load_appearance;
 pub use auth::reset_second_factor;
 pub use common::parent_page;
 pub use ctx::{Authed, Ctx, Side, cookie, origin_ok, pick_ip};
+pub use deploy::reconcile_interrupted;
 pub use healthz::probe as healthcheck;
 pub use state::{AppState, Config};
 
@@ -170,6 +173,7 @@ pub fn routes() -> Router<AppState> {
             get(update::get).post(update::settings_post),
         )
         .route("/settings/update/apply", post(update::apply_post))
+        .route("/apps/{id}/progress", get(progress::get))
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
@@ -189,6 +193,15 @@ pub fn routes() -> Router<AppState> {
             get(backups::storage_get).post(backups::storage_post),
         )
         .route("/backups/targets", post(backups::add_post))
+        .route(
+            "/backups/targets/{id}/edit",
+            get(backup_edit::get).post(backup_edit::post),
+        )
+        .route("/backups/targets/{id}/pause", post(backup_edit::pause_post))
+        .route(
+            "/backups/targets/{id}/resume",
+            post(backup_edit::resume_post),
+        )
         .route("/backups/targets/{id}/run", post(backups::run_post))
         .route("/backups/targets/{id}/drill", post(backups::drill_post))
         .route("/backups/targets/{id}/remove", post(backups::remove_post))

@@ -21,8 +21,8 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
-    alert, anchored, empty_state, err_if, esc, field_err, form, form_l, page, redirect, submit,
-    submit_danger,
+    alert, anchored, empty_state, err_if, esc, field_err, form, form_l, named, page, redirect,
+    submit, submit_danger,
 };
 use super::state::AppState;
 
@@ -95,7 +95,7 @@ async fn render(
                     form(
                         &format!("/registries/{}/delete", r.id),
                         &cx.csrf,
-                        &submit_danger(l, "registries.remove"),
+                        &named(submit_danger(l, "registries.remove"), &r.host),
                     )
                 } else {
                     String::new()

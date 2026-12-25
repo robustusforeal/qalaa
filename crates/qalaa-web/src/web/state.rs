@@ -320,6 +320,8 @@ pub struct AppState {
     pub invite_mail_limiter: Arc<FailureLimiter>,
     /// Requests per client address in demo mode.
     pub demo_limiter: Arc<FailureLimiter>,
+    /// Audit rows for refusals of the per-app limit, so probing cannot flood the log.
+    pub scope_audit_limiter: Arc<FailureLimiter>,
     /// Builders with a "Detect now" running: one at a time each.
     previews: Arc<Mutex<HashSet<Uuid>>>,
     /// Wakes the build worker when a build is queued.
@@ -358,6 +360,7 @@ impl AppState {
             search_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             invite_mail_limiter: Arc::new(FailureLimiter::new(10, Duration::from_secs(3600))),
             demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
+            scope_audit_limiter: Arc::new(FailureLimiter::new(10, window)),
             previews: Arc::default(),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),

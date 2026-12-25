@@ -428,16 +428,62 @@ pub async fn delete_target(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error>
         == 1)
 }
 
-pub async fn set_enabled(pool: &PgPool, id: Uuid, on: bool) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query("UPDATE backup_targets SET enabled = $2 WHERE id = $1")
-            .bind(id)
-            .bind(on)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            == 1,
+/// Pauses or resumes. A resumed target next runs at `next_run`; a running one keeps its
+/// own time.
+pub async fn set_enabled(
+    pool: &PgPool,
+    id: Uuid,
+    on: bool,
+    next_run: i64,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE backup_targets SET enabled = $2,
+                next_run_at = CASE WHEN $2 AND NOT enabled
+                                   THEN to_timestamp($3::double precision) ELSE next_run_at END
+          WHERE id = $1",
     )
+    .bind(id)
+    .bind(on)
+    .bind(next_run as f64)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Saves the schedule, retention and drill settings of a target. The source and the
+/// history stay. The next drill moves only if its interval changed.
+pub async fn update_target(
+    pool: &PgPool,
+    id: Uuid,
+    t: &NewTarget,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let i = &t.input;
+    Ok(sqlx::query(
+        "UPDATE backup_targets SET frequency = $2, at_hour = $3, at_minute = $4, retention = $5,
+                next_run_at = to_timestamp($6::double precision), drill_enabled = $7,
+                next_drill_at = CASE WHEN drill_every_days <> $8
+                                     THEN to_timestamp($9::double precision) ELSE next_drill_at END,
+                drill_every_days = $8, drill_server_id = $10, drill_image = $11, drill_table = $12
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(t.schedule.frequency.as_str())
+    .bind(i16::from(t.schedule.hour))
+    .bind(i16::from(t.schedule.minute))
+    .bind(i32::try_from(t.retention).unwrap_or(i32::MAX))
+    .bind(t.schedule.next_after(now) as f64)
+    .bind(i.drill_enabled)
+    .bind(i32::try_from(t.drill_every_days).unwrap_or(i32::MAX))
+    .bind(next_drill_after(now, t.drill_every_days) as f64)
+    .bind(i.drill_server_id)
+    .bind(&i.drill_image)
+    .bind(empty_none(&i.drill_table))
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 /// Binds every encrypted frame of a backup to the backup it belongs to.
@@ -747,6 +793,17 @@ pub async fn finish_backup(
 }
 
 /// After a stop, jobs that were running will never finish. Marks them failed.
+/// `(target, safety backup)` of every restore marked running. At start, before
+/// `fail_interrupted`, these are the ones the last stop cut off.
+pub async fn running_restores(pool: &PgPool) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT target_id, safety_backup_id FROM restores
+          WHERE status = 'running' AND safety_backup_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let a = sqlx::query(
         "UPDATE backups SET status = 'failed', finished_at = now(), error_code = 'interrupted'

@@ -450,6 +450,16 @@ pub fn submit_danger(locale: Locale, key: &str) -> String {
     )
 }
 
+/// Names a row button after its row, such as "Delete API_KEY", so that a list of buttons can
+/// be told apart. The name starts with the visible text.
+pub fn named(button: String, row: &str) -> String {
+    let Some((head, rest)) = button.split_once("\">") else {
+        return button;
+    };
+    let label = rest.split('<').next().unwrap_or_default();
+    format!("{head}\" aria-label=\"{label} {}\">{rest}", esc(row))
+}
+
 pub fn form(action: &str, csrf: &str, inner: &str) -> String {
     format!(
         "<form method=\"post\" action=\"{}\" autocomplete=\"off\">{}{}</form>",

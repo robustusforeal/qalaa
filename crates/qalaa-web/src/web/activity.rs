@@ -9,6 +9,7 @@ use qalaa_core::activity::{self, ActivityRow, Filter};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
+use qalaa_core::role::Role;
 use serde::Deserialize;
 use sqlx::PgPool;
 
@@ -51,7 +52,33 @@ fn outcome_key(outcome: &str) -> &'static str {
     }
 }
 
-fn render(l: Locale, rows: &[ActivityRow], f: &Filter) -> String {
+/// The username or token name, linking to that actor's rows; the raw id when there is none.
+fn actor_cell(r: &ActivityRow) -> String {
+    match &r.actor_name {
+        Some(name) => format!(
+            "<a href=\"/activity?actor={id}\" title=\"{id}\">{}</a>",
+            esc(name),
+            id = esc(&r.actor_id),
+        ),
+        None => esc(&r.actor_id),
+    }
+}
+
+/// The action, with its `detail` folded under it for those allowed to read it.
+fn action_cell(l: Locale, r: &ActivityRow, with_detail: bool) -> String {
+    if !with_detail || r.detail == "{}" {
+        return esc(&r.action);
+    }
+    format!(
+        "{}<details><summary>{}</summary><code dir=\"ltr\">{}</code></details>",
+        esc(&r.action),
+        esc(&t(l, "activity.detail")),
+        esc(&r.detail),
+    )
+}
+
+/// `with_detail` is for the Owner: the detail can hold addresses of people and clients.
+fn render(l: Locale, rows: &[ActivityRow], f: &Filter, with_detail: bool) -> String {
     let mut links = format!("<a href=\"/activity\">{}</a>", esc(&t(l, "activity.all")));
     for o in activity::OUTCOMES {
         links.push_str(&format!(
@@ -97,8 +124,8 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter) -> String {
             format!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
                 time(&r.at),
-                esc(&r.actor_id),
-                esc(&r.action),
+                actor_cell(r),
+                action_cell(l, r, with_detail),
                 esc(&r.resource),
                 esc(&t(l, outcome_key(&r.outcome))),
             )
@@ -127,9 +154,10 @@ pub async fn get(
     Extension(cx): Extension<Ctx>,
     Query(p): Query<Params>,
 ) -> Response {
-    if let Err(r) = authorize(&st, &cx, Action::ViewLogs, "activity").await {
-        return r;
-    }
+    let a = match authorize(&st, &cx, Action::ViewLogs, "activity").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let f = filter(&p);
     match activity::list(&st.pool, PAGE_ROWS, &f).await {
         Ok(rows) => page(
@@ -137,7 +165,7 @@ pub async fn get(
             StatusCode::OK,
             "activity.title",
             &nav(&cx),
-            &render(cx.locale, &rows, &f),
+            &render(cx.locale, &rows, &f, a.info.role == Role::Owner),
         ),
         Err(e) => {
             tracing::error!("activity list failed: {e}");
@@ -234,6 +262,8 @@ mod tests {
             actor_kind: "user".into(),
             actor_id: "<script>".into(),
             actor_role: None,
+            actor_name: None,
+            detail: "{}".into(),
             action: String::from("deploy"),
             resource: "apps/1".into(),
             outcome: outcome.into(),
@@ -242,10 +272,29 @@ mod tests {
 
     #[test]
     fn values_are_escaped_and_outcomes_translated() {
-        let html = render(Locale::En, &[row("denied")], &Filter::default());
+        let html = render(Locale::En, &[row("denied")], &Filter::default(), false);
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("<script>"));
         assert!(html.contains("Denied"));
+    }
+
+    #[test]
+    fn a_hostile_detail_and_name_are_escaped_and_the_detail_is_the_owners() {
+        let r = ActivityRow {
+            actor_name: Some("<b>mo".into()),
+            detail: "{\"to\": \"<img src=x>\"}".into(),
+            ..row("success")
+        };
+        let owner = render(
+            Locale::En,
+            std::slice::from_ref(&r),
+            &Filter::default(),
+            true,
+        );
+        assert!(owner.contains("&lt;img src=x&gt;") && owner.contains("&lt;b&gt;mo"));
+        assert!(!owner.contains("<img") && !owner.contains("<b>mo"));
+        let admin = render(Locale::En, &[r], &Filter::default(), false);
+        assert!(!admin.contains("img src") && !admin.contains("<details>"));
     }
 
     #[test]
@@ -254,6 +303,7 @@ mod tests {
             Locale::En,
             &[],
             &Filter::parse(Some("failure"), Some("2026-12-01"), None, None, None, None),
+            false,
         );
         assert!(html.contains("/activity.csv?outcome=failure&from=2026-12-01"));
         assert!(html.contains("No activity yet."));
@@ -261,7 +311,7 @@ mod tests {
 
     #[test]
     fn every_header_cell_is_a_column_header() {
-        let html = render(Locale::En, &[row("success")], &Filter::default());
+        let html = render(Locale::En, &[row("success")], &Filter::default(), false);
         assert_eq!(html.matches("<th ").count(), 5);
         assert_eq!(html.matches("<th scope=\"col\">").count(), 5);
         assert!(!html.contains("<th>"));
@@ -279,13 +329,13 @@ mod tests {
     fn the_form_has_action_and_actor_inputs_and_the_export_keeps_both() {
         let p = prefix();
         let f = Filter::parse(None, None, None, None, Some(p.as_str()), Some("u-1"));
-        let html = render(Locale::En, &[], &f);
+        let html = render(Locale::En, &[], &f, false);
         assert!(html.contains("name=\"action\" value=\"deploy.\""));
         assert!(html.contains("name=\"actor\" value=\"u-1\""));
         assert!(html.contains("/activity.csv?action=deploy.&actor=u-1"));
         // A bad value is ignored like a bad date: the box is empty and the link is plain.
         let bad = Filter::parse(None, None, None, None, Some("x\"><b>"), Some("a b"));
-        let html = render(Locale::En, &[], &bad);
+        let html = render(Locale::En, &[], &bad, false);
         assert!(html.contains("name=\"action\" value=\"\""));
         assert!(html.contains("href=\"/activity.csv\""));
     }
@@ -317,9 +367,9 @@ mod tests {
             .collect();
         let p = prefix();
         let f = Filter::parse(Some("success"), None, None, None, Some(p.as_str()), None);
-        let html = render(Locale::En, &rows, &f);
+        let html = render(Locale::En, &rows, &f, false);
         assert!(html.contains("/activity?outcome=success&action=deploy.&before=801"));
-        assert!(!render(Locale::En, &rows[..3], &f).contains("before="));
+        assert!(!render(Locale::En, &rows[..3], &f, false).contains("before="));
     }
 
     #[tokio::test]

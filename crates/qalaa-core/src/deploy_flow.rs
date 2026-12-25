@@ -102,6 +102,11 @@ pub enum SwitchError {
 /// Points the proxy at a container that already passed its health check.
 pub trait Switch: Send + Sync {
     fn switch_to(&self, container: &str) -> impl Future<Output = Result<(), SwitchError>> + Send;
+
+    /// Waits for work inside the old container before it is stopped.
+    fn before_stop(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// For apps that no proxy fronts.
@@ -277,6 +282,7 @@ async fn deploy_pulled<R: Runtime, S: Switch>(
     let mut note = None;
     if let Some(old) = &plan.old_container {
         tokio::time::sleep(timing.settle).await;
+        switch.before_stop().await;
         let stopped = match rt.stop(old).await {
             Ok(()) => rt.remove(old).await,
             Err(e) => Err(e),
@@ -477,6 +483,20 @@ mod tests {
             }
             Ok(())
         }
+
+        async fn before_stop(&self) {
+            self.log("before_stop".to_owned());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_old_container_is_stopped_only_after_the_switch_lets_it() {
+        let rt = Fake::new(vec![Health::Healthy]);
+        let out = run_with_switch(&rt, &plan(), &fast(), &rt).await;
+        assert!(out.result.is_ok());
+        let log = rt.calls();
+        let at = |what: &str| log.iter().position(|c| c == what).unwrap();
+        assert!(at("switch new") < at("before_stop") && at("before_stop") < at("stop old"));
     }
 
     fn plan() -> Plan {
@@ -764,13 +784,21 @@ mod tests {
         let calls = rt.calls();
         assert_eq!(&calls[..2], ["pull r@sha256:saved-earlier", "start new"]);
         assert_eq!(
-            &calls[calls.len() - 3..],
-            ["switch new", "stop old", "remove old"]
+            &calls[calls.len() - 4..],
+            ["switch new", "before_stop", "stop old", "remove old"]
         );
         assert!(calls.iter().all(|c| {
-            ["pull", "start", "health", "switch", "stop", "remove"]
-                .iter()
-                .any(|step| c.starts_with(step))
+            [
+                "pull",
+                "start",
+                "health",
+                "switch",
+                "before_stop",
+                "stop",
+                "remove",
+            ]
+            .iter()
+            .any(|step| c.starts_with(step))
         }));
     }
 
@@ -785,7 +813,13 @@ mod tests {
         assert!(!calls.iter().any(|c| c.starts_with("health")));
         assert_eq!(
             &calls[1..],
-            ["start new", "switch new", "stop old", "remove old"]
+            [
+                "start new",
+                "switch new",
+                "before_stop",
+                "stop old",
+                "remove old"
+            ]
         );
     }
 
