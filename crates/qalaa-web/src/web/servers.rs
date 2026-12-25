@@ -948,8 +948,20 @@ pub async fn remove_post(
     ) {
         return r;
     }
-    match store::remove_server(&st.pool, id).await {
+    // A refused or failed removal leaves the alerts firing.
+    let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts of the server not ended: {e}");
+            return internal(cx.locale);
+        }
+    };
+    match store::remove_server(&mut *ending.tx, id).await {
         Ok(true) => {
+            if let Err(e) = ending.commit(&st).await {
+                tracing::error!("server removal not committed: {e}");
+                return internal(cx.locale);
+            }
             audit(
                 &st,
                 who(a),

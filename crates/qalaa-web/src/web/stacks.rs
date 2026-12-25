@@ -1292,8 +1292,19 @@ pub async fn delete_post(
     }
     // Read before the domains, and the memory of their records, go with the row.
     let records = dns_records(&st, &cx, id).await;
-    match stack_store::delete(&st.pool, id).await {
+    let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!("monitoring: alerts not ended before a delete: {e}");
+            return internal(cx.locale);
+        }
+    };
+    match stack_store::delete(&mut *ending.tx, id).await {
         Ok(_) => {
+            if let Err(e) = ending.commit(&st).await {
+                tracing::error!("delete not committed: {e}");
+                return internal(cx.locale);
+            }
             audit(
                 &st,
                 who(a),

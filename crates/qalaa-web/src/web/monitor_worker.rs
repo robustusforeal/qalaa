@@ -25,11 +25,12 @@ use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::terminal;
 use qalaa_ssh::METRICS_LIMIT_MAX;
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use super::actions;
 use super::common::audit;
-use super::monitor_notify::{Notice, notify};
+use super::monitor_notify::{Notice, announce, queue_notice};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -285,6 +286,12 @@ where
 }
 
 async fn round(st: &AppState, busy: &InFlight) {
+    // Read before the servers and apps: an alert raised after they were listed is not
+    // judged by that list.
+    let earlier = mstore::firing_states(&st.pool).await.unwrap_or_else(|e| {
+        tracing::error!("monitoring: firing alerts not read: {e}");
+        Vec::new()
+    });
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => return tracing::error!("monitoring: servers not read: {e}"),
@@ -297,6 +304,18 @@ async fn round(st: &AppState, busy: &InFlight) {
         Ok(e) => e,
         Err(e) => return tracing::error!("monitoring: health settings not read: {e}"),
     };
+    end_alerts(st, |rule, target, enabled| {
+        if !enabled {
+            Some("the rule was switched off")
+        } else if unregistered(target, &servers, &apps)
+            && earlier.iter().any(|(r, t, _)| *r == rule && t == target)
+        {
+            Some("the target was removed")
+        } else {
+            None
+        }
+    })
+    .await;
     if servers.is_empty() {
         st.monitor_seen.store(now_secs(), Ordering::Relaxed);
     }
@@ -364,7 +383,159 @@ async fn watch_server(
     if let Err(e) = check_rules(&st, &obs, now).await {
         tracing::error!("monitoring: rules not checked, the next sample tries again: {e}");
     }
+    let gone = gone(server.id, &samples);
+    end_alerts(&st, |_, target, _| {
+        gone(target).then_some("the target is gone")
+    })
+    .await;
     st.monitor_seen.store(now_secs(), Ordering::Relaxed);
+}
+
+/// Ends every firing alert that `why` gives a reason for, and tells the channels: nothing
+/// else would ever end it, and it must not end silently. One that cannot be ended stays
+/// firing and is tried again.
+pub(super) async fn end_alerts(
+    st: &AppState,
+    why: impl Fn(Uuid, &str, bool) -> Option<&'static str>,
+) {
+    let _one = st.alert_states.lock().await;
+    let firing = match mstore::firing_states(&st.pool).await {
+        Ok(f) => f,
+        Err(e) => return tracing::error!("monitoring: firing alerts not read: {e}"),
+    };
+    for (rule, target, enabled) in firing {
+        let Some(detail) = why(rule, &target, enabled) else {
+            continue;
+        };
+        let ended = async {
+            let mut tx = st.pool.begin().await?;
+            let notice = end_alert(st, &mut tx, rule, &target, detail).await?;
+            tx.commit().await?;
+            if let Some(n) = notice {
+                announce(st, &n);
+            }
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(e) = ended.await {
+            tracing::error!("monitoring: alert of {target} not ended: {e}");
+        }
+    }
+}
+
+/// Ends one alert and queues its notice on `db`, so that neither is stored without the other.
+async fn end_alert(
+    st: &AppState,
+    db: &mut sqlx::PgConnection,
+    rule: Uuid,
+    target: &str,
+    detail: &'static str,
+) -> Result<Option<Notice>, sqlx::Error> {
+    let Some(e) = mstore::end_firing(&mut *db, rule, target).await? else {
+        return Ok(None);
+    };
+    let notice = Notice {
+        history_id: e.history_id,
+        firing: false,
+        metric: e.metric,
+        severity: e.severity,
+        target: e.target,
+        label: e.label,
+        value: None,
+        threshold: e.threshold,
+        detail,
+    };
+    queue_notice(st, db, &notice).await?;
+    Ok(Some(notice))
+}
+
+/// Alerts that end only if what they belong to is really deleted: delete on `tx`, then
+/// [`Retiring::commit`]. Dropping this leaves them firing. No rule is checked meanwhile.
+pub(super) struct Retiring {
+    pub tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    notices: Vec<Notice>,
+    _held: OwnedMutexGuard<()>,
+}
+
+impl Retiring {
+    pub async fn commit(self, st: &AppState) -> Result<(), sqlx::Error> {
+        self.tx.commit().await?;
+        self.notices.iter().for_each(|n| announce(st, n));
+        Ok(())
+    }
+}
+
+/// `covered` says which rules' alerts the delete takes with it.
+async fn retire(
+    st: &AppState,
+    covered: impl Fn(&Rule) -> bool,
+    detail: &'static str,
+) -> Result<Retiring, sqlx::Error> {
+    // Read under the lock: a rule added and fired just before it is covered too.
+    let held = st.alert_states.clone().lock_owned().await;
+    let rules: HashSet<Uuid> = mstore::list_rules(&st.pool)
+        .await?
+        .iter()
+        .filter(|r| covered(r))
+        .map(|r| r.id)
+        .collect();
+    let firing = mstore::firing_states(&st.pool).await?;
+    let mut tx = st.pool.begin().await?;
+    let mut notices = Vec::new();
+    for (rule, target, _) in firing {
+        if rules.contains(&rule) {
+            notices.extend(end_alert(st, &mut tx, rule, &target, detail).await?);
+        }
+    }
+    Ok(Retiring {
+        tx,
+        notices,
+        _held: held,
+    })
+}
+
+/// For the delete of one rule.
+pub(super) async fn retire_rule(st: &AppState, id: Uuid) -> Result<Retiring, sqlx::Error> {
+    retire(st, |r| r.id == id, "the rule was deleted").await
+}
+
+/// Removing a server or app also removes the rules scoped to it, and their alerts with them.
+pub(super) async fn retire_scoped(st: &AppState, id: Uuid) -> Result<Retiring, sqlx::Error> {
+    let scoped = |r: &Rule| r.server_id == Some(id) || r.app_id == Some(id);
+    retire(st, scoped, "the target was removed").await
+}
+
+/// The targets of a server's containers, mounts and certificates that are no longer there.
+/// Only a list the reading got whole counts: a command that failed must not look like
+/// everything it lists was removed.
+fn gone(server: Uuid, samples: &[Sample]) -> impl Fn(&str) -> bool {
+    let seen: HashSet<String> = samples.iter().map(|s| s.entity.target(server)).collect();
+    let kinds: Vec<String> = [
+        ("containers_listed", format!("container:{server}/")),
+        ("mounts_listed", format!("server:{server}/disk:")),
+        ("certs_listed", format!("server:{server}/tls:")),
+    ]
+    .into_iter()
+    .filter(|(marker, _)| samples.iter().any(|s| s.metric == *marker))
+    .map(|(_, kind)| kind)
+    .collect();
+    move |target| kinds.iter().any(|k| target.starts_with(k.as_str())) && !seen.contains(target)
+}
+
+/// The server or app a target belongs to is not registered any more.
+fn unregistered(target: &str, servers: &[ServerRecord], apps: &[AppRecord]) -> bool {
+    let id_of = |rest: &str| {
+        rest.split('/')
+            .next()
+            .and_then(|id| id.parse::<Uuid>().ok())
+    };
+    if let Some(id) = target.strip_prefix("app:").and_then(id_of) {
+        return !apps.iter().any(|a| a.id == id);
+    }
+    target
+        .strip_prefix("server:")
+        .or_else(|| target.strip_prefix("container:"))
+        .and_then(id_of)
+        .is_some_and(|id| !servers.iter().any(|s| s.id == id))
 }
 
 /// Turns samples into what rules can watch. `lowest` is the lowest restart count each
@@ -457,54 +628,55 @@ pub fn evaluate(
     (events, changed)
 }
 
+/// The history row, the notice and the new state of one transition, in one transaction.
+async fn store_event(st: &AppState, e: &Event, state: &State) -> Result<(), sqlx::Error> {
+    let mut tx = st.pool.begin().await?;
+    let h = mstore::NewHistory {
+        event: if e.fire { "firing" } else { "resolved" },
+        rule_id: Some(e.rule.id),
+        metric: e.obs.metric,
+        severity: e.rule.severity.as_str(),
+        target: &e.obs.target,
+        label: &e.obs.label,
+        value: Some(e.obs.value),
+        threshold: e.rule.threshold,
+    };
+    let notice = Notice {
+        history_id: mstore::add_history(&mut *tx, &h).await?,
+        firing: e.fire,
+        metric: e.obs.metric.to_owned(),
+        severity: e.rule.severity.as_str().to_owned(),
+        target: e.obs.target.clone(),
+        label: e.obs.label.clone(),
+        value: Some(e.obs.value),
+        threshold: e.rule.threshold,
+        detail: "",
+    };
+    queue_notice(st, &mut tx, &notice).await?;
+    mstore::save_state(&mut *tx, e.rule.id, &e.obs.target, state).await?;
+    tx.commit().await?;
+    announce(st, &notice);
+    Ok(())
+}
+
 /// Runs the alert rules over these observations. Also used by the job and security workers.
 /// Fails when the rules or the state cannot be read, or when an alert could not be stored.
 /// The state of that alert is then left as it was, so the caller can safely try again.
 pub(super) async fn check_rules(st: &AppState, obs: &[Obs], now: i64) -> Result<(), sqlx::Error> {
+    let _one = st.alert_states.lock().await;
     let rules = mstore::list_rules(&st.pool).await?;
     let mut states = mstore::load_states(&st.pool).await?;
     let (events, mut changed) = evaluate(&rules, &mut states, obs, now);
     let mut failed = None;
-    // History first: if the panel stops right here the alert may repeat, never vanish.
     for e in &events {
-        let h = mstore::NewHistory {
-            event: if e.fire { "firing" } else { "resolved" },
-            rule_id: Some(e.rule.id),
-            metric: e.obs.metric,
-            severity: e.rule.severity.as_str(),
-            target: &e.obs.target,
-            label: &e.obs.label,
-            value: Some(e.obs.value),
-            threshold: e.rule.threshold,
-        };
-        match mstore::add_history(&st.pool, &h).await {
-            Ok(id) => {
-                let queued = notify(
-                    st,
-                    Notice {
-                        history_id: id,
-                        firing: e.fire,
-                        metric: e.obs.metric.to_owned(),
-                        severity: e.rule.severity.as_str().to_owned(),
-                        target: e.obs.target.clone(),
-                        label: e.obs.label.clone(),
-                        value: Some(e.obs.value),
-                        threshold: e.rule.threshold,
-                    },
-                )
-                .await;
-                if let Err(err) = queued {
-                    tracing::error!("monitoring: alert notification not queued: {err}");
-                    changed.retain(|k| *k != (e.rule.id, e.obs.target.clone()));
-                    failed = Some(err);
-                }
-            }
-            Err(err) => {
-                // The state is left as it was, so the next observation raises the event again.
-                tracing::error!("monitoring: alert history not written: {err}");
-                changed.retain(|k| *k != (e.rule.id, e.obs.target.clone()));
-                failed = Some(err);
-            }
+        let key = (e.rule.id, e.obs.target.clone());
+        // Stored with the state below, or not at all.
+        changed.retain(|k| *k != key);
+        let state = states.get(&key).copied().unwrap_or_default();
+        if let Err(err) = store_event(st, e, &state).await {
+            // The state is left as it was, so the next observation raises the event again.
+            tracing::error!("monitoring: alert of {} not stored: {err}", e.obs.target);
+            failed = Some(err);
         }
     }
     for key in changed {
@@ -879,5 +1051,230 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn only_what_a_good_reading_no_longer_lists_is_gone() {
+        let sid = server().id;
+        let old = Entity::Container("web-1".into()).target(sid);
+        let mount = Entity::Disk("/data".into()).target(sid);
+        let listed = [
+            mstore::server_up(true),
+            sample(Entity::Server, "containers_listed", 1.0),
+            sample(Entity::Container("web-2".into()), "container_cpu_pct", 1.0),
+        ];
+        let is_gone = gone(sid, &listed);
+        assert!(is_gone(&old));
+        assert!(!is_gone(&Entity::Container("web-2".into()).target(sid)));
+        assert!(!is_gone(&mount), "no disk was listed at all");
+        assert!(!is_gone(&format!("server:{sid}/security:ssh")));
+        assert!(!is_gone(&Entity::Server.target(sid)));
+        assert!(
+            !gone(sid, &[mstore::server_up(false)])(&old),
+            "unreachable is not gone"
+        );
+        let partial = sample(Entity::Container("web-2".into()), "container_cpu_pct", 1.0);
+        assert!(
+            !gone(sid, &[mstore::server_up(true), partial])(&old),
+            "a list that was not read whole removes nothing"
+        );
+        let empty = sample(Entity::Server, "containers_listed", 1.0);
+        assert!(gone(sid, &[empty])(&old), "the last container was removed");
+
+        let servers = [server()];
+        let apps = [app(7, None)];
+        assert!(!unregistered(&old, &servers, &apps));
+        assert!(unregistered(&old, &[], &apps));
+        assert!(!unregistered(
+            &format!("app:{}", apps[0].id),
+            &servers,
+            &apps
+        ));
+        assert!(unregistered(
+            &format!("app:{}", Uuid::from_u128(99)),
+            &servers,
+            &apps
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn ending_a_firing_alert_writes_one_resolved_row() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs, enabled)
+             VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0, false) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let target = format!("server:{}", Uuid::new_v4());
+        let state = State {
+            firing: true,
+            ..State::default()
+        };
+        mstore::save_state(&pool, rule, &target, &state)
+            .await
+            .unwrap();
+        assert!(
+            !mstore::firing_targets(&pool)
+                .await
+                .unwrap()
+                .contains(&target)
+        );
+        let ended = mstore::end_firing(&pool, rule, &target)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (ended.metric.as_str(), ended.target.as_str()),
+            ("cpu_pct", target.as_str())
+        );
+        assert!(
+            mstore::end_firing(&pool, rule, &target)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        mstore::delete_rule(&pool, rule).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_transition_is_stored_whole_and_not_between_an_end_and_a_delete() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
+        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs)
+             VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let sid = Uuid::new_v4();
+        let target = format!("server:{sid}");
+        let obs = [Obs {
+            target: target.clone(),
+            label: "srv".into(),
+            metric: "cpu_pct",
+            value: 99.0,
+            server_id: sid,
+            app_id: None,
+        }];
+        let rows = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alert_history WHERE target = $1")
+                .bind(&target)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        // The state of this one target cannot be saved.
+        let block = format!("block_{}", sid.simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE FUNCTION {block}() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'blocked'; END $$;
+             CREATE TRIGGER {block} BEFORE INSERT ON alert_state
+             FOR EACH ROW WHEN (NEW.target = '{target}') EXECUTE FUNCTION {block}()"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(check_rules(&st, &obs, 1).await.is_err());
+        assert_eq!(
+            rows().await,
+            0,
+            "no row for a transition that was not saved"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP FUNCTION {block}() CASCADE"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // An alert whose delete did not happen is still firing.
+        sqlx::query("UPDATE alert_rules SET server_id = NULL WHERE id = $1")
+            .bind(rule)
+            .execute(&pool)
+            .await
+            .unwrap();
+        check_rules(&st, &obs, 2).await.unwrap();
+        assert_eq!(rows().await, 1);
+        drop(retire_rule(&st, rule).await.unwrap());
+        assert_eq!(rows().await, 1, "no notice of an end that did not happen");
+
+        let mut held = retire_rule(&st, rule).await.unwrap();
+        let checked = tokio::spawn({
+            let st = st.clone();
+            let obs = obs.clone();
+            async move { check_rules(&st, &obs, 3).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!checked.is_finished(), "rules wait for the delete");
+        mstore::delete_rule(&mut *held.tx, rule).await.unwrap();
+        held.commit(&st).await.unwrap();
+        checked.await.unwrap().unwrap();
+        assert_eq!(
+            rows().await,
+            2,
+            "one firing, one end, and no more of a deleted rule"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_rule_added_while_a_delete_waits_is_ended_with_it() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
+        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let mut rec = server();
+        rec.name = format!("srv-{}", Uuid::new_v4().simple());
+        assert!(store::add_server(&pool, &rec).await.unwrap());
+        let sid = store::list_server_records(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == rec.name)
+            .unwrap()
+            .id;
+
+        let checking = st.alert_states.lock().await;
+        let retiring = tokio::spawn({
+            let st = st.clone();
+            async move { retire_scoped(&st, sid).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs, server_id)
+             VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0, $1) RETURNING id",
+        )
+        .bind(sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let firing = State {
+            firing: true,
+            ..State::default()
+        };
+        mstore::save_state(&pool, rule, &format!("server:{sid}"), &firing)
+            .await
+            .unwrap();
+        drop(checking);
+        assert_eq!(retiring.await.unwrap().unwrap().notices.len(), 1);
+        assert!(store::remove_server(&pool, sid).await.unwrap());
     }
 }

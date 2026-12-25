@@ -158,7 +158,7 @@ pub async fn lock_for_delete(
 /// `container` any more (a deploy finished while the server was being cleaned): the caller
 /// must then not report the app as deleted.
 pub async fn delete_app(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     app: Uuid,
     container: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
@@ -171,7 +171,7 @@ pub async fn delete_app(
     )
     .bind(app)
     .bind(container)
-    .execute(pool)
+    .execute(db)
     .await?
     .rows_affected()
         == 1)

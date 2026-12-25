@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::proxy_tls_samples;
 use super::{Entity, Sample};
+use crate::proxy_config::ProxyStatus;
 
 /// More than this many containers or mounts in one round are ignored.
 const MAX_ITEMS: usize = 300;
@@ -165,6 +166,13 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
         push(Entity::Server, "mem_free_mb", avail / 1024.0);
     }
     for l in get("disk").iter().take(MAX_ITEMS) {
+        // Listed even without a usable size: it is still there.
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if let Some(mount) = f.get(5..).map(|m| m.join(" "))
+            && mount_ok(&mount)
+        {
+            push(Entity::Disk(mount), "mount_listed", 1.0);
+        }
         if let Some((mount, pct, free_kb)) = disk(l) {
             // Only the root mount: it is what an install is checked against.
             if mount == "/" {
@@ -182,6 +190,13 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
     for l in get("inode").iter().take(MAX_ITEMS) {
         if let Some((mount, pct, _)) = disk(l) {
             push(Entity::Disk(mount), "inode_pct", pct);
+        }
+    }
+    // A list that was read whole: only then does a missing entry mean it was removed.
+    for (section, marker) in [("disk", "mounts_listed"), ("ctr", "containers_listed")] {
+        let lines = get(section);
+        if lines.len() <= MAX_ITEMS && lines.iter().any(|l| l.trim() == "ok") {
+            push(Entity::Server, marker, 1.0);
         }
     }
     for l in get("stats").iter().take(MAX_ITEMS) {
@@ -202,6 +217,9 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
         // The fourth field (`OOMKilled`) is optional: a line without it still counts.
         if let [name, state, restarts, rest @ ..] = &f[..] {
             let name = name.trim_start_matches('/');
+            if container_name_ok(name) {
+                push(Entity::Container(name.into()), "container_listed", 1.0);
+            }
             if container_name_ok(name)
                 && let Ok(r) = restarts.trim().parse::<u32>()
             {
@@ -235,6 +253,13 @@ pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
         }
     }
     let proxy = get("proxy").join("\n");
+    if let Some(status) = ProxyStatus::parse(&proxy) {
+        push(Entity::Server, "certs_listed", 1.0);
+        // Whatever its state: a certificate that stopped being valid is not a removed one.
+        for c in status.certs.into_iter().filter(|c| c.host.len() <= 253) {
+            push(Entity::Tls(c.host), "cert_listed", 1.0);
+        }
+    }
     for (host, days) in proxy_tls_samples(&proxy, now) {
         push(Entity::Tls(host), "tls_days_left", days);
     }
@@ -256,7 +281,7 @@ mod tests {
              @@disk\n/dev/sda1 100000 90000 10000 90% /\n/dev/sdb1 500000 100000 400000 20% /mnt/data disk\ntmpfs 0 0 0 0% /zero\n\
              @@inode\n/dev/sda1 1000 900 100 90% /\nnas:/x - - - - /mnt/nas\n/dev/sdb1 0 0 0 - /mnt/zero\n\
              @@stats\nweb-1|12.50%|3.25%\nbad name|1%|1%\ndb|--|--\n\
-             @@ctr\n/web-1|running|2|false\n/db|exited|7|true\n/weird|running|x\n\
+             @@ctr\n/web-1|running|2|false\n/db|exited|7|true\n/weird|running|x\nok\n\
              @@health\n{APP}|0\n{APP}x|0\nnot-a-uuid|1\n\
              @@proxy\nnot json\n\
              @@end\n"
@@ -318,6 +343,9 @@ mod tests {
         );
         let app = Entity::App(Uuid::parse_str(APP).unwrap());
         assert_eq!(find(&v, &app, "app_health_ok"), Some(1.0));
+        assert_eq!(find(&v, &Entity::Server, "containers_listed"), Some(1.0));
+        // The disk list has no `ok` line: `df` failed, so no mount counts as removed.
+        assert_eq!(find(&v, &Entity::Server, "mounts_listed"), None);
     }
 
     #[test]
@@ -474,6 +502,17 @@ mod tests {
     }
 
     #[test]
+    fn a_mount_or_container_with_unreadable_figures_is_still_listed() {
+        let v = parse_snapshot(
+            "@@disk\ntmpfs 0 0 0 - /run/empty\nok\n@@ctr\n/web|running|?|false\nok\n",
+            0,
+        );
+        let listed = |e: Entity| v.iter().any(|s| s.entity == e);
+        assert!(listed(Entity::Disk("/run/empty".into())));
+        assert!(listed(Entity::Container("web".into())));
+    }
+
+    #[test]
     fn certificate_days_come_from_the_proxy_status_file() {
         let expires = 1_700_000_000u64;
         let out = format!(
@@ -482,7 +521,10 @@ mod tests {
              {{\"host\":\"b.example.com\",\"state\":\"pending\",\"issued_at\":null,\"expires_at\":null,\"error\":null}}]}}\n"
         );
         let now = i64::try_from(expires).unwrap() - 10 * 86_400;
-        let v = parse_snapshot(&out, now);
+        let mut v = parse_snapshot(&out, now);
+        // Both hosts are listed, whatever their state, so neither counts as removed.
+        assert_eq!(v.iter().filter(|s| s.metric == "cert_listed").count(), 2);
+        v.retain(|s| s.metric == "tls_days_left");
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].entity, Entity::Tls("a.example.com".into()));
         assert!((v[0].value - 10.0).abs() < 1e-9, "{}", v[0].value);
@@ -492,6 +534,7 @@ mod tests {
     fn an_old_status_file_without_expiry_gives_no_certificate_sample() {
         let out = "@@proxy\n{\"config_version\":3,\"certs\":[\
                    {\"host\":\"a.example.com\",\"state\":\"valid\",\"issued_at\":1700000000,\"error\":null}]}\n";
-        assert!(parse_snapshot(out, 1_700_000_000).is_empty());
+        let v = parse_snapshot(out, 1_700_000_000);
+        assert!(v.iter().all(|s| s.metric != "tls_days_left"));
     }
 }

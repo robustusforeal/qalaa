@@ -17,10 +17,13 @@ const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
      echo '@@stat2'; head -n1 /proc/stat; \
      echo '@@load'; cat /proc/loadavg 2>/dev/null; nproc 2>/dev/null; \
      echo '@@mem'; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; \
-     echo '@@disk'; df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
+     echo '@@disk'; d=$(df -P -k -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null); r=$?; \
+     printf '%s\\n' \"$d\" | tail -n +2; [ $r -eq 0 ] && echo ok; \
      echo '@@inode'; df -P -i -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
      echo '@@stats'; docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}' 2>/dev/null; \
-     echo '@@ctr'; docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}|{{.State.OOMKilled}}' 2>/dev/null; \
+     echo '@@ctr'; if ids=$(docker ps -aq 2>/dev/null); then \
+     if [ -z \"$ids\" ] || docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}|{{.State.OOMKilled}}' $ids 2>/dev/null; \
+     then echo ok; fi; fi; \
      echo '@@health'; t0=$(date +%s); ";
 
 /// Probes run this many at a time, so apps that hang cost one timeout per batch, not one

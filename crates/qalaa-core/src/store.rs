@@ -1223,10 +1223,10 @@ pub async fn update_server_target(
     })
 }
 
-pub async fn remove_server(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn remove_server(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> Result<bool, sqlx::Error> {
     let n = sqlx::query("DELETE FROM servers WHERE id = $1")
         .bind(id)
-        .execute(pool)
+        .execute(db)
         .await?
         .rows_affected();
     Ok(n == 1)
