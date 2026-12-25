@@ -6,6 +6,8 @@ use crate::role::Role;
 pub enum Action {
     ViewServers,
     ManageServers,
+    /// Drop a lost server and everything on it from the panel. Owner only.
+    ForgetServers,
     ManageUsers,
     ViewApps,
     /// Create apps and deploy them.
@@ -55,7 +57,7 @@ pub fn allowed(role: Role, action: Action) -> bool {
     match action {
         Action::ViewServers => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageServers => matches!(role, Role::Owner | Role::Admin),
-        Action::ManageUsers => matches!(role, Role::Owner),
+        Action::ManageUsers | Action::ForgetServers => matches!(role, Role::Owner),
         Action::ViewApps => matches!(role, Role::Owner | Role::Admin | Role::Viewer),
         Action::ManageApps => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAlerts => matches!(role, Role::Owner),

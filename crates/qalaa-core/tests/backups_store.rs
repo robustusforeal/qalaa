@@ -9,6 +9,7 @@ use common::{new_app, pool};
 use qalaa_core::apps;
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::backups::{self, BackupDone, NewExport, NewStorage, TargetInput, validate_target};
+use qalaa_core::forget_store;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -842,7 +843,7 @@ async fn a_target_is_edited_paused_and_resumed_without_losing_its_history() {
 async fn a_deleted_apps_finished_backups_stay_downloadable_only_when_kept() {
     let _one = ONE_AT_A_TIME.lock().await;
     let pool = clean_pool().await;
-    for keep in [true, false] {
+    for (keep, forget) in [(true, false), (false, false), (true, true)] {
         let target = new_target(&pool, 1_800_000_000).await;
         let app = backups::get_target(&pool, target)
             .await
@@ -866,14 +867,31 @@ async fn a_deleted_apps_finished_backups_stay_downloadable_only_when_kept() {
                 .unwrap()
         );
 
-        if keep {
-            backups::keep_records(&pool, app).await.unwrap();
+        if forget {
+            // a lost server is forgotten with everything on it, records included
+            let server: Uuid = sqlx::query_scalar("SELECT server_id FROM apps WHERE id = $1")
+                .bind(app)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            assert!(!forget_store::recovering(&mut tx, server).await.unwrap());
+            assert!(
+                forget_store::forget_server(&mut tx, server, keep)
+                    .await
+                    .unwrap()
+            );
+            tx.commit().await.unwrap();
+        } else {
+            if keep {
+                backups::keep_records(&pool, app).await.unwrap();
+            }
+            sqlx::query("DELETE FROM apps WHERE id = $1")
+                .bind(app)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
-        sqlx::query("DELETE FROM apps WHERE id = $1")
-            .bind(app)
-            .execute(&pool)
-            .await
-            .unwrap();
 
         let found = backups::downloadable(&pool, row.id).await.unwrap();
         assert_eq!(found.is_some(), keep);
@@ -884,7 +902,7 @@ async fn a_deleted_apps_finished_backups_stay_downloadable_only_when_kept() {
             );
         }
     }
-    // only the kept one is listed, and it still counts when the storage is changed
-    assert_eq!(backups::list_kept(&pool).await.unwrap().len(), 1);
-    assert_eq!(backups::stored_backups(&pool).await.unwrap(), 1);
+    // only the kept ones are listed, and they still count when the storage is changed
+    assert_eq!(backups::list_kept(&pool).await.unwrap().len(), 2);
+    assert_eq!(backups::stored_backups(&pool).await.unwrap(), 2);
 }

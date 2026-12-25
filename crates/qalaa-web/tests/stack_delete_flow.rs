@@ -154,3 +154,42 @@ async fn the_last_deployed_files_are_kept_and_open_in_the_editor() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("# v1"));
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn only_the_owner_forgets_a_server_and_only_by_its_name() {
+    let (st, pool, stack) = setup().await;
+    let (server, name): (Uuid, String) = sqlx::query_as(
+        "SELECT s.id, s.name FROM servers s JOIN apps a ON a.server_id = s.id WHERE a.id = $1",
+    )
+    .bind(stack)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let url = format!("/servers/{server}/forget");
+    let post = |typed: &str| {
+        Request::post(url.as_str())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("name={typed}")))
+            .unwrap()
+    };
+    let (status, _) = send(&st, Role::Admin, post(&name)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(&st, Role::Owner, post("other")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // the page lists what is on the server
+    assert!(body.contains(&format!("s-{}", &name[4..16])));
+
+    let (status, _) = send(&st, Role::Owner, post(&name)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM apps WHERE id = $1)
+              + (SELECT count(*) FROM servers WHERE id = $2)",
+    )
+    .bind(stack)
+    .bind(server)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+}

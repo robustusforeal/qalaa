@@ -81,6 +81,8 @@ pub mod deploy_gate_store;
 #[cfg(feature = "db")]
 pub mod dns_store;
 #[cfg(feature = "db")]
+pub mod forget_store;
+#[cfg(feature = "db")]
 pub mod health_store;
 #[cfg(feature = "db")]
 pub mod home_store;

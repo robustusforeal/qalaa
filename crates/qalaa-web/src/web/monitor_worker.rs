@@ -529,6 +529,17 @@ pub(super) async fn retire_scoped(st: &AppState, id: Uuid) -> Result<Retiring, s
     retire(st, scoped, "the target was removed").await
 }
 
+/// For the delete of a server together with its apps.
+pub(super) async fn retire_all(st: &AppState, ids: &[Uuid]) -> Result<Retiring, sqlx::Error> {
+    let of = |id: Option<Uuid>| id.is_some_and(|id| ids.contains(&id));
+    retire(
+        st,
+        |r| of(r.server_id) || of(r.app_id),
+        "the target was removed",
+    )
+    .await
+}
+
 /// The targets of a server's containers, mounts and certificates that are no longer there.
 /// Only a list the reading got whole counts: a command that failed must not look like
 /// everything it lists was removed.
