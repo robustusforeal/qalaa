@@ -139,6 +139,13 @@ fn section(l: Locale, a: &FailureAlert, link: &str, safe_error: &str) -> String 
     )
 }
 
+/// An error text that may leave the panel: env values are blanked first, then the known
+/// secret shapes (API tokens, signatures, URL passwords).
+fn safe_error(error: &str, env: &[(String, String)]) -> String {
+    let masked = redact(error, env);
+    one_line(&qalaa_core::logging::redact(&masked), MAX_ERROR_CHARS)
+}
+
 /// Subject and body in one language, the one set by `QALAA_ALERT_LANG`. The error summary is
 /// the deploy error with every env value replaced, cut to one short line. Logs are never
 /// included.
@@ -157,9 +164,7 @@ pub fn compose(
             format!("{base}/apps/{}", a.app_id)
         }
     };
-    // Env values first, then the known secret shapes (API tokens, signatures, URL passwords).
-    let masked = redact(&a.error, env);
-    let safe_error = one_line(&qalaa_core::logging::redact(&masked), MAX_ERROR_CHARS);
+    let safe_error = safe_error(&a.error, env);
     Mail {
         subject: format!("[Qalaa] {}", t(l, a.kind.subject_key())),
         body: section(l, a, &link, &safe_error),
@@ -484,10 +489,11 @@ impl MailFailure {
     }
 }
 
-/// Sends the failure mail in the background. Returns at once.
+/// Tells about a failure by mail and on the chat channels, in the background. Returns at
+/// once. Only the mail is limited per app: the channels get every failure.
 pub fn spawn_failure(st: &AppState, alert: FailureAlert, env: Vec<(String, String)>) {
-    // Backup, drill and export failures also reach the webhook. The mail below is unchanged.
-    super::monitor_notify::spawn_job_failure(st, &alert);
+    let cause = format!("{}: {}", alert.code, safe_error(&alert.error, &env));
+    super::monitor_notify::spawn_job_failure(st, &alert, cause);
     let Some(mail) = st.alerts.prepare(&alert, &env, Instant::now()) else {
         return;
     };

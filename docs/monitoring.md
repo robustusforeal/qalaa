@@ -114,6 +114,10 @@ Failed backups, restore drills and audit exports keep their own email path from 
 mail per target per 10 minutes). They now also go to the webhook, as `backup_failed`,
 `drill_failed` or `audit_export_failed` events with severity `critical`. A failed or interrupted
 restore sends `restore_failed` the same way, with no 10 minute limit on its mail.
+A failed deployment, rollback, build or automatic rollback is sent there too (`deploy_failed`,
+`rollback_failed`, `build_failed`, `auto_rollback`). Each of these events carries its cause,
+with secrets blanked, in `detail`. The webhook and chat channels get every failure: the 10
+minute limit is on the mail only.
 
 Known limits: an alert whose target disappears (a removed container) or whose rule is
 switched off while it is firing stays "firing" in the history. There is no maintenance
@@ -136,15 +140,15 @@ webhook, and the check runs again before every delivery.
 answer, `408`, `425`, `429` or a `5xx` is tried again after 30 seconds and after 5 minutes,
 also across a panel restart, and a channel that already got the notice is not sent it again. A
 "resolved" waits for its "firing". What was given up on is listed on the *Alerts* page for a
-week. A notice still unsent after a day is given up on. The mail of a failed backup, drill or
-export is still sent once.
+week. A notice still unsent after a day is given up on. The mail of a failed deployment,
+backup, drill or export is still sent once.
 
 **Webhook** is set by the Owner on the *Alerts* page. There is one webhook. Each delivery is
 a `POST` of JSON:
 
 ```json
 {"event":"firing","id":42,"metric":"disk_pct","severity":"warning",
- "target":"server:<id>/disk:/","label":"srv-1:/","value":91.2,"threshold":85.0,"at":1796825040}
+ "target":"server:<id>/disk:/","label":"srv-1:/","value":91.2,"threshold":85.0,"at":1796825040,"detail":""}
 ```
 
 `event` is `firing`, `resolved` or `test`. The headers are `X-Qalaa-Event`,

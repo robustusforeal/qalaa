@@ -240,6 +240,7 @@ pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
         value: n.value,
         threshold: n.threshold,
         at: now_secs(),
+        detail: String::new(),
     };
     queue(st, &message, true).await?;
     if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
@@ -275,38 +276,18 @@ async fn queue(st: &AppState, message: &Message, mail: bool) -> Result<(), sqlx:
     Ok(())
 }
 
-/// A failed backup, drill or audit export also goes to the webhook and chat channels. The
-/// mail for these is sent by the existing path.
-pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
-    let metric = match a.kind {
-        Kind::BackupFailed => "backup_failed",
-        Kind::DrillFailed => "drill_failed",
-        Kind::RestoreFailed => "restore_failed",
-        Kind::AuditExportFailed => "audit_export_failed",
-        Kind::Deploy
-        | Kind::Rollback
-        | Kind::Build
-        | Kind::StackDeploy
-        | Kind::AutoRollback
-        | Kind::Test => return,
-    };
-    let message = Message {
-        history_id: None,
-        event: "firing".to_owned(),
-        metric: metric.to_owned(),
-        severity: "critical".to_owned(),
-        target: format!("backup-target:{}", a.app_id),
-        label: one_line(&a.app, 200),
-        value: None,
-        threshold: 0.0,
-        at: now_secs(),
+/// A failed deployment, build or job goes to the webhook and chat channels. The mail for
+/// these is sent by the existing path. `cause` is the error, already redacted.
+pub fn spawn_job_failure(st: &AppState, a: &FailureAlert, cause: String) {
+    let Some(message) = failure_message(a, cause) else {
+        return;
     };
     let st = st.clone();
     // Nothing raises a job failure again, so a queue that cannot be written is retried.
     tokio::spawn(async move {
         let mut tries = 0;
         while let Err(e) = queue(&st, &message, false).await {
-            tracing::error!("alert notification of {metric} not queued: {e}");
+            tracing::error!("alert notification of {} not queued: {e}", message.metric);
             tries += 1;
             let Some(wait) = retry::backoff(tries) else {
                 break;
@@ -314,6 +295,34 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
             tokio::time::sleep(wait).await;
         }
     });
+}
+
+fn failure_message(a: &FailureAlert, cause: String) -> Option<Message> {
+    let on_server = || format!("{} ({})", a.app, a.server);
+    let (metric, target, label) = match a.kind {
+        Kind::BackupFailed => ("backup_failed", "backup-target", a.app.clone()),
+        Kind::DrillFailed => ("drill_failed", "backup-target", a.app.clone()),
+        Kind::RestoreFailed => ("restore_failed", "backup-target", a.app.clone()),
+        Kind::AuditExportFailed => ("audit_export_failed", "backup-target", a.app.clone()),
+        Kind::Deploy => ("deploy_failed", "app", on_server()),
+        Kind::Rollback => ("rollback_failed", "app", on_server()),
+        Kind::Build => ("build_failed", "app", on_server()),
+        Kind::StackDeploy => ("deploy_failed", "stack", on_server()),
+        Kind::AutoRollback => ("auto_rollback", "app", on_server()),
+        Kind::Test => return None,
+    };
+    Some(Message {
+        history_id: None,
+        event: "firing".to_owned(),
+        metric: metric.to_owned(),
+        severity: "critical".to_owned(),
+        target: format!("{target}:{}", a.app_id),
+        label: one_line(&label, 200),
+        value: None,
+        threshold: 0.0,
+        at: now_secs(),
+        detail: cause,
+    })
 }
 
 /// What one try of one channel came to.
@@ -349,6 +358,7 @@ async fn attempt(st: &AppState, due: &Due) -> Attempt {
         value: m.value,
         threshold: m.threshold,
         at: m.at,
+        detail: &m.detail,
     };
     let unread = || Attempt::Again("the settings could not be read".into());
     match due.channel.as_str() {
@@ -540,6 +550,7 @@ fn test_event() -> AlertEvent<'static> {
         value: None,
         threshold: 0.0,
         at: now_secs(),
+        detail: "",
     }
 }
 
@@ -614,6 +625,7 @@ mod tests {
             value: Some(99.0),
             threshold: 90.0,
             at: 0,
+            detail: String::new(),
         };
         let notice = outbox::enqueue(&pool, &message, &["slack", "discord"])
             .await
@@ -677,6 +689,34 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_failure_but_the_test_reaches_the_channels_with_its_cause() {
+        let alert = |kind| FailureAlert {
+            kind,
+            app_id: uuid::Uuid::from_u128(1),
+            app: "shop".into(),
+            server: "srv-1".into(),
+            digest: String::new(),
+            code: "pull_failed".into(),
+            error: "raw".into(),
+        };
+        for (kind, metric) in [
+            (Kind::Deploy, "deploy_failed"),
+            (Kind::Rollback, "rollback_failed"),
+            (Kind::Build, "build_failed"),
+            (Kind::AutoRollback, "auto_rollback"),
+        ] {
+            let m = failure_message(&alert(kind), "pull_failed: no such image".into()).unwrap();
+            assert_eq!(
+                (m.metric.as_str(), m.label.as_str()),
+                (metric, "shop (srv-1)")
+            );
+            assert!(m.target.starts_with("app:"));
+            assert_eq!(m.detail, "pull_failed: no such image");
+        }
+        assert!(failure_message(&alert(Kind::Test), String::new()).is_none());
+    }
+
+    #[test]
     fn only_answers_that_can_change_are_tried_again() {
         assert_eq!(answered(Ok(204)), Attempt::Sent);
         for c in [408, 429, 500, 503] {
@@ -723,6 +763,7 @@ mod tests {
     #[tokio::test]
     async fn a_delivery_to_a_private_address_is_refused_before_any_connection() {
         let ev = AlertEvent {
+            detail: "",
             event: "firing",
             id: 1,
             metric: "cpu_pct",

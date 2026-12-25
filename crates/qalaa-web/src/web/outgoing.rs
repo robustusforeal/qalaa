@@ -46,6 +46,7 @@ pub fn event_for(action: &str, outcome: Outcome) -> Option<&'static str> {
             Some(outgoing::DEPLOY_FAILED)
         }
         (actions::BUILD_FINISH, Outcome::Failure) => Some(outgoing::BUILD_FAILED),
+        (actions::AUTO_ROLLBACK, Outcome::Success) => Some(outgoing::DEPLOY_AUTO_ROLLBACK),
         (actions::BACKUP_FINISH, Outcome::Failure) => Some(outgoing::BACKUP_FAILED),
         _ => None,
     }
