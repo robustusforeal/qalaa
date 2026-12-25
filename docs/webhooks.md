@@ -57,12 +57,6 @@ compare in constant time, and refuse a timestamp that is too old. To drop repeat
 `X-Qalaa-Delivery`: the panel retries on failure, so a receiver that was slow can see one
 delivery twice.
 
-## Testing and editing
-
-**Send a test** posts one delivery with the event `webhook.test`, signed like any other, and it
-shows in the history. **Edit** changes the events and, if you type one, the address. The secret
-and the history are kept.
-
 ## Delivery
 
 Nothing waits for the receiver. The event is queued from its own task, so a slow or dead
@@ -81,7 +75,7 @@ address never delays a deploy, a backup or a page.
   **Send again**, which posts the same body with the same delivery id.
 - A delivery that failed for good is written to the audit log (`webhook.delivery_failed`).
   Adding, removing and sending again are audited too (`webhook.add`, `webhook.delete`,
-  `webhook.resend`, `webhook.update`, `webhook.test`). The audit rows hold the event names, never the address or the secret.
+  `webhook.resend`). The audit rows hold the event names, never the address or the secret.
 - A delivery left "sending" by a restart is picked up when the panel starts, with the tries it
   has left and the same delivery id. One older than a day is marked failed instead.
 - History is kept 30 days, with the hourly metrics. Removing a webhook removes its history.

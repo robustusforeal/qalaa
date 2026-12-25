@@ -390,14 +390,6 @@ pub fn routes() -> Router<AppState> {
             get(outgoing::get).post(outgoing::add_post),
         )
         .route(
-            "/integrations/webhooks/{id}/edit",
-            post(outgoing::edit_post),
-        )
-        .route(
-            "/integrations/webhooks/{id}/test",
-            post(outgoing::test_post),
-        )
-        .route(
             "/integrations/webhooks/{id}/delete",
             post(outgoing::delete_post),
         )

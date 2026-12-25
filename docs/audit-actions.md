@@ -232,8 +232,6 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `webhook.add` | An outgoing webhook was added. |
 | `webhook.delete` | An outgoing webhook was deleted. |
 | `webhook.resend` | A webhook delivery was sent again. |
-| `webhook.test` | A test delivery was sent. |
-| `webhook.update` | The events or address of a webhook were changed. |
 | `webhook.delivery_failed` | A webhook delivery failed. |
 
 ### Terminal, logs and security
