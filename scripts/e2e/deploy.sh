@@ -100,8 +100,9 @@ if [ -z "$image" ]; then
     docker build -q -t "$image" - >/dev/null
 fi
 # DOCKER_TLS_CERTDIR is empty and dockerd is named, so it listens on its socket only.
+# The mirror keeps Docker Hub's anonymous pull limit (429 on shared runners) out of the test.
 docker run -d --privileged --name "$target" -e DOCKER_TLS_CERTDIR= --entrypoint sh "$image" \
-  -c 'ssh-keygen -A && /usr/sbin/sshd -E /var/log/sshd.log && exec dockerd-entrypoint.sh dockerd' >/dev/null
+  -c 'ssh-keygen -A && /usr/sbin/sshd -E /var/log/sshd.log && exec dockerd-entrypoint.sh dockerd --registry-mirror=https://mirror.gcr.io' >/dev/null
 wait_for 60 "the Docker daemon on the server" docker exec "$target" docker info
 docker exec -i "$target" sh -c 'mkdir -p -m 700 /root/.ssh && cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys' < "$work/key.pub"
 ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$target")"
