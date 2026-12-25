@@ -117,6 +117,13 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             )
         })
         .collect();
+    let pending = match store::list_pending_invites(&st.pool).await {
+        Ok(v) => pending_invites(&cx, &v),
+        Err(e) => {
+            tracing::error!("list invites failed: {e}");
+            return internal(l);
+        }
+    };
     // Only offered when the panel can send mail. Without SMTP settings the form is as before.
     let mail_field = if st.alerts.enabled() {
         format!(
@@ -138,7 +145,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     );
     let body = format!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>\
-         <h2>{}</h2><p>{}</p>{invite}",
+         <h2>{}</h2><p>{}</p>{invite}{pending}",
         esc(&t(l, "login.username")),
         esc(&t(l, "users.col.email")),
         esc(&t(l, "users.col.role")),
@@ -149,6 +156,71 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         esc(&t(l, "users.invite_help")),
     );
     page(l, StatusCode::OK, "users.title", &nav(&cx), &body)
+}
+
+/// The invite links that still work, each with a button that cancels it.
+fn pending_invites(cx: &Ctx, invites: &[store::PendingInvite]) -> String {
+    let l = cx.locale;
+    if invites.is_empty() {
+        return String::new();
+    }
+    let rows: String = invites
+        .iter()
+        .map(|i| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td dir=\"ltr\">{}</td><td>{}</td></tr>",
+                esc(&t(l, &format!("role.{}", i.role.as_str()))),
+                esc(&i.created_by),
+                esc(&super::monitoring::utc_text(i.expires_at)),
+                form(
+                    &format!("/users/invites/{}/revoke", i.id),
+                    &cx.csrf,
+                    &submit(l, "users.invite_revoke"),
+                ),
+            )
+        })
+        .collect();
+    format!(
+        "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead>\
+         <tbody>{rows}</tbody></table>",
+        esc(&t(l, "users.invite_pending")),
+        esc(&t(l, "users.col.role")),
+        esc(&t(l, "users.invite_by")),
+        esc(&t(l, "users.invite_expires")),
+    )
+}
+
+/// Cancels an unused invite. Owner only.
+pub async fn invite_revoke_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("invite:{id}");
+    let a = match authorize(&st, &cx, Action::ManageUsers, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match store::revoke_invite(&st.pool, id).await {
+        Ok(Some(role)) => {
+            audit(
+                &st,
+                who(a),
+                actions::INVITE_REVOKE,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "role": role.as_str() }),
+            )
+            .await;
+            redirect("/users")
+        }
+        // Already used, already revoked or never existed.
+        Ok(None) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("revoke invite failed: {e}");
+            internal(cx.locale)
+        }
+    }
 }
 
 /// The address that links the account to the company sign-in, with a form to change it.

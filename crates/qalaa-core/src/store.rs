@@ -880,6 +880,45 @@ pub async fn invite_is_valid(pool: &PgPool, token_hash: &[u8]) -> Result<bool, s
     .await
 }
 
+/// An invite that can still be used. The token is only stored as a hash and never leaves here.
+pub struct PendingInvite {
+    pub id: Uuid,
+    pub role: Role,
+    pub created_by: String,
+    pub expires_at: i64,
+}
+
+pub async fn list_pending_invites(pool: &PgPool) -> Result<Vec<PendingInvite>, sqlx::Error> {
+    sqlx::query(
+        "SELECT i.id, i.role, u.username, extract(epoch FROM i.expires_at)::bigint AS expires \
+         FROM invites i JOIN users u ON u.id = i.created_by \
+         WHERE i.used_at IS NULL AND i.expires_at > now() ORDER BY i.created_at",
+    )
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(PendingInvite {
+            id: r.try_get("id")?,
+            role: role_of(r, "role")?,
+            created_by: r.try_get("username")?,
+            expires_at: r.try_get("expires")?,
+        })
+    })
+    .collect()
+}
+
+/// Deletes an unused invite, so its link answers like one that never existed. Returns the
+/// role it would have granted, or `None` if there is no such unused invite.
+pub async fn revoke_invite(pool: &PgPool, id: Uuid) -> Result<Option<Role>, sqlx::Error> {
+    sqlx::query("DELETE FROM invites WHERE id = $1 AND used_at IS NULL RETURNING role")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .map(|r| role_of(&r, "role"))
+        .transpose()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InviteOutcome {
     Created(Uuid, Role),
