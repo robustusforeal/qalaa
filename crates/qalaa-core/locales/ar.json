@@ -2001,5 +2001,7 @@
   "delivery.via.channels": "قنوات التنبيه",
   "delivery.result.ok": "أُرسل",
   "delivery.result.failed": "فشل",
-  "delivery.separator": "، "
+  "delivery.separator": "، ",
+  "error.home": "الصفحة الرئيسية",
+  "error.reference": "المرجع"
 }

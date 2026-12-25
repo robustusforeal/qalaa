@@ -2001,5 +2001,7 @@
   "delivery.via.channels": "Alert channels",
   "delivery.result.ok": "sent",
   "delivery.result.failed": "failed",
-  "delivery.separator": ", "
+  "delivery.separator": ", ",
+  "error.home": "Home page",
+  "error.reference": "Reference"
 }
