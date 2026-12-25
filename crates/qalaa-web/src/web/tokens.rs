@@ -243,6 +243,13 @@ pub async fn create_post(
     let Some(days) = parse_expiry(&f.expires) else {
         return refuse(&st, &cx, "tokens.err.expiry", user, creator).await;
     };
+    // A token that never expires is lasting access: an Owner confirms who they are first.
+    if days.is_none()
+        && creator == Role::Owner
+        && let Some(r) = super::terminal::not_just_confirmed(&st, &cx, a, "/settings/tokens").await
+    {
+        return r;
+    }
     let Ok(g) = api_token::generate() else {
         return internal(l);
     };

@@ -72,6 +72,7 @@ pub fn safe_next(next: &str) -> &str {
         || next.starts_with("/backups/files/")
         || (next.starts_with("/servers/") && next.ends_with("/recover"))
         || next == "/users"
+        || next == "/settings/tokens"
         || next == "/servers/key")
         && next.len() <= 300
         && !next.contains("//")
@@ -140,6 +141,27 @@ async fn gate<'a>(st: &AppState, cx: &'a Ctx, next: &str) -> Result<&'a Authed, 
         Err(e) => {
             tracing::error!("re-authentication age not read: {e}");
             Err(internal(cx.locale))
+        }
+    }
+}
+
+/// For an Owner-only step outside the terminal: the re-authentication page (which comes back
+/// to `next`), unless this session proved who it is in the last five minutes.
+pub(super) async fn not_just_confirmed(
+    st: &AppState,
+    cx: &Ctx,
+    a: &Authed,
+    next: &str,
+) -> Option<Response> {
+    match store::reauth_age_secs(&st.pool, &a.id_hash).await {
+        Ok(age) => match terminal::guard(a.info.role, age) {
+            Ok(()) => None,
+            Err(Deny::NotOwner) => Some(forbidden(cx.locale)),
+            Err(Deny::NeedReauth) => Some(reauth_page(cx, next, None, StatusCode::OK)),
+        },
+        Err(e) => {
+            tracing::error!("re-authentication age not read: {e}");
+            Some(internal(cx.locale))
         }
     }
 }

@@ -17,15 +17,12 @@ use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, InviteOutcome, Stage};
-use qalaa_core::terminal::{self, Deny};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
 use super::alerts::{compose_invite, one_line, parse_recipient};
-use super::common::{
-    audit, authorize, forbidden, internal, nav, not_found, start_session, who, with_cookies,
-};
+use super::common::{audit, authorize, internal, nav, not_found, start_session, who, with_cookies};
 use super::confirm;
 use super::ctx::{Authed, Ctx};
 use super::html::{
@@ -782,7 +779,7 @@ pub async fn reset_2fa_post(
         Err(r) => return r,
     };
     let l = cx.locale;
-    if let Some(r) = not_just_confirmed(&st, &cx, a).await {
+    if let Some(r) = super::terminal::not_just_confirmed(&st, &cx, a, "/users").await {
         return r;
     }
     let user = match store::find_user(&st.pool, id).await {
@@ -843,26 +840,6 @@ pub async fn reset_2fa_post(
     }
 }
 
-/// The re-authentication page, unless this session proved who it is in the last five minutes.
-async fn not_just_confirmed(st: &AppState, cx: &Ctx, a: &Authed) -> Option<Response> {
-    match store::reauth_age_secs(&st.pool, &a.id_hash).await {
-        Ok(age) => match terminal::guard(a.info.role, age) {
-            Ok(()) => None,
-            Err(Deny::NotOwner) => Some(forbidden(cx.locale)),
-            Err(Deny::NeedReauth) => Some(super::terminal::reauth_page(
-                cx,
-                "/users",
-                None,
-                StatusCode::OK,
-            )),
-        },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            Some(internal(cx.locale))
-        }
-    }
-}
-
 /// Shows a one-time password reset token for the Owner to hand over. Same conditions as
 /// `reset_2fa_post`. The user's password, sessions and tokens change only when it is used.
 pub async fn reset_password_post(
@@ -876,7 +853,7 @@ pub async fn reset_password_post(
         Err(r) => return r,
     };
     let l = cx.locale;
-    if let Some(r) = not_just_confirmed(&st, &cx, a).await {
+    if let Some(r) = super::terminal::not_just_confirmed(&st, &cx, a, "/users").await {
         return r;
     }
     let user = match store::find_user(&st.pool, id).await {

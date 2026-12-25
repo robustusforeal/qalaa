@@ -1223,6 +1223,11 @@ pub async fn download_get(
         Ok(a) => a,
         Err(r) => return r,
     };
+    // The file leaves decrypted: the Owner confirms who they are first.
+    let back = format!("/backups/files/{id}/download");
+    if let Some(r) = super::terminal::not_just_confirmed(&st, &cx, a, &back).await {
+        return r;
+    }
     let row = match backups::downloadable(&st.pool, id).await {
         Ok(Some(b)) => b,
         Ok(None) => return not_found(cx.locale),
