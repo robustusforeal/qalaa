@@ -867,8 +867,15 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
 
     let mut owner = full_login(&e, "boss", &bsecret).await;
     owner.get("/users").await;
+    // The first post only asks, and changes nothing.
+    let r = owner.post(&format!("/users/{ada}/disable"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("name=\"confirm\""));
+    assert!(usable(&e).await);
     for id in [ada, bob] {
-        let r = owner.post(&format!("/users/{id}/disable"), &[]).await;
+        let r = owner
+            .post(&format!("/users/{id}/disable"), &[("confirm", "yes")])
+            .await;
         assert_eq!(r.location(), "/users");
     }
 
@@ -948,7 +955,9 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
 
     // The Owner can never be disabled, from the page or from the store.
     assert!(!store::set_user_disabled(&e.pool, boss, true).await.unwrap());
-    let r = owner.post(&format!("/users/{boss}/disable"), &[]).await;
+    let r = owner
+        .post(&format!("/users/{boss}/disable"), &[("confirm", "yes")])
+        .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(owner.get("/").await.status, StatusCode::OK);
 }
@@ -1093,7 +1102,9 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
     for (name, secret) in [("ada", &asecret), ("vic", &vsecret)] {
         let mut c = full_login(&e, name, secret).await;
         c.get("/").await;
-        let r = c.post(&format!("/users/{vic}/reset-2fa"), &[]).await;
+        let r = c
+            .post(&format!("/users/{vic}/reset-2fa"), &[("confirm", "yes")])
+            .await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{name}");
     }
     assert!(enrolled(vic).await);
@@ -1101,13 +1112,20 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
     // The Owner is first asked to confirm, and nothing changes yet.
     let mut owner = full_login(&e, "boss", &bsecret).await;
     owner.get("/users").await;
-    let r = owner.post(&format!("/users/{vic}/reset-2fa"), &[]).await;
+    let r = owner
+        .post(&format!("/users/{vic}/reset-2fa"), &[("confirm", "yes")])
+        .await;
     assert!(r.body.contains("/terminal/reauth"));
     assert!(enrolled(vic).await);
 
     // After the confirmation it clears the factor and the sessions and shows one token.
     reauth(&e, &owner).await;
     let r = owner.post(&format!("/users/{vic}/reset-2fa"), &[]).await;
+    assert!(r.body.contains("name=\"confirm\""));
+    assert!(enrolled(vic).await);
+    let r = owner
+        .post(&format!("/users/{vic}/reset-2fa"), &[("confirm", "yes")])
+        .await;
     assert_eq!(r.status, StatusCode::OK);
     let token = shown_token(&r.body);
     assert!(!enrolled(vic).await);
@@ -1139,7 +1157,9 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
 
     // Never an Owner account, not even the caller's own, and never a missing user.
     for target in [boss, Uuid::new_v4()] {
-        let r = owner.post(&format!("/users/{target}/reset-2fa"), &[]).await;
+        let r = owner
+            .post(&format!("/users/{target}/reset-2fa"), &[("confirm", "yes")])
+            .await;
         assert_eq!(r.status, StatusCode::CONFLICT);
     }
     assert!(enrolled(boss).await);

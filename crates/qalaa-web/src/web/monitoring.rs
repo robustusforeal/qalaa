@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
@@ -695,6 +696,32 @@ pub async fn rule_delete_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let rules = match mstore::list_rules(&st.pool).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("alert rules not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let Some(rule) = rules.into_iter().find(|r| r.id == id) else {
+        return refused(&cx, StatusCode::NOT_FOUND, "error.not_found");
+    };
+    let name = format!(
+        "{} {} {}",
+        t(cx.locale, &format!("metric.{}", rule.metric)),
+        t(cx.locale, &format!("monitoring.op.{}", rule.op.as_str())),
+        rule.threshold
+    );
+    if let Some(r) = confirm::ask(
+        &cx,
+        "monitoring.rule.delete",
+        &name,
+        "confirm.rule",
+        "/monitoring/rules",
+        &[],
+    ) {
+        return r;
+    }
     match mstore::delete_rule(&st.pool, id).await {
         Ok(true) => {
             audit(

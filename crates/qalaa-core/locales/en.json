@@ -1943,5 +1943,20 @@
   "stack.refused.docker_socket": "Refused: the Docker socket can not be mounted:",
   "stack.refused.path": "This path inside the container is not allowed:",
   "stack.refused.volume": "This volume is not accepted. Write source:target, and a plain lowercase name for a named volume:",
-  "stack.refused.depends": "depends_on must name another service of this stack:"
+  "stack.refused.depends": "depends_on must name another service of this stack:",
+  "confirm.title": "Confirm this action",
+  "confirm.cancel": "Cancel",
+  "confirm.server": "Its backup targets with their backup history and restore records, its domains and its alert rules are removed with it. This cannot be undone.",
+  "confirm.backup_target": "Its backup history and restore records are removed with it. This cannot be undone.",
+  "confirm.domain": "The app stops answering on this name, and the domain settings are lost.",
+  "confirm.secret": "The value cannot be read back. The app loses it at its next deploy.",
+  "confirm.job": "The job and its run history are removed. This cannot be undone.",
+  "confirm.rule": "This condition no longer raises alerts.",
+  "confirm.webhook": "Alerts are no longer sent to this address, and its signing secret is lost.",
+  "confirm.channel": "Alerts are no longer sent here, and the saved settings are lost.",
+  "confirm.registry": "Saved sign-in details for this registry are removed. Pulling private images from it will fail.",
+  "confirm.token": "Anything that uses this token stops working at once. This cannot be undone.",
+  "confirm.stack": "Its containers stop and stop serving. Data volumes are kept.",
+  "confirm.disable_user": "This user is signed out and cannot sign in until enabled again.",
+  "confirm.reset_2fa": "The current second factor and recovery codes stop working, and the user has to set them up again."
 }

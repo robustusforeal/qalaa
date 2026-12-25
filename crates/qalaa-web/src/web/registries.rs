@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
+use super::confirm;
 use super::ctx::Ctx;
 use super::html::{
     alert, anchored, empty_state, err_if, esc, field_err, form, form_l, page, redirect, submit,
@@ -238,6 +239,26 @@ pub async fn delete_post(
         Ok(a) => a,
         Err(r) => return r,
     };
+    let registries = match builds::list_registries(&st.pool).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("registries not read: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let Some(registry) = registries.into_iter().find(|r| r.id == id) else {
+        return not_found(cx.locale);
+    };
+    if let Some(r) = confirm::ask(
+        &cx,
+        "registries.remove",
+        &registry.host,
+        "confirm.registry",
+        "/registries",
+        &[],
+    ) {
+        return r;
+    }
     match builds::remove_registry(&st.pool, id).await {
         Ok(true) => {
             audit(

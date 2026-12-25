@@ -46,7 +46,15 @@ fn destructive_buttons_are_danger_buttons() {
         ("backups.rs", "backups.remove"),
     ];
     for (file, key) in destructive {
-        let found = uses(&source(file), key);
+        // The label handed to the confirm step is not a button of its own: that step always
+        // draws it as a danger button.
+        let text = source(file);
+        let mut parts = text.split("confirm::ask(");
+        let mut buttons = parts.next().unwrap_or_default().to_owned();
+        for call in parts {
+            buttons.push_str(call.splitn(3, ',').nth(2).unwrap_or_default());
+        }
+        let found = uses(&buttons, key);
         assert!(!found.is_empty(), "{file} no longer uses {key}");
         for before in found {
             assert!(

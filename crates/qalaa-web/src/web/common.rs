@@ -260,6 +260,7 @@ mod nav_tests {
                 csrf: String::new(),
                 ip: String::new(),
                 side: super::super::ctx::Side {
+                    confirmed: false,
                     path: "/login".to_owned(),
                     query: vec![("next".to_owned(), "/apps".to_owned())],
                     setup_left: 0,
