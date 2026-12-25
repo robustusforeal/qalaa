@@ -3,7 +3,7 @@
 //! already takes every minute) reaches the threshold, the previous good version is deployed
 //! again through the normal rollback path (`begin_rollback` and `run_job`, so the same
 //! per-app exclusion, health check and proxy switch) and an alert mail goes out. The watch
-//! lives in memory: a panel restart during the window ends it, and the deploy stays as it is.
+//! is stored while it runs, so a panel restart during the window picks it up again.
 //! A rollback is never watched itself, so two bad versions cannot bounce each other.
 
 use std::future::Future;
@@ -17,7 +17,7 @@ use qalaa_core::apps::{self, AppRecord, Begin, DeploymentRow};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::autorollback::{self, Verdict, Watch};
-use qalaa_core::autorollback_store as store_of;
+use qalaa_core::autorollback_store::{self as store_of, Watched};
 use qalaa_core::deploy::Digest;
 use qalaa_core::deploy_flow;
 use qalaa_core::i18n::t;
@@ -161,7 +161,7 @@ pub(super) fn watch_after_deploy(
     container: &str,
 ) {
     let (digest, container) = (digest.as_str().to_owned(), container.to_owned());
-    tokio::spawn(watch(st.clone(), app, dep, digest, container));
+    tokio::spawn(begin(st.clone(), app, dep, digest, container));
 }
 
 /// Whether the app still runs the container this watch belongs to.
@@ -169,12 +169,72 @@ fn still_current(app: &AppRecord, container: &str) -> bool {
     app.current_container.as_deref() == Some(container)
 }
 
-async fn watch(st: AppState, app_id: Uuid, dep: Uuid, digest: String, container: String) {
-    let w = match store_of::get(&st.pool, app_id).await {
+/// Stores the watch, so a panel restart picks it up, and runs it.
+async fn begin(st: AppState, app: Uuid, dep: Uuid, digest: String, container: String) {
+    let watch = match store_of::get(&st.pool, app).await {
         Ok(w) if w.enabled => w,
         Ok(_) => return,
-        Err(e) => return tracing::error!("auto rollback settings of app {app_id} not read: {e}"),
+        Err(e) => return tracing::error!("auto rollback settings of app {app} not read: {e}"),
     };
+    let w = Watched {
+        app,
+        deployment: dep,
+        container,
+        digest,
+        watch,
+        elapsed_secs: 0,
+    };
+    if let Err(e) = store_of::start_watch(&st.pool, &w).await {
+        tracing::error!(
+            "auto rollback watch of app {app} not stored, a restart would drop it: {e}"
+        );
+    }
+    watch_to_the_end(st, w).await;
+}
+
+/// Picks up the watches that a stop of the panel interrupted. One whose time ran out while
+/// the panel was down is dropped, and the audit log says so. One that a later deploy made
+/// obsolete ends by itself at its first look.
+pub(super) async fn resume(st: &AppState) -> Result<(), sqlx::Error> {
+    for w in store_of::watches(&st.pool).await? {
+        if w.elapsed_secs < u64::from(w.watch.watch_secs) {
+            tokio::spawn(watch_to_the_end(st.clone(), w));
+            continue;
+        }
+        store_of::end_watch(&st.pool, w.deployment).await?;
+        audit(
+            st,
+            None,
+            actions::AUTO_ROLLBACK,
+            &format!("app:{}", w.app),
+            Outcome::Failure,
+            serde_json::json!({
+                "deployment": w.deployment, "digest": w.digest,
+                "reason": "watch_ran_out_while_the_panel_was_down",
+            }),
+        )
+        .await;
+    }
+    Ok(())
+}
+
+async fn watch_to_the_end(st: AppState, w: Watched) {
+    let dep = w.deployment;
+    watch(&st, w).await;
+    if let Err(e) = store_of::end_watch(&st.pool, dep).await {
+        tracing::error!("auto rollback watch of deployment {dep} not removed: {e}");
+    }
+}
+
+async fn watch(st: &AppState, watched: Watched) {
+    let Watched {
+        app: app_id,
+        deployment: dep,
+        container,
+        digest,
+        watch: w,
+        elapsed_secs,
+    } = watched;
     // The version to go back to is fixed now: the newest earlier digest that deployed fine.
     let target = match apps::list_rollback_targets(&st.pool, app_id, 1).await {
         Ok(mut v) if !v.is_empty() => v.swap_remove(0),
@@ -184,7 +244,7 @@ async fn watch(st: AppState, app_id: Uuid, dep: Uuid, digest: String, container:
     let started = Instant::now();
     loop {
         tokio::time::sleep(TICK).await;
-        let elapsed = started.elapsed();
+        let elapsed = Duration::from_secs(elapsed_secs) + started.elapsed();
         // The time is up even if reads kept failing: a late rollback is not this watch's.
         let over = elapsed >= Duration::from_secs(u64::from(w.watch_secs));
         // Someone deployed or rolled back meanwhile: this version is not the one to judge.
@@ -199,11 +259,11 @@ async fn watch(st: AppState, app_id: Uuid, dep: Uuid, digest: String, container:
                 continue;
             }
         };
-        match probes_since(&st, app_id, elapsed.as_secs()).await {
+        match probes_since(st, app_id, elapsed.as_secs()).await {
             Ok(probes) => {
                 if let Verdict::RollBack { failed, total } = autorollback::decide(&probes, &w) {
                     roll_back(
-                        &st,
+                        st,
                         app,
                         dep,
                         (&digest, &container),
