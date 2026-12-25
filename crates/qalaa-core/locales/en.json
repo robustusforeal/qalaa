@@ -1007,6 +1007,7 @@
   "import.done.title": "Import finished",
   "import.done.created": "Created",
   "import.done.none": "No new app was created. Importing the same file again creates nothing twice.",
+  "import.done.stopped": "The import stopped on an internal error. The apps listed below were created and stay. Import the same file again to add the rest: nothing is created twice.",
   "import.plan_expired": "The preview expired or is not valid. Preview the file again.",
   "import.error.too_big": "The file is larger than 1 MiB.",
   "import.error.json": "The text is not valid JSON.",

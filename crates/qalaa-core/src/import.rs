@@ -392,9 +392,11 @@ pub fn open_plan(
 pub struct Applied {
     pub created: Vec<(Uuid, String)>,
     pub skipped: Vec<Skipped>,
+    /// Why the import stopped early. What is in `created` stays.
+    pub stopped: Option<ApplyError>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyError {
     NoServer,
     Store,
@@ -409,11 +411,15 @@ pub async fn apply(
     vault: &SecretBox,
     server: Uuid,
     planned: &[PlannedApp],
-) -> Result<Applied, ApplyError> {
+) -> Applied {
     let mut out = Applied::default();
     for p in planned {
         let id = Uuid::new_v4();
-        let sealed = apps::seal_env(vault, id, &p.env).map_err(|_| ApplyError::Store)?;
+        let Ok(sealed) = apps::seal_env(vault, id, &p.env) else {
+            tracing::error!("import: sealing the env of {} failed", p.name);
+            out.stopped = Some(ApplyError::Store);
+            break;
+        };
         let new = NewApp {
             id,
             name: &p.name,
@@ -430,14 +436,18 @@ pub async fn apply(
                 label: p.name.clone(),
                 reason: "import.skip.exists",
             }),
-            Ok(CreateOutcome::NoServer) => return Err(ApplyError::NoServer),
+            Ok(CreateOutcome::NoServer) => {
+                out.stopped = Some(ApplyError::NoServer);
+                break;
+            }
             Err(e) => {
                 tracing::error!("import: creating app {} failed: {e}", p.name);
-                return Err(ApplyError::Store);
+                out.stopped = Some(ApplyError::Store);
+                break;
             }
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
