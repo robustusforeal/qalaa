@@ -106,6 +106,9 @@ pub async fn rollback_post(
     if !(8..=128).contains(&key.len()) {
         return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "deploy.bad_key");
     }
+    if let Some(r) = super::stacks::redirect_stack(&st, cx.locale, id).await {
+        return r;
+    }
     let app = match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => app,
         Ok(None) => return not_found(cx.locale),

@@ -294,6 +294,15 @@ async fn viewer_gets_403_on_every_write() {
             "name=DB_PASSWORD".to_owned(),
         ),
         (format!("/apps/{id}/restart"), "confirm=yes".to_owned()),
+        ("/workspace/plan".to_owned(), "file=%7B%7D".to_owned()),
+        (
+            "/workspace/apply".to_owned(),
+            "file=%7B%7D&digest=x".to_owned(),
+        ),
+        (
+            format!("/apps/{id}/scan-policy"),
+            "mode=warn&threshold=high".to_owned(),
+        ),
         (format!("/apps/{id}/secrets/paste"), "text=A%3D1".to_owned()),
         (
             format!("/apps/{id}/secrets/paste/confirm"),
@@ -318,6 +327,10 @@ async fn viewer_gets_403_on_every_write() {
         (
             format!("/apps/{id}/builds/settings"),
             format!("repo=r&branch=main&builder={id}&timeout=600"),
+        ),
+        (
+            format!("/apps/{id}/previews/settings"),
+            "enabled=1&base=app.example.com".to_owned(),
         ),
         (
             format!("/apps/{id}/builds/run"),

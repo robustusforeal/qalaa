@@ -152,6 +152,22 @@ impl Branch {
     }
 }
 
+/// Pull and merge request heads are fetched by their ref, not by a branch name. A preview
+/// stores such a ref as its branch.
+pub fn is_pull_ref(branch: &str) -> bool {
+    branch.starts_with("refs/pull/") || branch.starts_with("refs/merge-requests/")
+}
+
+/// The refspec that fetches `branch` into a remote-tracking name.
+pub fn fetch_refspec(branch: &Branch) -> String {
+    let b = branch.as_str();
+    if is_pull_ref(b) {
+        format!("+{b}:refs/remotes/origin/preview")
+    } else {
+        format!("+refs/heads/{b}:refs/remotes/origin/{b}")
+    }
+}
+
 /// A full git commit id: 40 lowercase hex characters (64 for SHA-256 repositories).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSha(String);
@@ -399,6 +415,21 @@ impl LogBuf {
 mod tests {
     use super::*;
     use crate::i18n::{AR_JSON, EN_JSON, parse};
+
+    #[test]
+    fn a_pull_ref_is_fetched_by_ref_and_a_branch_as_before() {
+        let b = |s: &str| Branch::parse(s).unwrap();
+        assert_eq!(
+            fetch_refspec(&b("main")),
+            "+refs/heads/main:refs/remotes/origin/main"
+        );
+        assert_eq!(
+            fetch_refspec(&b("refs/pull/12/head")),
+            "+refs/pull/12/head:refs/remotes/origin/preview"
+        );
+        assert!(is_pull_ref("refs/merge-requests/7/head"));
+        assert!(!is_pull_ref("feature/refs/pull/1"));
+    }
 
     #[test]
     fn repo_urls_accept_three_shapes_and_refuse_everything_else() {

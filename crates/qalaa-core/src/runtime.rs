@@ -51,6 +51,15 @@ pub trait Runtime: Send + Sync {
 
     fn stop(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
+    /// Scans a pulled image for known vulnerabilities on the server itself, with the
+    /// pinned scanner image `scanner` (`repo@sha256:...`). Returns the scanner's tab
+    /// separated output, read by `scan::parse_report`. The image never leaves the server.
+    fn scan(
+        &self,
+        image: &str,
+        scanner: &str,
+    ) -> impl Future<Output = Result<String, RuntimeError>> + Send;
+
     /// Restarts a container in place: same container, same settings, new process.
     fn restart(&self, container: &str) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 

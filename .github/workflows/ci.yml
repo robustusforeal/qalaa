@@ -152,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: ShellCheck
-        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh
+        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh scripts/e2e/deploy.sh
 
   # The whole ACME path of the proxy against a local test CA: account, order, the HTTP-01
   # answer on the HTTP listener, the stored chain and key, the SNI certificate, and a second

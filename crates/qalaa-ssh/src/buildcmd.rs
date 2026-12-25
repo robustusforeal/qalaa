@@ -5,8 +5,8 @@
 //! with mode 600 and are removed by a trap even when the script fails.
 
 use qalaa_core::build::{
-    parse_db_image, parse_registry_host, parse_repo_path, validate_registry_password,
-    validate_registry_user,
+    fetch_refspec, parse_db_image, parse_registry_host, parse_repo_path,
+    validate_registry_password, validate_registry_user,
 };
 use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
 use qalaa_core::build_source::{MARK_DOCKERFILE, PROBE_FILES, READ_FILES};
@@ -90,10 +90,7 @@ fn git_env(plan: &BuildPlan) -> (String, Vec<u8>) {
 /// builder's `known_hosts` (host keys are checked, never trusted on first use).
 pub fn fetch(plan: &BuildPlan) -> Result<Start, String> {
     let branch = quote(plan.branch.as_str());
-    let refspec = quote(&format!(
-        "+refs/heads/{b}:refs/remotes/origin/{b}",
-        b = plan.branch.as_str()
-    ));
+    let refspec = quote(&fetch_refspec(&plan.branch));
     let sha = quote(plan.sha.as_str());
     let (mut s, stdin) = git_env(plan);
     // With submodules off, a folder reused from a build that had them on must not keep
@@ -231,6 +228,8 @@ pub fn detect(plan: &BuildPlan) -> Result<Start, String> {
         s.push_str("cd \"$t/src\"\n");
         s.push_str(&submodule_step(None));
     }
+    // Read by `build_source::inspected_commit`.
+    s.push_str("echo \"C $(git -C \"$t/src\" rev-parse HEAD)\"\n");
     s.push_str(&inspect_body(plan, "\"$t/src\"")?);
     Ok(Start { script: s, stdin })
 }
@@ -618,6 +617,7 @@ mod tests {
         let update = on.find("git submodule update -q --init --force").unwrap();
         let find = on.find("find . -maxdepth 2").unwrap();
         assert!(clone < update && update < find);
+        assert!(off.contains("echo \"C $(git -C \"$t/src\" rev-parse HEAD)\""));
         assert!(on.contains("cd \"$t/src\"\nif [ -f .gitmodules ]"));
         assert!(on.contains("GIT_ALLOW_PROTOCOL=https:ssh") && on.contains("grep -Eq"));
         // No commit is known in a shallow clone, so none is compared.

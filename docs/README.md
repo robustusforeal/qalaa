@@ -23,13 +23,17 @@ Every page in this folder is listed once below. The pages are in English, except
 | [domains.md](domains.md) | Domains, DNS, certificates, maintenance mode and access control. |
 | [dns.md](dns.md) | Create DNS records at Cloudflare when a domain is added. |
 | [databases.md](databases.md) | Managed Postgres, MySQL and Redis. |
+| [stacks.md](stacks.md) | Deploy several services from one compose file, with secrets and domains. |
 | [volumes.md](volumes.md) | Named volumes for apps, and deleting an app with or without its data. |
 | [adopt.md](adopt.md) | Bring a running container under management. |
 | [builds.md](builds.md) | Built-in builds, registries and gated promotion. |
+| [previews.md](previews.md) | A preview deployment for each pull request. |
 | [deploy-rules.md](deploy-rules.md) | Approval and freeze rules for deploys. |
 | [auto-rollback.md](auto-rollback.md) | Roll back automatically after a bad deploy. |
+| [image-scanning.md](image-scanning.md) | Scan an image for known vulnerabilities before a deploy, and refuse it by rule. |
 | [templates.md](templates.md) | One-click templates. |
 | [import.md](import.md) | Import apps from another panel. |
+| [workspace.md](workspace.md) | Describe apps, domains and health checks in one file, review the plan, apply it. |
 | [moving-apps.md](moving-apps.md) | Move an app to another server. |
 | [projects.md](projects.md) | Projects with staging and production environments, and promotion. |
 | [self-update.md](self-update.md) | Update the panel from its own page. |
