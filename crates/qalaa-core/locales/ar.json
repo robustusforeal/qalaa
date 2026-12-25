@@ -1916,6 +1916,8 @@
   "previews.col.host": "العنوان",
   "previews.col.branch": "الفرع",
   "previews.col.updated": "آخر تحديث",
+  "previews.remove": "حذف المعاينة",
+  "previews.closing": "بانتظار الحذف. اللوحة تعيد المحاولة.",
   "previews.invalid.base": "النطاق الأساسي ليس اسم نطاق صالحًا.",
   "previews.invalid.max": "يجب أن يكون عدد المعاينات بين 1 و10.",
   "previews.invalid.secrets": "عدد أسماء الأسرار كبير جدًا. اذكر 50 اسمًا على الأكثر.",
