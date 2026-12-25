@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use common::{new_app, pool};
 use qalaa_core::deploy::{ContainerSpec, HealthTarget};
-use qalaa_core::proxy_apply::{Applied, ApplyError, apply};
-use qalaa_core::proxy_config::{CONFIG_PATH, RouteConfig};
+use qalaa_core::proxy_apply::{Applied, ApplyError, apply, confirm_loaded};
+use qalaa_core::proxy_config::{CONFIG_PATH, LOADED_PATH, RouteConfig};
 use qalaa_core::proxy_external::{CADDYFILE_PATH, ReverseProxy, render_caddyfile};
 use qalaa_core::proxy_store::{self as store, AddDomain};
 use qalaa_core::runtime::{Health, Runtime, RuntimeError};
@@ -344,6 +344,19 @@ async fn a_caddy_server_gets_a_caddyfile_that_follows_the_routes() {
         apply(&pool, &rt, server, &none).await.unwrap_err(),
         ApplyError::Unsupported(h) if h == a
     ));
+}
+
+/// A proxy from before rollouts writes no answer, and one that rejected the file still
+/// names the old one. Both must read as "not loaded".
+#[tokio::test]
+async fn only_the_proxys_own_answer_counts_as_loaded() {
+    let server = FileServer::default();
+    let ask = || confirm_loaded(&server, "new", 2, std::time::Duration::ZERO);
+    assert!(!ask().await.unwrap());
+    server.write_file(LOADED_PATH, b"old").await.unwrap();
+    assert!(!ask().await.unwrap());
+    server.write_file(LOADED_PATH, b"new\n").await.unwrap();
+    assert!(ask().await.unwrap());
 }
 
 #[tokio::test]

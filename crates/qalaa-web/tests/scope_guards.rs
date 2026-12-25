@@ -94,6 +94,9 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         // actions
         p("/deploy"),
         p("/rollback"),
+        p("/rollout/share"),
+        p("/rollout/promote"),
+        p("/rollout/abort"),
         p("/promote"),
         p("/secrets"),
         p("/secrets/delete"),
