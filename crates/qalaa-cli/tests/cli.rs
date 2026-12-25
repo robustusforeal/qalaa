@@ -911,3 +911,21 @@ async fn a_failed_or_timed_out_wait_still_names_the_deployment() {
         assert!(err.contains("deployment d-9 accepted"), "{err}");
     }
 }
+
+#[tokio::test]
+async fn logs_prints_clean_lines_and_sends_the_tail() {
+    let c = cred();
+    let logs =
+        r#"{"app":"app-1","tail":5,"truncated":false,"lines":["one\u001b]0;x\u0007","a\tb\r"]}"#;
+    let m = mock(vec![
+        ("GET /api/v1/apps?name=web", vec![(200, APPS)]),
+        ("GET /api/v1/apps/app-1/logs?tail=5", vec![(200, logs)]),
+    ])
+    .await;
+    let out = go(&m, &c, "logs web --tail 5").await;
+    // "web" has the shape of an id, so it is asked for as one first (the mock answers 404).
+    assert_eq!(out.unwrap(), "one]0;x\na\tb\n");
+    for bad in ["logs web --tail 0", "logs web --tail 2001", "logs"] {
+        assert_eq!(parse(&args(bad)).unwrap_err().exit_code(), 2, "{bad}");
+    }
+}
