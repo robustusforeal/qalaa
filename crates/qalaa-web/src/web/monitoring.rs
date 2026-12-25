@@ -12,6 +12,7 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::monitor::RULE_METRICS;
+use qalaa_core::monitor::mutes::{self, Mute};
 use qalaa_core::monitor::rules::{Rule, RuleForm, validate_rule};
 use qalaa_core::monitor::store::{self as mstore, Latest};
 use qalaa_core::store::{self, ServerRecord};
@@ -270,6 +271,167 @@ fn server_section(
 /// Past this without a finished reading the page warns that the monitor has stopped.
 const STALLED_SECS: i64 = 300;
 
+/// The mutes in force, the apps in maintenance, and for those who may, the form to mute.
+fn mutes_section(
+    cx: &Ctx,
+    mutes: &[Mute],
+    maintenance: &[Uuid],
+    servers: &[ServerRecord],
+    apps: &[AppRecord],
+) -> String {
+    let l = cx.locale;
+    let manage = cx
+        .session
+        .as_ref()
+        .is_some_and(|a| policy::allowed(a.info.role, Action::ManageMonitoring));
+    let server_name = |id: Uuid| {
+        let name = servers.iter().find(|s| s.id == id).map(|s| s.name.as_str());
+        format!(
+            "{}: {}",
+            t(l, "monitoring.scope.server"),
+            name.unwrap_or("-")
+        )
+    };
+    let app_name = |id: Uuid| {
+        let name = apps.iter().find(|a| a.id == id).map(|a| a.name.as_str());
+        format!("{}: {}", t(l, "monitoring.scope.app"), name.unwrap_or("-"))
+    };
+    let mut out = format!(
+        "<h2>{}</h2><p>{}</p>",
+        esc(&t(l, "monitoring.mute.title")),
+        esc(&t(l, "monitoring.mute.intro"))
+    );
+    for m in mutes {
+        let name = match (m.server_id, m.app_id) {
+            (Some(s), _) => server_name(s),
+            (_, a) => app_name(a.unwrap_or_default()),
+        };
+        out.push_str(&format!(
+            "<p role=\"status\">{} - {} <span dir=\"ltr\">{}</span></p>",
+            esc(&name),
+            esc(&t(l, "monitoring.mute.until")),
+            esc(&utc_text(m.until)),
+        ));
+        if manage {
+            out.push_str(&form(
+                &format!("/monitoring/mutes/{}/delete", m.id),
+                &cx.csrf,
+                &submit(l, "monitoring.mute.end"),
+            ));
+        }
+    }
+    for a in apps.iter().filter(|a| maintenance.contains(&a.id)) {
+        out.push_str(&format!(
+            "<p role=\"status\">{} - {}</p>",
+            esc(&app_name(a.id)),
+            esc(&t(l, "monitoring.mute.maintenance"))
+        ));
+    }
+    if !manage || (servers.is_empty() && apps.is_empty()) {
+        return out;
+    }
+    let targets: Vec<(String, String)> = servers
+        .iter()
+        .map(|s| (format!("server:{}", s.id), server_name(s.id)))
+        .chain(
+            apps.iter()
+                .map(|a| (format!("app:{}", a.id), app_name(a.id))),
+        )
+        .collect();
+    let lengths: Vec<(String, String)> = mutes::MINUTES
+        .iter()
+        .map(|m| (m.to_string(), t(l, &format!("monitoring.mute.minutes.{m}"))))
+        .collect();
+    let inner = format!(
+        "{}{}{}",
+        labelled(l, "monitoring.form.scope", &select("target", &targets, "")),
+        labelled(
+            l,
+            "monitoring.mute.length",
+            &select("minutes", &lengths, "60")
+        ),
+        submit(l, "monitoring.mute.add"),
+    );
+    out.push_str(&form("/monitoring/mutes", &cx.csrf, &inner));
+    out
+}
+
+#[derive(serde::Deserialize)]
+pub struct MuteForm {
+    /// `server:<uuid>` or `app:<uuid>`.
+    target: String,
+    minutes: i64,
+}
+
+pub async fn mute_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<MuteForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let id_after = |prefix| {
+        f.target
+            .strip_prefix(prefix)
+            .and_then(|s| s.parse::<Uuid>().ok())
+    };
+    let (server, app) = (id_after("server:"), id_after("app:"));
+    if (server.is_none() && app.is_none()) || !mutes::MINUTES.contains(&f.minutes) {
+        return not_found(cx.locale);
+    }
+    match mutes::add(&st.pool, server, app, f.minutes).await {
+        Ok(Some(id)) => {
+            audit(
+                &st,
+                who(a),
+                actions::MONITOR_MUTE,
+                &f.target,
+                Outcome::Success,
+                serde_json::json!({ "mute": id, "minutes": f.minutes }),
+            )
+            .await;
+            redirect("/monitoring")
+        }
+        Ok(None) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("mute not added: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
+pub async fn unmute_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageMonitoring, "monitoring").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match mutes::remove(&st.pool, id).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::MONITOR_UNMUTE,
+                &format!("alert-mute:{id}"),
+                Outcome::Success,
+                serde_json::json!({}),
+            )
+            .await;
+            redirect("/monitoring")
+        }
+        Ok(false) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("mute not removed: {e}");
+            internal(cx.locale)
+        }
+    }
+}
+
 pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ViewMonitoring, "monitoring").await {
         return r;
@@ -324,6 +486,10 @@ pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<C
     }
     for s in &servers {
         body.push_str(&server_section(l, s, &apps, &m, &series));
+    }
+    match tokio::try_join!(mutes::list(&st.pool), mutes::in_maintenance(&st.pool)) {
+        Ok((list, held)) => body.push_str(&mutes_section(&cx, &list, &held, &servers, &apps)),
+        Err(e) => tracing::error!("mutes not read: {e}"),
     }
     page(l, StatusCode::OK, "monitoring.title", &nav(&cx), &body)
 }
@@ -798,6 +964,9 @@ fn delivery_text(l: Locale, delivery: &str) -> String {
     };
     if delivery.is_empty() {
         return "-".to_owned();
+    }
+    if delivery == mutes::MUTED {
+        return t(l, "delivery.muted");
     }
     let words: Vec<String> = delivery.split(' ').map(word).collect();
     words.join(&t(l, "delivery.separator"))

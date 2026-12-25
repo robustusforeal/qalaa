@@ -4,6 +4,8 @@
 #[cfg(feature = "db")]
 pub mod channels;
 #[cfg(feature = "db")]
+pub mod mutes;
+#[cfg(feature = "db")]
 pub mod outbox;
 pub mod parse;
 pub mod prom;

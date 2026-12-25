@@ -73,6 +73,7 @@ const DYNAMIC_PREFIXES: &[&str] = &[
     "done.",
     "delivery.via.",
     "terminal.reason.",
+    "monitoring.mute.minutes.",
     "backups.code.",
     "backups.drill.",
     "backups.kind.",

@@ -227,7 +227,11 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `alert.channel_delete` | An alert channel was deleted. |
 | `alert.channel_test` | An alert channel was tested. |
 | `monitoring.rule_add` | An alert rule was added. |
+| `monitoring.mute` | A server or app was muted until a set time. |
+| `monitoring.unmute` | A mute was ended early. |
 | `monitoring.rule_delete` | An alert rule was deleted. |
+| `monitoring.mute` | A server or app was muted until a set time. |
+| `monitoring.unmute` | A mute was ended early. |
 | `monitoring.rule_toggle` | An alert rule was turned on or off. |
 | `webhook.add` | An outgoing webhook was added. |
 | `webhook.delete` | An outgoing webhook was deleted. |
