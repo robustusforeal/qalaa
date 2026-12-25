@@ -64,7 +64,7 @@ On the app page, **Maintenance mode** switches on a page that answers every visi
 Open the domain's **Access control** row to set:
 
 - **Allowed addresses**: one address or range per line (IPv4 or IPv6, at most 100 entries). Empty means everyone. Any bad line refuses the whole list.
-- **Basic auth**: a user name (1 to 64 letters, digits or `. _ @ -`) and a password of 12 to 256 characters. Only an Argon2 hash is stored.
+- **Basic auth**: a user name (1 to 64 letters, digits or `. _ @ -`) and a password of 12 to 256 characters. Only an Argon2 hash is stored. A new or changed user name needs a new password with it.
 
 The proxy applies the checks in this order, and a denied client never costs a password hash:
 

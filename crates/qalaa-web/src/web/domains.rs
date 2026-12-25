@@ -559,12 +559,19 @@ pub struct AccessForm {
 
 /// What to store, from the form. The password is hashed by the caller; here it is only
 /// checked for presence, so this stays cheap and testable. Errors are i18n keys.
-fn validate_access(f: &AccessForm) -> Result<(String, AccessAuth), &'static str> {
+fn validate_access(
+    f: &AccessForm,
+    current: Option<&str>,
+) -> Result<(String, AccessAuth), &'static str> {
     let allow = cidr_list_text(&parse_cidr_list(&f.ip_allow)?);
     let user = f.user.trim();
     let auth = if !f.remove_auth.is_empty() {
         AccessAuth::Remove
     } else if f.password.is_empty() {
+        // Saying "saved" to a new name that was dropped would mislead.
+        if user != current.unwrap_or_default() {
+            return Err("access.invalid.rename");
+        }
         AccessAuth::Keep
     } else if !valid_auth_user(user) {
         return Err("access.invalid.user");
@@ -591,7 +598,15 @@ pub async fn access_post(
         Ok(a) => a,
         Err(r) => return r,
     };
-    let (allow, auth) = match validate_access(&f) {
+    let current = match proxy_store::get_domain(&st.pool, id, did).await {
+        Ok(Some(d)) => d.basic_auth_user,
+        Ok(None) => return not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("get domain failed: {e}");
+            return internal(cx.locale);
+        }
+    };
+    let (allow, auth) = match validate_access(&f, current.as_deref()) {
         Ok(v) => v,
         Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
     };
@@ -1366,26 +1381,34 @@ mod tests {
 
     #[test]
     fn access_input_is_checked_before_anything_is_stored() {
-        let (allow, auth) = validate_access(&access("10.0.0.0/8\n1.2.3.4", "ops", "", "")).unwrap();
+        let (allow, auth) =
+            validate_access(&access("10.0.0.0/8\n1.2.3.4", "ops", "", ""), Some("ops")).unwrap();
         assert_eq!(allow, "10.0.0.0/8\n1.2.3.4/32");
         assert!(matches!(auth, AccessAuth::Keep));
-        let (_, auth) = validate_access(&access("", " ops ", "x", "")).unwrap();
+        let (_, auth) = validate_access(&access("", " ops ", "x", ""), None).unwrap();
         assert!(matches!(auth, AccessAuth::Set(u) if u == "ops"));
-        let (_, auth) = validate_access(&access("", "", "", "on")).unwrap();
+        let (_, auth) = validate_access(&access("", "", "", "on"), Some("ops")).unwrap();
         assert!(matches!(auth, AccessAuth::Remove));
         assert_eq!(
-            validate_access(&access("10.0.0.0/33", "", "", "")).err(),
+            validate_access(&access("10.0.0.0/33", "", "", ""), None).err(),
             Some("access.invalid.cidr")
         );
         assert_eq!(
-            validate_access(&access("999.1.1.1", "", "", "")).err(),
+            validate_access(&access("999.1.1.1", "", "", ""), None).err(),
             Some("access.invalid.cidr")
         );
         for bad_user in ["", "a:b", "with space", &"u".repeat(65)] {
             assert_eq!(
-                validate_access(&access("", bad_user, "secret", "")).err(),
+                validate_access(&access("", bad_user, "secret", ""), None).err(),
                 Some("access.invalid.user"),
                 "{bad_user:?}"
+            );
+        }
+        for (user, current) in [("new", Some("ops")), ("", Some("ops")), ("new", None)] {
+            assert_eq!(
+                validate_access(&access("", user, "", ""), current).err(),
+                Some("access.invalid.rename"),
+                "{user:?} {current:?}"
             );
         }
     }
