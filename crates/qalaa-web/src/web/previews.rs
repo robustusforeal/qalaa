@@ -31,7 +31,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::domains::dns_points_to;
-use super::html::{alert, anchored, esc, field, form_l, page, redirect, submit, textarea};
+use super::html::{alert, anchored, esc, field, form_l, page, redirect, submit, textarea, time};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -573,7 +573,7 @@ async fn render(
                     esc(&p.host),
                     esc(p.head_sha.get(..12).unwrap_or(&p.head_sha)),
                     esc(&p.head_branch),
-                    esc(&p.updated),
+                    time(&p.updated),
                 )
             })
             .collect();

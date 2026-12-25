@@ -25,7 +25,7 @@ use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
     alert, anchored, empty_section, esc, field_err, form, form_l, hidden, page, redirect, submit,
-    submit_danger, submit_quiet, textarea_err,
+    submit_danger, submit_quiet, textarea_err, time,
 };
 use super::monitoring::utc_text;
 use super::state::AppState;
@@ -72,7 +72,7 @@ fn run_row(l: Locale, r: &RunRow) -> String {
     };
     format!(
         "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{why}{output}</td></tr>",
-        esc(&utc_text(r.created_at)),
+        time(&utc_text(r.created_at)),
         esc(&t(l, &format!("jobs.trigger.{}", r.trigger))),
         status_label(l, &r.status),
         esc(&exit),
@@ -87,12 +87,12 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
             format!(
                 "{} ({})",
                 status_label(l, &r.status),
-                esc(&utc_text(r.finished_at.unwrap_or(r.created_at)))
+                time(&utc_text(r.finished_at.unwrap_or(r.created_at)))
             )
         },
     );
     let next = if j.enabled {
-        esc(&utc_text(j.next_run_at))
+        time(&utc_text(j.next_run_at))
     } else {
         esc(&t(l, "jobs.disabled"))
     };

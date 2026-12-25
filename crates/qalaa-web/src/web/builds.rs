@@ -32,7 +32,7 @@ use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
     alert, anchored, empty_section, esc, field, form_l, hidden, page, redirect, submit,
-    submit_quiet, textarea,
+    submit_quiet, textarea, time,
 };
 use super::servers::docker_of;
 use super::state::AppState;
@@ -221,7 +221,7 @@ fn builds_table(
             format!(
                 "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td>\
                  <td class=\"mono\">{}</td><td>{result}{logs}</td></tr>",
-                esc(&b.created_at),
+                time(&b.created_at),
                 esc(b.commit_sha.get(..12).unwrap_or(&b.commit_sha)),
                 status_label(l, b.status.as_str()),
                 mig,

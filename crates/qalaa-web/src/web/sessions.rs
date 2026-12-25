@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use super::actions;
 use super::common::{audit, internal, nav, need_full, not_found, who};
 use super::ctx::Ctx;
-use super::html::{esc, form, page, redirect, submit_danger};
+use super::html::{esc, form, page, redirect, submit_danger, time};
 use super::state::AppState;
 
 fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
@@ -29,8 +29,8 @@ fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
     };
     format!(
         "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{action}</td></tr>",
-        esc(&s.created_at),
-        esc(&s.last_seen_at),
+        time(&s.created_at),
+        time(&s.last_seen_at),
         esc(&s.handle),
     )
 }

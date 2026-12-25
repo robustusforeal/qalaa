@@ -23,7 +23,7 @@ use super::backup_worker::{backup_once, prepare, server_of};
 use super::backups::{human_size, when, when_opt};
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::{Authed, Ctx};
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{alert, esc, field, form, page, redirect, submit, time};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -127,19 +127,19 @@ fn confirm_page(
         ("restore.database", target.db_name.clone())
     };
     let facts = [
-        ("restore.app", target.app_name.clone()),
-        (what_key, what),
-        ("restore.backup_time", when(row.created_at)),
+        ("restore.app", esc(&target.app_name)),
+        (what_key, esc(&what)),
+        ("restore.backup_time", time(&when(row.created_at))),
         (
             "restore.size",
-            row.size_bytes.map_or_else(|| "-".to_owned(), human_size),
+            esc(&row.size_bytes.map_or_else(|| "-".to_owned(), human_size)),
         ),
     ];
     for (key, value) in facts {
         body.push_str(&format!(
             "<p>{}: <strong class=\"mono\">{}</strong></p>",
             esc(&t(l, key)),
-            esc(&value)
+            value
         ));
     }
     let inner = field(
@@ -394,7 +394,7 @@ pub async fn status_get(
         esc(&r.app_name),
         esc(&r.target_name),
         esc(&t(l, "restore.started")),
-        esc(&when(r.created_at)),
+        time(&when(r.created_at)),
         esc(&t(l, "restore.finished")),
         esc(&when_opt(r.finished_at)),
     ));

@@ -202,6 +202,18 @@ pub fn hidden(name: &str, value: &str) -> String {
     )
 }
 
+/// A panel timestamp: UTC, labelled, and kept left to right so an Arabic page does not swap
+/// the date and the time. Takes `YYYY-MM-DD HH:MM...` with a space or a `T`; anything else,
+/// such as the `-` of an empty cell, is only escaped.
+pub fn time(stamp: &str) -> String {
+    match stamp.get(..16) {
+        Some(s) if s.as_bytes()[4] == b'-' && s.as_bytes()[13] == b':' => {
+            format!("<time dir=\"ltr\">{} UTC</time>", esc(&s.replace('T', " ")))
+        }
+        _ => esc(stamp),
+    }
+}
+
 /// The label text. A field that carries `required` also gets a star for the eyes (hidden from
 /// assistive tools) and the word for them (visually hidden), so the state is not only an attribute.
 fn label_text(locale: Locale, label_key: &str, extra: &str) -> String {
@@ -666,5 +678,20 @@ mod tests {
     #[test]
     fn hidden_field_is_escaped() {
         assert!(hidden("a", "\"><script>").contains("&quot;&gt;&lt;script&gt;"));
+    }
+
+    #[test]
+    fn a_timestamp_is_utc_labelled_and_left_to_right() {
+        let want = "<time dir=\"ltr\">2026-12-09 14:03 UTC</time>";
+        for stamp in [
+            "2026-12-09 14:03",
+            "2026-12-09 14:03:59",
+            "2026-12-09 14:03 UTC",
+            "2026-12-09T14:03:59Z",
+        ] {
+            assert_eq!(time(stamp), want);
+        }
+        assert_eq!(time("-"), "-");
+        assert_eq!(time("<b>"), "&lt;b&gt;");
     }
 }

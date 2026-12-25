@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
 use super::ctx::Ctx;
-use super::html::{empty_state, esc, page};
+use super::html::{empty_state, esc, page, time};
 use super::state::AppState;
 
 const PAGE_ROWS: i64 = 200;
@@ -92,7 +92,7 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter) -> String {
         .map(|r| {
             format!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
-                esc(&r.at),
+                time(&r.at),
                 esc(&r.actor_id),
                 esc(&r.action),
                 esc(&r.resource),

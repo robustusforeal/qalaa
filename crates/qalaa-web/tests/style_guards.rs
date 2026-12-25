@@ -92,3 +92,22 @@ fn the_public_status_page_and_the_demo_banner_have_no_color_of_their_own() {
     assert!(has_hex_color("a { color: #0a7d33; }"));
     assert!(!has_hex_color("<a href=\"#main\">"));
 }
+
+#[test]
+fn every_listed_page_renders_its_timestamps_through_the_one_helper() {
+    for (file, call) in [
+        ("sessions.rs", "time(&s.created_at)"),
+        ("sessions.rs", "time(&s.last_seen_at)"),
+        ("tokens.rs", "time(&item.created_at)"),
+        ("apps.rs", "time(&d.created_at)"),
+        ("rollback.rs", "time(&d.created_at)"),
+        ("secrets.rs", "time(changed.get(n)"),
+        ("builds.rs", "time(&b.created_at)"),
+        ("previews.rs", "time(&p.updated)"),
+        ("backups.rs", "time(&when(b.created_at))"),
+        ("activity.rs", "time(&r.at)"),
+        ("monitoring.rs", "time(&utc_text(r.at))"),
+    ] {
+        assert!(source(file).contains(call), "{file}: {call}");
+    }
+}
