@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::proxy_config::{Access, BasicAuth, Maintenance, RateLimit, RouteEntry, parse_cidr_list};
+use crate::proxy_config::{
+    Access, BasicAuth, Canary, Maintenance, RateLimit, RouteEntry, Upstream, parse_cidr_list,
+};
 use crate::proxy_external::{DEFAULT_ENTRYPOINT, ReverseProxy};
 
 #[derive(Debug, Clone)]
@@ -278,11 +280,13 @@ pub async fn server_routes(
                 a.maintenance, a.maintenance_message, a.maintenance_allow,
                 d.hsts_max_age, rd.hostname AS redirect_host,
                 a.name AS app_name, sr.service AS stack_service, sr.port AS stack_port,
-                k.status AS stack_status
+                k.status AS stack_status,
+                ro.container AS canary, ro.percent AS canary_percent, ro.sticky AS canary_sticky
          FROM domains d JOIN apps a ON a.id = d.app_id
               LEFT JOIN domains rd ON rd.id = d.redirect_to AND rd.verified
               LEFT JOIN stack_routes sr ON sr.domain_id = d.id
               LEFT JOIN app_stacks k ON k.app_id = a.id
+              LEFT JOIN rollouts ro ON ro.app_id = a.id
          WHERE a.server_id = $1 AND d.verified ORDER BY d.hostname",
     )
     .bind(server)
@@ -311,15 +315,30 @@ pub async fn server_routes(
             };
             (container, r.try_get("internal_port")?)
         };
+        let port = u16::try_from(port).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+        let mut access = access_of(r)?;
+        access.canary = canary_of(r, port)?;
         out.push(RouteEntry {
             host: r.try_get("hostname")?,
             container,
-            port: u16::try_from(port).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
-            access: access_of(r)?,
+            port,
+            access,
         });
     }
     drop_dangling_redirects(&mut out);
     Ok(out)
+}
+
+fn canary_of(r: &sqlx::postgres::PgRow, port: u16) -> Result<Option<Canary>, sqlx::Error> {
+    let Some(container) = r.try_get::<Option<String>, _>("canary")? else {
+        return Ok(None);
+    };
+    let percent: i16 = r.try_get("canary_percent")?;
+    Ok(Some(Canary {
+        upstream: Upstream::new(&container, port).map_err(|e| sqlx::Error::Decode(e.into()))?,
+        percent: u8::try_from(percent).map_err(|e| sqlx::Error::Decode(Box::new(e)))?,
+        sticky: r.try_get("canary_sticky")?,
+    }))
 }
 
 /// A redirect whose target is not routed (the target has no container yet) or redirects
@@ -376,6 +395,7 @@ fn access_of(r: &sqlx::postgres::PgRow) -> Result<Access, sqlx::Error> {
         } else {
             None
         },
+        canary: None,
     })
 }
 
