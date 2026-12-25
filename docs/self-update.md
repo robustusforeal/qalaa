@@ -47,6 +47,8 @@ systemd runs as root on the host does the work.
    from the backup with `pg_restore` and `psql` (tables that only the new version created are dropped), because an older program cannot start on a database that
    a newer one migrated; writes made since the backup are lost. Then it puts the old programs
    back, starts the service and checks again.
+   After a successful update only the newest 5 database dumps are kept (`QALAA_UPDATE_KEEP` in
+   `/etc/qalaa/update.env` changes that).
 8. Writes `result` (status, version, reason code, backup path, time) for the page.
 
 The panel's own user cannot make the script write outside its result folder: the result and

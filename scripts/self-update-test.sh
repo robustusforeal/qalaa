@@ -95,4 +95,21 @@ echo 'version=../../etc' >"$T/req/request"
 run
 expect "malformed request" failed request_invalid 1.0.0
 
+dumps() { find "$T/out/backups" -type f | wc -l | tr -d ' '; }
+old_dumps() {
+  mkdir -p "$T/out/backups"
+  for d in 1 2 3; do : >"$T/out/backups/qalaa-2020010${d}T000000Z-before-1.0.0.dump"; done
+}
+
+prepare 1
+old_dumps
+QALAA_UPDATE_KEEP=2 run
+[ "$(dumps)" = 2 ] || fail "prune: $(dumps) dumps left, wanted 2"
+[ -e "$T/out/backups/qalaa-20200103T000000Z-before-1.0.0.dump" ] || fail "prune: removed a newer dump"
+
+prepare 0
+old_dumps
+QALAA_UPDATE_KEEP=1 run
+[ "$(dumps)" = 4 ] || fail "prune: dumps were removed after a failed update"
+
 echo "self-update-test: ok"

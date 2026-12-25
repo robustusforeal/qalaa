@@ -7,6 +7,7 @@
 #   sh scripts/qalaa-self-update.sh
 #
 # Settings (environment, all optional):
+#   QALAA_UPDATE_KEEP        database dumps kept after a successful update (5)
 #   QALAA_REQUIRE_COSIGN     1: refuse to update when cosign is not installed
 #   QALAA_UPDATE_DIR         where the panel writes "request"      (/var/lib/qalaa/update)
 #   QALAA_UPDATE_RESULT_DIR  root-owned: "result", "backups"       (/var/lib/qalaa-update)
@@ -23,6 +24,8 @@ BIN_DIR="${QALAA_BIN_DIR:-/usr/local/bin}"
 SERVICE="${QALAA_SERVICE:-qalaa}"
 BASE="https://github.com/robustusforeal/qalaa/releases/download"
 HEALTH_TRIES=30
+KEEP="${QALAA_UPDATE_KEEP:-5}"
+case "$KEEP" in '' | *[!0-9]* | 0*) KEEP=5 ;; *) ;; esac
 
 NIL_ID=00000000-0000-0000-0000-000000000000
 ID=$NIL_ID
@@ -130,6 +133,12 @@ with_db() (
 # db_migrations: how many migrations the database has applied (empty when it cannot be read)
 db_migrations() {
   with_db "$DB_URL" psql -X -A -t -c "SELECT count(*) FROM _sqlx_migrations" 2>/dev/null || true
+}
+
+# prune_backups: keep the newest $KEEP dumps; the time in the name sorts them
+prune_backups() {
+  find "$OUT_DIR/backups" -type f -name 'qalaa-*-before-*.dump' | sort -r |
+    tail -n +"$((KEEP + 1))" | while IFS= read -r old; do rm -f "$old"; done
 }
 
 # restore_database <url> <dump> <work file>: puts the database back to the dump, in one
@@ -340,6 +349,7 @@ done
 systemctl restart "$SERVICE" || true
 if healthy; then
   write_result succeeded ok
+  prune_backups || echo "old database dumps could not be removed" >&2
   exit 0
 fi
 # The new version may have applied migrations that the old program does not know, and then

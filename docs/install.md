@@ -331,6 +331,15 @@ sudo rm -r /etc/qalaa /var/lib/qalaa
 sudo userdel qalaa
 ```
 
+If you set up [updating from the page](self-update.md), remove it too. Its result folder holds database dumps, with password hashes and sealed secrets:
+
+```
+sudo systemctl disable --now qalaa-update.path
+sudo rm /etc/systemd/system/qalaa-update.path /etc/systemd/system/qalaa-update.service /usr/local/sbin/qalaa-self-update
+sudo rm -rf /var/lib/qalaa-update
+sudo systemctl daemon-reload
+```
+
 Deleting `/etc/qalaa` deletes the secret key. The panel database is not touched by any of this: drop it in Postgres yourself if you want it gone. Apps already deployed on your servers keep running, because they do not depend on the panel while serving requests.
 
 ## Back up the key
