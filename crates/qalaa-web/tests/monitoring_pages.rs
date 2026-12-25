@@ -612,6 +612,8 @@ async fn has_recording(pool: &PgPool, id: Uuid) -> bool {
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn deleting_a_recording_needs_a_confirmation_and_keeps_the_session_row() {
+    // Another test empties terminal_sessions, which would delete this row mid-test.
+    let _one = ONE_AT_A_TIME.lock().await;
     let f = setup().await;
     let id = Uuid::new_v4();
     sqlx::query(
