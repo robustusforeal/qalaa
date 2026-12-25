@@ -380,6 +380,7 @@ See docs/configuration.md for everything else.";
         let state = AppState::new(pool.clone(), vault, cfg).with_alerts(alerts);
         // The workers reach servers, S3 and webhooks: none of them starts in the demo.
         if !demo {
+            tokio::spawn(web::reconcile_interrupted(state.clone()));
             web::resume_deliveries(state.clone()).await?;
             web::start_build_worker(state.clone()).await?;
             web::start_backup_worker(state.clone()).await?;
