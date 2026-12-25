@@ -17,9 +17,13 @@ use qalaa_core::role::Role;
 use qalaa_core::scan::{Mode, Scanned, Severity};
 use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{app_ops_store, health_store, proxy_apply, proxy_store, volumes_store};
+use qalaa_core::{
+    app_ops_store, database_store, health_store, proxy_apply, proxy_store, stack_store,
+    volumes_store,
+};
 use qalaa_ssh::SshDocker;
 use serde::Deserialize;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::actions;
@@ -33,6 +37,7 @@ use super::rollout::{self, Share};
 use super::scan;
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::i18n::Locale;
 
 /// Longest the proxy step may take: one write and one read over SSH.
 const PROXY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -64,6 +69,36 @@ pub(super) fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
     )
 }
 
+/// An app row that stands for something else. The single-container deploy and rollback must
+/// not run for it: a database would lose its volume, a stack runs from its compose file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Managed {
+    Database,
+    Stack,
+}
+
+pub(super) async fn managed_kind(pool: &PgPool, id: Uuid) -> Result<Option<Managed>, sqlx::Error> {
+    if database_store::is_database(pool, id).await? {
+        return Ok(Some(Managed::Database));
+    }
+    Ok(stack_store::is_stack(pool, id)
+        .await?
+        .then_some(Managed::Stack))
+}
+
+/// For the panel: `Some(answer)` sends a database or a stack to its own page.
+pub(super) async fn redirect_managed(st: &AppState, l: Locale, id: Uuid) -> Option<Response> {
+    match managed_kind(&st.pool, id).await {
+        Ok(None) => None,
+        Ok(Some(Managed::Database)) => Some(redirect("/databases")),
+        Ok(Some(Managed::Stack)) => Some(redirect(&format!("/stacks/{id}"))),
+        Err(e) => {
+            tracing::error!("managed app check failed: {e}");
+            Some(internal(l))
+        }
+    }
+}
+
 pub async fn deploy_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -83,15 +118,7 @@ pub async fn deploy_post(
     if !(8..=128).contains(&key.len()) {
         return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "deploy.bad_key");
     }
-    match qalaa_core::database_store::is_database(&st.pool, id).await {
-        Ok(false) => {}
-        Ok(true) => return redirect("/databases"),
-        Err(e) => {
-            tracing::error!("database check failed: {e}");
-            return internal(cx.locale);
-        }
-    }
-    if let Some(r) = super::stacks::redirect_stack(&st, cx.locale, id).await {
+    if let Some(r) = redirect_managed(&st, cx.locale, id).await {
         return r;
     }
     let app = match apps::get_app(&st.pool, id).await {

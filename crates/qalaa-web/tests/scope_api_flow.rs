@@ -181,6 +181,49 @@ async fn a_limited_token_sees_and_acts_on_its_app_only() {
     .await;
     assert_eq!(s, StatusCode::OK);
 
+    // A database or a stack is refused by deploy and by rollback, before anything starts.
+    for (insert, code) in [
+        (
+            "INSERT INTO managed_databases (app_id, engine, container) VALUES ($1, 'postgres', $1::text)",
+            "managed_database",
+        ),
+        (
+            "INSERT INTO app_stacks (app_id, compose) VALUES ($1, 'services: {}')",
+            "stack_app",
+        ),
+    ] {
+        sqlx::query(insert).bind(mine).execute(&pool).await.unwrap();
+        for req in [
+            json_post(
+                format!("/api/v1/apps/{mine}/deploy"),
+                &format!(r#"{{"digest":"{DIGEST}"}}"#),
+            ),
+            json_post(
+                format!("/api/v1/apps/{mine}/rollback"),
+                &format!(r#"{{"deployment":"{dep}"}}"#),
+            ),
+        ] {
+            let mut req = req;
+            req.headers_mut()
+                .insert("idempotency-key", "guard-key-01".parse().unwrap());
+            let (s, j) = call(&st, &g.secret, req).await;
+            assert_eq!(
+                (s, j["error"]["code"].as_str()),
+                (StatusCode::CONFLICT, Some(code))
+            );
+        }
+        sqlx::query("DELETE FROM managed_databases WHERE app_id = $1")
+            .bind(mine)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM app_stacks WHERE app_id = $1")
+        .bind(mine)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // The name filter: a match, no match, an odd name, and an app outside the limit
     // answers exactly like an unknown name.
     let by_name = |name: &str| {

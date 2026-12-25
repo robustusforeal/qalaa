@@ -34,7 +34,7 @@ use super::actions;
 use super::approvals::{self, Verdict};
 use super::common::audit as audit_system;
 use super::ctx::pick_ip;
-use super::deploy::{Job, run_job};
+use super::deploy::{Job, Managed, managed_kind, run_job};
 use super::servers::docker_of;
 use super::state::AppState;
 
@@ -127,6 +127,16 @@ impl ApiError {
         StatusCode::CONFLICT,
         "approval_pending",
         "Another deploy of this app already waits for approval. Decide it first.",
+    );
+    const MANAGED_DATABASE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "managed_database",
+        "This is a managed database. It is not deployed or rolled back through the API.",
+    );
+    const STACK_APP: Self = Self::new(
+        StatusCode::CONFLICT,
+        "stack_app",
+        "This is a stack. Deploy it from its stack page in the panel.",
     );
     const KEY_REUSED: Self = Self::new(
         StatusCode::CONFLICT,
@@ -624,6 +634,18 @@ async fn deployment_get(
         .ok_or(ApiError::NOT_FOUND)
 }
 
+async fn refuse_managed(st: &AppState, id: Uuid) -> Result<(), ApiError> {
+    match managed_kind(&st.pool, id).await {
+        Ok(None) => Ok(()),
+        Ok(Some(Managed::Database)) => Err(ApiError::MANAGED_DATABASE),
+        Ok(Some(Managed::Stack)) => Err(ApiError::STACK_APP),
+        Err(e) => {
+            tracing::error!("api: managed app check failed: {e}");
+            Err(ApiError::INTERNAL)
+        }
+    }
+}
+
 async fn deploy_post(
     State(st): State<AppState>,
     peer: Peer,
@@ -643,6 +665,7 @@ async fn deploy_post(
         str_field(&req, "idempotency_key")?,
     )?;
     let (app, server) = load_app(&st, &p, id).await?;
+    refuse_managed(&st, id).await?;
     // The same rules as the deploy button. A token cannot override a freeze window.
     match approvals::check(
         &st,
@@ -715,6 +738,7 @@ async fn rollback_post(
         str_field(&req, "idempotency_key")?,
     )?;
     let (app, server) = load_app(&st, &p, id).await?;
+    refuse_managed(&st, id).await?;
     let targets = apps::list_rollback_targets(&st.pool, id, 50)
         .await
         .map_err(|e| {

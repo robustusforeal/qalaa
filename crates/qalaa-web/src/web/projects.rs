@@ -485,13 +485,8 @@ pub async fn promote_post(
     if !(8..=128).contains(&key.len()) {
         return refused(&cx, unprocessable, "deploy.bad_key");
     }
-    match qalaa_core::database_store::is_database(&st.pool, id).await {
-        Ok(false) => {}
-        Ok(true) => return redirect("/databases"),
-        Err(e) => {
-            tracing::error!("database check failed: {e}");
-            return internal(cx.locale);
-        }
+    if let Some(r) = super::deploy::redirect_managed(&st, cx.locale, id).await {
+        return r;
     }
     let loaded = tokio::join!(
         apps::get_app(&st.pool, id),
