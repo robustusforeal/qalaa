@@ -2,8 +2,11 @@
 //! the answer into bytes on the wire, so the rules are testable on any platform.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use qalaa_core::proxy_access;
@@ -186,6 +189,30 @@ pub fn maintenance_page(message: &str) -> String {
     )
 }
 
+/// The version of the app this request goes to. Without a rollout that is the only one.
+fn pick(route: &Route, ip: Option<IpAddr>) -> Upstream {
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    let Some(c) = &route.canary else {
+        return route.upstream.clone();
+    };
+    let slot = match ip {
+        Some(ip) if c.sticky => {
+            let mut h = DefaultHasher::new();
+            // Hashed with the container, so each rollout tries a different set of clients.
+            (ip, c.upstream.addr()).hash(&mut h);
+            h.finish() % 100
+        }
+        // 37 has no factor in common with 100: every 100 requests fill each slot once,
+        // spread out instead of the first `percent` in a row.
+        _ => TURN.fetch_add(1, Ordering::Relaxed).wrapping_mul(37) % 100,
+    };
+    if slot < u64::from(c.percent) {
+        c.upstream.clone()
+    } else {
+        route.upstream.clone()
+    }
+}
+
 /// Runs the access rules of a route in order: address allowlist, maintenance, then
 /// credentials. The cheap checks come first so a denied client never costs a hash.
 fn gate(route: &Route, client: &Client<'_>) -> Decision {
@@ -202,11 +229,12 @@ fn gate(route: &Route, client: &Client<'_>) -> Decision {
     {
         return Decision::Maintenance(maintenance_page(&m.message));
     }
+    let upstream = pick(route, client.ip);
     match (&route.auth, client.authorization) {
-        (None, _) => Decision::Forward(route.upstream.clone()),
+        (None, _) => Decision::Forward(upstream),
         (Some(_), None) => Decision::Unauthorized,
         (Some(a), Some(h)) => Decision::Authenticate {
-            upstream: route.upstream.clone(),
+            upstream,
             auth: a.clone(),
             header: h.to_owned(),
             ip: client.ip,
@@ -848,5 +876,40 @@ mod tests {
         // Another address is not affected, and a good login there does not count.
         assert!(matches!(from("5.6.7.8", &good), Decision::Forward(_)));
         assert_eq!(from("5.6.7.8", &bad), Decision::Unauthorized);
+    }
+
+    fn canary_route(percent: u8, sticky: bool) -> Route {
+        let text = format!(
+            r#"{{"version":1,"routes":[{{"host":"a.example.com","upstream":"web-1:80","canary":{{"upstream":"web-2:80","percent":{percent},"sticky":{sticky}}}}}]}}"#
+        );
+        let s = crate::routes::RouteStore::new();
+        s.load_text(&text);
+        let Some(r) = s.current().route("a.example.com").cloned() else {
+            panic!("the route loads");
+        };
+        r
+    }
+
+    #[test]
+    fn a_rollout_splits_requests_by_share() {
+        let r = canary_route(10, false);
+        let new = (0..1000)
+            .filter(|_| pick(&r, ip("203.0.113.7")).addr() == "web-2:80")
+            .count();
+        // Other tests may take turns from the shared counter meanwhile.
+        assert!((60..=140).contains(&new), "{new}");
+    }
+
+    #[test]
+    fn a_sticky_rollout_keeps_a_client_on_one_version() {
+        let r = canary_route(50, true);
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..200 {
+            let client = ip(&format!("203.0.113.{n}"));
+            let first = pick(&r, client).addr();
+            assert_eq!(pick(&r, client).addr(), first);
+            seen.insert(first);
+        }
+        assert_eq!(seen.len(), 2, "both versions get clients");
     }
 }

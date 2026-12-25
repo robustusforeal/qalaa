@@ -96,6 +96,10 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `deploy.finish` | A deploy ended. |
 | `rollback.start` | A rollback started. |
 | `rollback.finish` | A rollback ended. |
+| `rollout.start` | A gradual rollout started. See [rollout.md](rollout.md). |
+| `rollout.step` | The share of a rollout was changed. |
+| `rollout.promote` | A rollout got all requests. |
+| `rollout.abort` | A rollout was aborted. |
 | `deploy.auto_rollback` | The automatic rollback ran. See [auto-rollback.md](auto-rollback.md). |
 | `deploy.policy_set` | The deploy rules were changed. See [deploy-rules.md](deploy-rules.md). |
 | `deploy.approval_request` | A deploy was held for approval. |
