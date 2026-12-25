@@ -820,3 +820,46 @@ async fn the_favicon_is_served_and_the_policy_lets_pages_load_it() {
         .unwrap();
     assert!(csp.contains("img-src 'self'"), "{csp}");
 }
+
+async fn page_of(req: Request<Body>) -> (StatusCode, String) {
+    let resp = app(state()).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn a_refused_post_is_a_translated_page_with_a_way_on() {
+    let en = |path: &str, body: String| {
+        Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .header(header::HOST, "panel.example")
+            .header(header::REFERER, "http://panel.example/login?next=a")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    // No session on a page that needs one: the session ended.
+    let (s, html) = page_of(en("/apps/x/deploy", String::new())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(html.contains("Your session ended") && html.contains("href=\"/login\""));
+    // A bad token on the sign-in form links back to it.
+    let (s, html) = page_of(en("/login", String::new())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(html.contains("could not be accepted"), "{html}");
+    assert!(html.contains("href=\"/login?next=a\""), "{html}");
+    let (s, html) = page_of(en("/login", "a".repeat(2 << 20))).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(html.contains("larger than this form accepts"));
+    // Arabic by default, and a foreign Referer is not linked.
+    let req = Request::post("/login")
+        .header(header::HOST, "panel.example")
+        .header(header::REFERER, "http://evil.example/x")
+        .body(Body::empty())
+        .unwrap();
+    let (s, html) = page_of(req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(html.contains("dir=\"rtl\"") && !html.contains("evil.example"));
+}
