@@ -111,6 +111,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/stacks",
+                key: "nav.stacks",
+                icon: "M12 3l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5",
+                needs: Some(Action::ViewApps),
+                also: &[],
+            },
+            Link {
                 href: "/projects",
                 key: "nav.projects",
                 icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2",

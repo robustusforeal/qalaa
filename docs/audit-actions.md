@@ -12,7 +12,7 @@ Every row in the audit log has an `action` name. This page lists each name that 
 | `actor_id` | The user id, or `anonymous` when no user is signed in. |
 | `actor_role` | `owner`, `admin` or `viewer`, or empty. |
 | `action` | One of the names below. |
-| `resource` | What the action touched. Most rows use a prefix and an id, for example `app:<id>`, `server:<id>`, `user:<id>`, `database:<id>`, `webhook:<id>`, `token:<id>`, `container:<id>`, `backup:<id>`, `alert:<id>`, `registry:<id>`, `session:<id>`. Some rows use a plain word such as `login`. |
+| `resource` | What the action touched. Most rows use a prefix and an id, for example `app:<id>`, `server:<id>`, `user:<id>`, `database:<id>`, `stack:<id>`, `webhook:<id>`, `token:<id>`, `container:<id>`, `backup:<id>`, `alert:<id>`, `registry:<id>`, `session:<id>`. Some rows use a plain word such as `login`. |
 | `outcome` | `success`, `denied` or `failure`. |
 | `detail` | A JSON object with facts about the event. It never holds secrets. |
 
@@ -77,6 +77,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 |--------|--------------------|
 | `app.create` | An app was created. |
 | `app.import` | Apps were imported. See [import.md](import.md). |
+| `workspace.apply` | A workspace file plan was applied. See [workspace.md](workspace.md). |
 | `app.restart` | An app was restarted. |
 | `app.move_start` | Moving an app to another server started. See [moving-apps.md](moving-apps.md). |
 | `app.move_finish` | Moving an app ended. |
@@ -87,6 +88,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `app.delete` | An app was deleted. The detail says whether its data was deleted too. |
 | `app.maintenance_set` | Maintenance mode was changed. |
 | `app.auto_rollback_set` | The automatic rollback setting was changed. |
+| `app.scan_policy_set` | The scan rule of an app was changed (Owner). See [image-scanning.md](image-scanning.md). |
 | `app.secret_set` | An environment variable was set. |
 | `app.secret_delete` | An environment variable was deleted. |
 | `app.secrets_import` | Environment variables were imported. |
@@ -101,6 +103,7 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `deploy.refuse` | A held deploy was refused by a person. |
 | `deploy.refused` | A deploy was refused by a rule. |
 | `deploy.freeze_override` | A deploy ran in spite of a freeze. |
+| `deploy.scan_override` | An Owner deployed an image although the scan rule would have refused it. See [image-scanning.md](image-scanning.md). |
 | `job.add` | A scheduled job was added. |
 | `job.delete` | A scheduled job was deleted. |
 | `job.toggle` | A scheduled job was turned on or off. |
@@ -152,6 +155,18 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `database.create` | Creating a database started. See [databases.md](databases.md). |
 | `database.create_finish` | Creating a database ended. |
 | `database.delete` | A database was deleted. |
+
+### Stacks
+
+| Action | When it is written |
+|--------|--------------------|
+| `stack.create` | A stack was created from a compose file. See [stacks.md](stacks.md). |
+| `stack.update` | The compose file of a stack was changed. |
+| `stack.deploy` | A deploy of a stack started. |
+| `stack.deploy_finish` | A deploy of a stack ended. |
+| `stack.stop` | A stack was stopped. |
+| `stack.restart` | A stack was restarted. |
+| `stack.remove` | A stack was removed. |
 
 ### Backups, recovery and audit export
 

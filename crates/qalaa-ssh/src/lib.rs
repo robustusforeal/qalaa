@@ -14,6 +14,8 @@ mod monitor;
 mod opscmd;
 mod panelkey;
 mod pin;
+mod scancmd;
+mod stackcmd;
 mod target;
 mod tty;
 mod volcmd;
@@ -40,6 +42,7 @@ pub use panelkey::{
     previous_path, staged_path, staged_public_line, switch_to_staged_key,
 };
 pub use pin::{HostKeyError, verify_pin};
+pub use stackcmd::{ServiceState, StackError, StackUp};
 pub use target::is_forbidden_target;
 pub use tty::TtyIn;
 
@@ -476,6 +479,10 @@ impl Runtime for SshDocker {
         self.run_with(&cmd::stop(container)?, None, SHORT)
             .await
             .map(drop)
+    }
+
+    async fn scan(&self, image: &str, scanner: &str) -> Result<String, RuntimeError> {
+        self.scan_image(image, scanner).await
     }
 
     async fn restart(&self, container: &str) -> Result<(), RuntimeError> {

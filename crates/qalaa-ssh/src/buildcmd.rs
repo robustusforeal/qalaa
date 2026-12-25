@@ -228,6 +228,8 @@ pub fn detect(plan: &BuildPlan) -> Result<Start, String> {
         s.push_str("cd \"$t/src\"\n");
         s.push_str(&submodule_step(None));
     }
+    // Read by `build_source::inspected_commit`.
+    s.push_str("echo \"C $(git -C \"$t/src\" rev-parse HEAD)\"\n");
     s.push_str(&inspect_body(plan, "\"$t/src\"")?);
     Ok(Start { script: s, stdin })
 }
@@ -615,6 +617,7 @@ mod tests {
         let update = on.find("git submodule update -q --init --force").unwrap();
         let find = on.find("find . -maxdepth 2").unwrap();
         assert!(clone < update && update < find);
+        assert!(off.contains("echo \"C $(git -C \"$t/src\" rev-parse HEAD)\""));
         assert!(on.contains("cd \"$t/src\"\nif [ -f .gitmodules ]"));
         assert!(on.contains("GIT_ALLOW_PROTOCOL=https:ssh") && on.contains("grep -Eq"));
         // No commit is known in a shallow clone, so none is compared.

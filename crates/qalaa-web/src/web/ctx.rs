@@ -263,8 +263,16 @@ fn harden(resp: &mut Response) {
 /// field names and the CSRF token. The decoded cap stays `app_env::MAX_PASTE_BYTES`.
 const PASTE_FORM_BYTES: usize = qalaa_core::app_env::MAX_PASTE_BYTES * 3 + 4096;
 
-/// The body limit of a form post: the usual one, and a larger one for the two paste routes.
+/// Wire bytes a workspace file may take on its two routes: every byte can become `%XX`, plus
+/// the CSRF token and the plan fingerprint of the apply step.
+pub(super) const WORKSPACE_FORM_BYTES: usize = qalaa_core::workspace::MAX_BYTES * 3 + 4096;
+
+/// The body limit of a form post: the usual one, and a larger one for the two paste routes and
+/// the two workspace routes.
 fn form_limit(path: &str) -> usize {
+    if matches!(path, "/workspace/plan" | "/workspace/apply") {
+        return WORKSPACE_FORM_BYTES;
+    }
     let paste = path
         .strip_prefix("/apps/")
         .is_some_and(|r| r.ends_with("/secrets/paste") || r.ends_with("/secrets/paste/confirm"));

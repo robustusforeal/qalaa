@@ -58,6 +58,7 @@ mod restart;
 mod restore;
 mod rollback;
 mod s3;
+mod scan;
 mod scope;
 mod search;
 mod secrets;
@@ -66,6 +67,7 @@ mod servers;
 mod sessions;
 mod sidebar;
 mod sparkline;
+mod stacks;
 mod state;
 mod status;
 mod templates;
@@ -75,6 +77,7 @@ mod update;
 mod usage;
 mod users;
 mod volumes;
+mod workspace;
 
 use axum::Router;
 use axum::middleware;
@@ -198,10 +201,39 @@ pub fn routes() -> Router<AppState> {
             "/databases/{id}/delete",
             get(databases::delete_get).post(databases::delete_post),
         )
+        .route("/stacks", get(stacks::list_get))
+        .route("/stacks/new", get(stacks::new_get).post(stacks::new_post))
+        .route("/stacks/{id}", get(stacks::detail_get))
+        .route(
+            "/stacks/{id}/edit",
+            get(stacks::edit_get).post(stacks::edit_post),
+        )
+        .route("/stacks/{id}/deploy", post(stacks::deploy_post))
+        .route("/stacks/{id}/stop", post(stacks::stop_post))
+        .route("/stacks/{id}/restart", post(stacks::restart_post))
+        .route("/stacks/{id}/logs/{service}", get(stacks::logs_get))
+        .route(
+            "/stacks/{id}/delete",
+            get(stacks::delete_get).post(stacks::delete_post),
+        )
         .route("/apps", get(apps::list_get))
         .route("/apps/new", get(apps::new_get).post(apps::new_post))
         .route("/apps/import", get(import::get).post(import::preview_post))
         .route("/apps/import/apply", post(import::apply_post))
+        .route("/workspace", get(workspace::get))
+        // The Form extractor has its own 2 MB default: raise it to the limit the middleware uses.
+        .route(
+            "/workspace/plan",
+            post(workspace::plan_post).layer(axum::extract::DefaultBodyLimit::max(
+                ctx::WORKSPACE_FORM_BYTES,
+            )),
+        )
+        .route(
+            "/workspace/apply",
+            post(workspace::apply_post).layer(axum::extract::DefaultBodyLimit::max(
+                ctx::WORKSPACE_FORM_BYTES,
+            )),
+        )
         .route("/apps/templates", get(templates::list_get))
         .route("/apps/templates/{id}", get(templates::detail_get))
         .route("/apps/{id}", get(apps::detail_get))
@@ -248,6 +280,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/apps/{id}/health", post(health::set_post))
         .route("/apps/{id}/auto-rollback", post(autorollback::set_post))
+        .route("/apps/{id}/scan-policy", post(scan::policy_post))
         .route("/apps/{id}/limits", post(limits::set_post))
         .route("/apps/{id}/volumes", post(volumes::add_post))
         .route("/apps/{id}/volumes/remove", post(volumes::remove_post))

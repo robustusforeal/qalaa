@@ -24,6 +24,7 @@ use qalaa_core::proxy_config::{
 use qalaa_core::proxy_external::{DEFAULT_ENTRYPOINT, ReverseProxy, valid_entrypoint};
 use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow, SetEdge};
 use qalaa_core::runtime::{Runtime, RuntimeError};
+use qalaa_core::stack_store;
 use qalaa_core::store::{self, ServerRecord};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -227,6 +228,11 @@ pub(super) async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRe
 #[derive(Deserialize)]
 pub struct AddForm {
     host: String,
+    /// Only for a stack: the service the domain goes to, and its port.
+    #[serde(default)]
+    service: String,
+    #[serde(default)]
+    port: String,
 }
 
 /// Runs the DNS check for a stored domain and, when it passes, marks it verified.
@@ -262,6 +268,18 @@ pub async fn add_post(
         Ok(t) => t,
         Err(r) => return r,
     };
+    // A domain of a stack goes to one of its services; any other app has one container.
+    let route = match stack_store::get(&st.pool, id).await {
+        Ok(Some(row)) => match super::stacks::parse_route(&row, &f.service, &f.port) {
+            Ok(r) => Some(r),
+            Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+        },
+        Ok(None) => None,
+        Err(e) => {
+            tracing::error!("stack check failed: {e}");
+            return internal(cx.locale);
+        }
+    };
     let did = Uuid::new_v4();
     match proxy_store::add_domain(&st.pool, did, id, host.as_str()).await {
         Ok(AddDomain::Added) => {}
@@ -273,13 +291,24 @@ pub async fn add_post(
             return internal(cx.locale);
         }
     }
+    if let Some((service, port)) = &route
+        && let Err(e) = stack_store::add_route(&st.pool, did, id, service, *port).await
+    {
+        tracing::error!("add stack route failed: {e}");
+        // Without its route the domain would point nowhere: take it back.
+        let _ = proxy_store::remove_domain(&st.pool, id, did).await;
+        return internal(cx.locale);
+    }
     audit(
         &st,
         who(a),
         actions::DOMAIN_ADD,
         &resource,
         Outcome::Success,
-        serde_json::json!({ "domain": did, "hostname": host.as_str() }),
+        serde_json::json!({
+            "domain": did, "hostname": host.as_str(),
+            "service": route.as_ref().map(|r| r.0.as_str()),
+        }),
     )
     .await;
     let row = DomainRow {
@@ -1071,8 +1100,13 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         )
     };
     let add = if can_manage {
+        // A stack also asks which of its services the domain goes to.
+        let stack_fields = match stack_store::get(&st.pool, app.id).await {
+            Ok(Some(row)) => super::stacks::route_fields(l, &row),
+            _ => String::new(),
+        };
         let inner = format!(
-            "{}{}",
+            "{}{stack_fields}{}",
             field(
                 l,
                 "domains.field.host",

@@ -32,10 +32,12 @@ pub mod ratelimit;
 pub mod recovery;
 pub mod role;
 pub mod runtime;
+pub mod scan;
 pub mod search;
 pub mod secchecks;
 pub mod secret;
 pub mod server;
+pub mod stack;
 pub mod status;
 pub mod templates;
 pub mod update;
@@ -102,7 +104,11 @@ pub mod recovery_store;
 #[cfg(feature = "db")]
 pub mod rotate;
 #[cfg(feature = "db")]
+pub mod scan_store;
+#[cfg(feature = "db")]
 pub mod security_store;
+#[cfg(feature = "db")]
+pub mod stack_store;
 #[cfg(feature = "db")]
 pub mod status_store;
 #[cfg(feature = "db")]
@@ -113,3 +119,5 @@ pub mod terminal;
 pub mod update_store;
 #[cfg(feature = "db")]
 pub mod volumes_store;
+#[cfg(feature = "db")]
+pub mod workspace;

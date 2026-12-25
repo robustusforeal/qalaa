@@ -6,7 +6,10 @@
 mod common;
 
 use common::{new_app, pool, vault};
-use qalaa_core::builds::{self, BuildFinish, ConfigInput, Enqueued, KeyChange, NewRegistry, Saved};
+use qalaa_core::builds::{
+    self, BuildConfig, BuildFinish, ConfigInput, Enqueued, KeyChange, NewRegistry, PlanLook,
+    PlanSource, Saved,
+};
 use uuid::Uuid;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -41,6 +44,60 @@ fn input<'a>(
         plan_build: "",
         plan_start: "node server.js",
     }
+}
+
+async fn save_plan(
+    pool: &sqlx::PgPool,
+    config: &BuildConfig,
+    source: PlanSource,
+    plan: &serde_json::Value,
+) -> bool {
+    let look = PlanLook {
+        number: builds::next_plan_look(pool).await.unwrap(),
+        source,
+        commit: Some(SHA),
+        config,
+    };
+    builds::set_detected_plan(pool, &look, plan).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_older_look_or_one_of_other_settings_does_not_replace_the_plan() {
+    let pool = pool().await;
+    let (app, server) = new_app(&pool, &[]).await;
+    let sealed = builds::seal_hook_secret(&vault(), app, &random_text()).unwrap();
+    let checks = Vec::new();
+    let a = input(app, server, Some(&sealed), KeyChange::Keep, &checks);
+    builds::save_config(&pool, &a).await.unwrap();
+    let cfg_a = builds::get_config(&pool, app).await.unwrap().unwrap();
+
+    // A build takes its number, then a preview starts later and finishes first.
+    let build = builds::next_plan_look(&pool).await.unwrap();
+    let preview = serde_json::json!({ "from": "preview" });
+    assert!(save_plan(&pool, &cfg_a, PlanSource::Preview, &preview).await);
+    let late = PlanLook {
+        number: build,
+        source: PlanSource::Build,
+        commit: None,
+        config: &cfg_a,
+    };
+    let old = serde_json::json!({ "from": "build" });
+    assert!(!builds::set_detected_plan(&pool, &late, &old).await.unwrap());
+    let c = builds::get_config(&pool, app).await.unwrap().unwrap();
+    assert_eq!(c.detected_plan, Some(preview));
+    assert_eq!(c.plan_source.as_deref(), Some("preview"));
+    assert_eq!(c.plan_commit.as_deref(), Some(SHA));
+
+    // The settings move on: a look made with the old ones is refused, however late.
+    let b = ConfigInput {
+        branch: "release",
+        ..input(app, server, None, KeyChange::Keep, &checks)
+    };
+    builds::save_config(&pool, &b).await.unwrap();
+    assert!(!save_plan(&pool, &cfg_a, PlanSource::Build, &old).await);
+    let c = builds::get_config(&pool, app).await.unwrap().unwrap();
+    assert!(c.detected_plan.is_none());
 }
 
 #[tokio::test]
@@ -80,15 +137,12 @@ async fn settings_keep_clear_and_replace_the_sealed_secret_and_key() {
     );
     assert!(c.detected_plan.is_none());
     let detected = serde_json::json!({ "language": "node" });
+    let cfg = builds::get_config(&pool, app).await.unwrap().unwrap();
+    assert!(save_plan(&pool, &cfg, PlanSource::Preview, &detected).await);
+    let mut gone = cfg.clone();
+    gone.app_id = Uuid::new_v4();
     assert!(
-        builds::set_detected_plan(&pool, app, &detected)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !builds::set_detected_plan(&pool, Uuid::new_v4(), &detected)
-            .await
-            .unwrap(),
+        !save_plan(&pool, &gone, PlanSource::Preview, &detected).await,
         "no settings, nothing saved"
     );
     let c = builds::get_config(&pool, app).await.unwrap().unwrap();

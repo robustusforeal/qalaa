@@ -1,9 +1,9 @@
 //! Shared application state and configuration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use qalaa_core::auth::crypto::SecretBox;
@@ -34,6 +34,9 @@ pub struct Config {
     pub ssh_key_passphrase_file: Option<PathBuf>,
     /// `QALAA_DEMO`: public read-only demo. See docs/demo.md.
     pub demo: bool,
+    /// `QALAA_SCANNER_IMAGE`: the pinned image (`repo@sha256:...`) that scans images for
+    /// known vulnerabilities on the target server. Unset means no scan can run.
+    pub scanner_image: Option<String>,
 }
 
 impl Default for Config {
@@ -49,6 +52,38 @@ impl Default for Config {
             ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
             ssh_key_passphrase_file: None,
             demo: false,
+            scanner_image: None,
+        }
+    }
+}
+
+const SCANNER_IMAGE_VAR: &str = "QALAA_SCANNER_IMAGE";
+
+/// Unset or blank means no scanner. Anything else must be a digest-pinned image reference,
+/// so a moving tag can never decide what scans an image. The error never repeats the value.
+fn scanner_from(name: &str, value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let pinned = raw.split_once('@').is_some_and(|(repo, digest)| {
+        qalaa_core::deploy::ImageRepo::parse(repo).is_ok()
+            && qalaa_core::deploy::Digest::parse(digest).is_ok()
+    });
+    if pinned {
+        Ok(Some(raw.to_owned()))
+    } else {
+        Err(format!(
+            "{name} must be an image pinned by digest (repo@sha256:...)"
+        ))
+    }
+}
+
+fn scanner_from_env() -> Result<Option<String>, String> {
+    match std::env::var(SCANNER_IMAGE_VAR) {
+        Ok(v) => scanner_from(SCANNER_IMAGE_VAR, Some(&v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{SCANNER_IMAGE_VAR} is not valid text"))
         }
     }
 }
@@ -165,6 +200,36 @@ const IDLE_MINUTES: (u64, u64, u64) = (30, 5, 120);
 /// Session absolute limit in hours: default and bounds.
 const MAX_HOURS: (u64, u64, u64) = (12, 1, 24);
 
+/// Holds a builder's one preview place; dropping it frees the place.
+pub struct PreviewSlot {
+    previews: Arc<Mutex<HashSet<Uuid>>>,
+    builder: Uuid,
+}
+
+impl Drop for PreviewSlot {
+    fn drop(&mut self) {
+        self.previews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.builder);
+    }
+}
+
+impl AppState {
+    /// `None` while another preview runs on this builder.
+    pub fn try_preview(&self, builder: Uuid) -> Option<PreviewSlot> {
+        let free = self
+            .previews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(builder);
+        free.then(|| PreviewSlot {
+            previews: self.previews.clone(),
+            builder,
+        })
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let (idle, idle_min, idle_max) = IDLE_MINUTES;
@@ -196,6 +261,7 @@ impl Config {
                     PathBuf::from,
                 ),
             ssh_key_passphrase_file: passphrase_file_from_env()?,
+            scanner_image: scanner_from_env()?,
             ..Self::default()
         })
     }
@@ -252,6 +318,8 @@ pub struct AppState {
     pub invite_mail_limiter: Arc<FailureLimiter>,
     /// Requests per client address in demo mode.
     pub demo_limiter: Arc<FailureLimiter>,
+    /// Builders with a "Detect now" running: one at a time each.
+    previews: Arc<Mutex<HashSet<Uuid>>>,
     /// Wakes the build worker when a build is queued.
     pub build_wake: Arc<tokio::sync::Notify>,
     /// Wakes the backup worker when a backup, drill or audit export is requested.
@@ -287,6 +355,7 @@ impl AppState {
             search_limiter: Arc::new(FailureLimiter::new(60, Duration::from_secs(60))),
             invite_mail_limiter: Arc::new(FailureLimiter::new(10, Duration::from_secs(3600))),
             demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
+            previews: Arc::default(),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),
             ops_wake: Arc::new(tokio::sync::Notify::new()),
@@ -328,6 +397,23 @@ mod tests {
         assert_eq!(parse_concurrency(Some("8")), 8);
         assert_eq!(parse_concurrency(Some("9")), 8);
         assert_eq!(parse_concurrency(Some(" 3 ")), 3);
+    }
+
+    #[test]
+    fn the_scanner_image_must_be_pinned_by_digest() {
+        let good = format!("ghcr.io/acme/scanner@sha256:{}", "a".repeat(64));
+        assert_eq!(scanner_from("X", None), Ok(None));
+        assert_eq!(scanner_from("X", Some("  ")), Ok(None));
+        assert_eq!(scanner_from("X", Some(&good)), Ok(Some(good.clone())));
+        for bad in [
+            "ghcr.io/acme/scanner:latest",
+            "ghcr.io/acme/scanner",
+            "x@sha256:12",
+        ] {
+            let e = scanner_from("X", Some(bad)).unwrap_err();
+            assert!(e.starts_with("X "), "{e}");
+            assert!(!e.contains(bad), "{e}");
+        }
     }
 
     #[test]
