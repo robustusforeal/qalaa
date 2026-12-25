@@ -10,7 +10,8 @@ Open **Servers** and press **Containers** on the server's row. The page is title
 
 A container is left out of the list when:
 
-- it carries the label `qalaa.managed=true`, which every container Qalaa starts has (apps and managed databases);
+- it carries the label `qalaa.managed=true`, which every container Qalaa starts has (apps, stack services and managed databases);
+- it belongs to a compose stack (its name starts with `qalaa-stack-`), including one deployed before stack services were labelled;
 - its name does not follow the container name rule: 1 to 128 characters, starting with a letter or digit, then letters, digits, `_`, `.` or `-`;
 - its image is empty or longer than 256 bytes.
 

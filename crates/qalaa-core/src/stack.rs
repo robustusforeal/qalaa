@@ -710,6 +710,10 @@ pub fn render(text: &str, app: &str, routed: &BTreeSet<String>) -> Result<String
                 s("container_name"),
                 Value::String(container_name(app, &name)),
             );
+            // Without it cleanup takes a stopped stack's containers for a stranger's.
+            let mut labels = Mapping::new();
+            labels.insert(s("qalaa.managed"), s("true"));
+            svc.insert(s("labels"), Value::Mapping(labels));
             if routed.contains(&name) {
                 any = true;
                 let mut nets = Mapping::new();
@@ -1020,6 +1024,7 @@ volumes:
         let y = render(GOOD, "blog", &routed).unwrap();
         assert!(y.contains("container_name: qalaa-stack-blog-web"));
         assert!(y.contains("container_name: qalaa-stack-blog-db"));
+        assert_eq!(y.matches("qalaa.managed: 'true'").count(), 2);
         assert_eq!(y.matches("external: true").count(), 1);
         let v: Mapping = serde_yaml::from_str(&y).unwrap();
         let svc = |n: &str| v.get("services").unwrap().get(n).unwrap().clone();

@@ -77,8 +77,8 @@ fn clean_field(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-/// Parses `cmd::LIST_ALL` output. Containers labelled `qalaa.managed=true` are left out,
-/// as are names that fail the container-name rule and images that are empty or oversized.
+/// Parses `cmd::LIST_ALL` output. Containers labelled `qalaa.managed=true` and stack
+/// containers are left out, as are names that fail the container-name rule and images that are empty or oversized.
 pub fn parse_unmanaged(out: &str) -> Vec<Discovered> {
     let mut found: Vec<Discovered> = out
         .lines()
@@ -90,7 +90,8 @@ pub fn parse_unmanaged(out: &str) -> Vec<Discovered> {
             let ok = cmd::valid_container(name)
                 && !image.is_empty()
                 && image.len() <= 256
-                && label.trim() != "true";
+                && label.trim() != "true"
+                && !name.starts_with("qalaa-stack-");
             ok.then(|| Discovered {
                 name: name.to_owned(),
                 image: image.to_owned(),
@@ -147,6 +148,7 @@ mod tests {
 
     #[test]
     fn a_missing_ports_and_status_column_gives_empty_fields() {
+        assert!(parse_unmanaged("qalaa-stack-blog-web\tnginx:1\t\n").is_empty());
         let found = parse_unmanaged("web\tnginx:1\t\n");
         assert_eq!(found.len(), 1);
         assert!(found[0].ports.is_empty());

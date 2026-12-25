@@ -262,6 +262,8 @@ pub fn stale_containers<'a>(
 ) -> Vec<&'a ContainerRow> {
     all.iter()
         .filter(|c| !c.managed)
+        // Stacks deployed before their services were labelled.
+        .filter(|c| !c.name.starts_with("qalaa-stack-"))
         // An adopted app keeps its original container, which has no Qalaa label.
         .filter(|c| !protected.contains(&c.name))
         .filter(|c| matches!(c.state.as_str(), "exited" | "dead"))
@@ -766,6 +768,15 @@ mod tests {
         assert_eq!(Every::parse("weekly"), Some(Every::Weekly));
         assert_eq!(Every::parse("hourly"), None);
         assert_eq!(Every::parse(Every::Daily.as_str()), Some(Every::Daily));
+    }
+
+    #[test]
+    fn a_stopped_stack_container_without_the_label_is_never_chosen() {
+        let all = [ContainerRow {
+            name: "qalaa-stack-blog-web".to_owned(),
+            ..container(1, "exited", false, Some(9 * MIN_AGE_SECS))
+        }];
+        assert!(stale_containers(&all, &HashSet::new(), NOW).is_empty());
     }
 
     #[test]
