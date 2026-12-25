@@ -400,10 +400,10 @@ async fn remove(
         return (StatusCode::BAD_GATEWAY, "removal failed");
     }
     // Conditional on the container and on no running deploy, like any app deletion.
-    if !super::monitor_worker::end_alerts_of(st, app.id).await {
+    let Some(_held) = super::monitor_worker::end_alerts_of(st, app.id).await else {
         failed("alerts").await;
         return (StatusCode::INTERNAL_SERVER_ERROR, "removal failed");
-    }
+    };
     match volumes_store::delete_app(&st.pool, app.id, app.current_container.as_deref()).await {
         Ok(true) => {}
         Ok(false) => {

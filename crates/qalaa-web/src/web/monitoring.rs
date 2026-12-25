@@ -746,14 +746,14 @@ pub async fn rule_delete_post(
         return r;
     }
     // Before the delete: the history row and the state need the rule.
-    let ended = end_alerts(&st, |rule, _, _| {
+    let Some(_held) = end_alerts(&st, |rule, _, _| {
         (rule == id).then_some("the rule was deleted")
     })
-    .await;
-    if !ended {
+    .await
+    else {
         // Deleting now would drop the alert with no word of it.
         return internal(cx.locale);
-    }
+    };
     match mstore::delete_rule(&st.pool, id).await {
         Ok(true) => {
             audit(

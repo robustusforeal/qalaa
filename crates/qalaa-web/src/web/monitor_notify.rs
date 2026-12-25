@@ -229,16 +229,8 @@ pub struct Notice {
     pub detail: &'static str,
 }
 
-/// Stores the notice for every channel and wakes the sender. Returns once it is stored, so
-/// a stop of the panel right after cannot lose it.
-pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
-    queue_notice(st, &mut *st.pool.acquire().await?, &n).await?;
-    announce(st, &n);
-    Ok(())
-}
-
-/// The stored half of [`notify`], for a caller that commits it together with the change it
-/// reports. [`announce`] follows once it is stored.
+/// Stores the notice for every channel, for a caller that commits it together with the change
+/// it reports. [`announce`] follows once it is stored.
 pub async fn queue_notice(
     st: &AppState,
     db: &mut sqlx::PgConnection,

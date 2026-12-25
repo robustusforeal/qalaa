@@ -952,9 +952,14 @@ pub async fn remove_post(
     let has_apps = qalaa_core::apps::list_apps(&st.pool)
         .await
         .is_ok_and(|all| all.iter().any(|a| a.server_id == id));
-    if !has_apps && !super::monitor_worker::end_alerts_of(&st, id).await {
-        return internal(cx.locale);
-    }
+    let _held = if has_apps {
+        None
+    } else {
+        match super::monitor_worker::end_alerts_of(&st, id).await {
+            Some(held) => Some(held),
+            None => return internal(cx.locale),
+        }
+    };
     match store::remove_server(&st.pool, id).await {
         Ok(true) => {
             audit(

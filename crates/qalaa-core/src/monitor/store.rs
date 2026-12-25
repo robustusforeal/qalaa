@@ -366,7 +366,7 @@ pub async fn load_states(pool: &PgPool) -> Result<HashMap<(Uuid, String), State>
 
 /// A state with nothing in it is not stored.
 pub async fn save_state(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     rule: Uuid,
     target: &str,
     s: &State,
@@ -375,7 +375,7 @@ pub async fn save_state(
         sqlx::query("DELETE FROM alert_state WHERE rule_id = $1 AND target = $2")
             .bind(rule)
             .bind(target)
-            .execute(pool)
+            .execute(db)
             .await?;
         return Ok(());
     }
@@ -391,7 +391,7 @@ pub async fn save_state(
     .bind(s.breach_since)
     .bind(s.firing)
     .bind(s.last_fired_at)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -479,7 +479,10 @@ pub struct NewHistory<'a> {
     pub threshold: f64,
 }
 
-pub async fn add_history(pool: &PgPool, h: &NewHistory<'_>) -> Result<i64, sqlx::Error> {
+pub async fn add_history(
+    db: impl sqlx::PgExecutor<'_>,
+    h: &NewHistory<'_>,
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "INSERT INTO alert_history (event, rule_id, metric, severity, target, label, value, threshold)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
@@ -492,7 +495,7 @@ pub async fn add_history(pool: &PgPool, h: &NewHistory<'_>) -> Result<i64, sqlx:
     .bind(h.label)
     .bind(h.value)
     .bind(h.threshold)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await
 }
 

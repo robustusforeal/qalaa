@@ -460,9 +460,9 @@ pub async fn delete_post(
     }
     // Conditional on the container and on no running deploy: if a deploy started or finished
     // while the server was cleaned, nothing is deleted and the operator retries.
-    if !super::monitor_worker::end_alerts_of(&st, id).await {
+    let Some(_held) = super::monitor_worker::end_alerts_of(&st, id).await else {
         return internal(cx.locale);
-    }
+    };
     match volumes_store::delete_app(&st.pool, id, app.current_container.as_deref()).await {
         Ok(false) => {
             audit(
