@@ -1642,6 +1642,7 @@
   "activity.empty_action": "Clear the filters",
   "logs.new_lines": "Jump to new lines",
   "search.count": "{n} results",
+  "search.count_one": "{n} result",
   "table.scroll": "Table, scrolls sideways",
   "secrets.empty_title": "No variables",
   "secrets.add_action": "Add a variable",
@@ -2076,5 +2077,6 @@
   "progress.build": "Latest build",
   "progress.running": "This page updates every few seconds until the work ends.",
   "progress.idle": "Nothing is running.",
-  "progress.back": "Back to the app"
+  "progress.back": "Back to the app",
+  "terminal.noscript": "This page needs JavaScript. Turn it on and reload."
 }

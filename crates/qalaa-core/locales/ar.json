@@ -1642,6 +1642,7 @@
   "activity.empty_action": "مسح عوامل التصفية",
   "logs.new_lines": "الانتقال إلى الأسطر الجديدة",
   "search.count": "عدد النتائج: {n}",
+  "search.count_one": "عدد النتائج: {n}",
   "table.scroll": "جدول، يمكن تمريره أفقيًا",
   "secrets.empty_title": "لا توجد متغيرات",
   "secrets.add_action": "إضافة متغير",
@@ -2076,5 +2077,6 @@
   "progress.build": "آخر بناء",
   "progress.running": "تتحدّث هذه الصفحة كل بضع ثوانٍ حتى ينتهي العمل.",
   "progress.idle": "لا يوجد عمل قيد التشغيل.",
-  "progress.back": "العودة إلى التطبيق"
+  "progress.back": "العودة إلى التطبيق",
+  "terminal.noscript": "هذه الصفحة تحتاج إلى JavaScript. فعّله ثم أعد تحميل الصفحة."
 }

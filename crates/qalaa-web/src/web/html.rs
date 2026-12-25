@@ -32,11 +32,12 @@ fn search_box(locale: Locale) -> String {
     format!(
         "<form method=\"get\" action=\"/search\" role=\"search\" class=\"srch\">\
          <input type=\"search\" id=\"q-box\" name=\"q\" maxlength=\"64\" autocomplete=\"off\" \
-         aria-label=\"{label}\" data-empty=\"{empty}\" data-count=\"{count}\" placeholder=\"{ph}\"></form>\
+         aria-label=\"{label}\" data-empty=\"{empty}\" data-count=\"{count}\" data-count-one=\"{one}\" placeholder=\"{ph}\"></form>\
          <script src=\"/search.js\"></script>",
         ph = esc(&t(locale, "search.placeholder")),
         empty = esc(&t(locale, "search.empty")),
         count = esc(&t(locale, "search.count")),
+        one = esc(&t(locale, "search.count_one")),
     )
 }
 
@@ -772,6 +773,13 @@ mod tests {
 #[cfg(test)]
 mod done_tests {
     use super::*;
+
+    #[test]
+    fn the_search_box_passes_a_singular_and_a_plural_count() {
+        let html = search_box(Locale::En);
+        assert!(html.contains("data-count=\"{n} results\""));
+        assert!(html.contains("data-count-one=\"{n} result\""));
+    }
 
     #[test]
     fn only_known_done_keys_are_shown() {

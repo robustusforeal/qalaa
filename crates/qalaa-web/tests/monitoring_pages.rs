@@ -491,6 +491,7 @@ async fn the_terminal_pages_wait_for_a_confirmation_and_then_open() {
     assert!(html.contains("aria-describedby=\"term-help\"") && html.contains("id=\"term-help\""));
     // Touch devices type into a line under the terminal; it has no name, so it never reaches a URL.
     assert!(html.contains("id=\"term-input\"") && !html.contains("name=\"term-input\""));
+    assert!(html.contains("<noscript><p>This page needs JavaScript."));
     assert!(html.contains("Press Ctrl+M to leave the terminal"));
     sqlx::query("DELETE FROM servers WHERE id = $1")
         .bind(server)
