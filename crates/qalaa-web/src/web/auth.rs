@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
-use qalaa_core::auth::ratelimit::Acquire;
+use qalaa_core::auth::ratelimit::{Acquire, bucket};
 use qalaa_core::auth::token::hash_token;
 use qalaa_core::auth::{normalize_username, totp};
 use qalaa_core::i18n::{Locale, t};
@@ -42,10 +42,17 @@ pub(super) fn user_key(username: &str) -> String {
     format!("user:{u}")
 }
 
+/// The account limiter's key: this account as tried from this client's network.
+fn pair_key(ip: &str, user: &str) -> String {
+    format!("{user}|{}", bucket(ip))
+}
+
 /// Read-only peek, only to refuse early before expensive work. The real gate is `reserve`.
 fn limited(st: &AppState, ip: &str, user: &str) -> bool {
     let now = Instant::now();
-    st.ip_limiter.is_blocked(ip, now) || st.account_limiter.is_blocked(user, now)
+    st.ip_limiter.is_blocked(ip, now)
+        || st.account_limiter.is_blocked(&pair_key(ip, user), now)
+        || st.account_ceiling.is_blocked(user, now)
 }
 
 /// Reserves one attempt on both keys BEFORE the secret is checked, atomically per key,
@@ -54,7 +61,10 @@ fn limited(st: &AppState, ip: &str, user: &str) -> bool {
 pub(super) async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) -> bool {
     let now = Instant::now();
     let verdict = match st.ip_limiter.try_acquire(ip, now) {
-        Acquire::Allowed => st.account_limiter.try_acquire(user, now),
+        Acquire::Allowed => match st.account_limiter.try_acquire(&pair_key(ip, user), now) {
+            Acquire::Allowed => st.account_ceiling.try_acquire(user, now),
+            blocked => blocked,
+        },
         blocked => blocked,
     };
     match verdict {
@@ -80,7 +90,8 @@ pub(super) async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) ->
 /// Gives back the reserved slots after a verified success, so only failures stay counted.
 pub(super) fn refund(st: &AppState, ip: &str, user: &str) {
     st.ip_limiter.refund(ip);
-    st.account_limiter.refund(user);
+    st.account_limiter.refund(&pair_key(ip, user));
+    st.account_ceiling.refund(user);
 }
 
 /// A failed login must not store what the visitor typed: that is how passwords pasted
@@ -626,7 +637,8 @@ pub async fn verify_post(
     match check_second_factor(&st, a.info.user_id, &f.code).await {
         Ok(true) => {
             st.ip_limiter.refund(&ik);
-            st.account_limiter.clear(&uk);
+            st.account_limiter.clear(&pair_key(&ik, &uk));
+            st.account_ceiling.refund(&uk);
             audit(
                 &st,
                 who(a),

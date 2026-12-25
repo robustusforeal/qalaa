@@ -89,6 +89,8 @@ struct Client {
     router: Router,
     jar: HashMap<String, String>,
     csrf: String,
+    /// Sent as `X-Forwarded-For`; counts only with `trust_proxy`.
+    from: Option<&'static str>,
 }
 
 impl Client {
@@ -97,6 +99,7 @@ impl Client {
             router: app(state.clone()),
             jar: HashMap::new(),
             csrf: String::new(),
+            from: None,
         }
     }
 
@@ -111,6 +114,9 @@ impl Client {
             .method(method.clone())
             .uri(path)
             .header(header::HOST, "panel.test");
+        if let Some(ip) = self.from {
+            b = b.header("x-forwarded-for", ip);
+        }
         if !cookie.is_empty() {
             b = b.header(header::COOKIE, cookie);
         }
@@ -350,6 +356,58 @@ async fn failed_logins_trigger_the_rate_limit() {
             .await
             .unwrap();
     assert!(n >= 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn failures_from_one_network_do_not_lock_the_account_for_another() {
+    let e = env().await;
+    make_user(&e, "boss", Role::Owner).await;
+    let cfg = Config {
+        trust_proxy: true,
+        ..Config::default()
+    };
+    // Only the password step runs here, so any vault key will do.
+    let vault = SecretBox::from_key_bytes(&[7u8; 32]).unwrap();
+    let state = AppState::new(e.pool.clone(), vault, cfg);
+    let at = |ip| {
+        let mut c = Client::new(&state);
+        c.from = Some(ip);
+        c
+    };
+    let mut attacker = at("203.0.113.9");
+    attacker.get("/login").await;
+    for _ in 0..5 {
+        assert_eq!(
+            attacker.login("boss", "wrong-password-1").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        attacker.login("boss", pw()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut owner = at("198.51.100.4");
+    owner.get("/login").await;
+    assert_eq!(owner.login("boss", pw()).await.location(), "/2fa/verify");
+    // Guessing from many networks still hits the account ceiling.
+    for i in 0..9 {
+        let ip = [
+            "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7",
+            "10.0.0.8", "10.0.0.9",
+        ][i];
+        let mut c = at(ip);
+        c.get("/login").await;
+        for _ in 0..5 {
+            c.login("boss", "wrong-password-1").await;
+        }
+    }
+    let mut late = at("192.0.2.77");
+    late.get("/login").await;
+    assert_eq!(
+        late.login("boss", pw()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 #[tokio::test]

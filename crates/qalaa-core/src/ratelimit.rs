@@ -25,7 +25,7 @@ pub enum Acquire {
 
 /// One IPv6 client usually holds a whole /64, so a key that is an address (bare or after a
 /// `name:` prefix) is counted by that prefix. IPv4-mapped addresses count as IPv4.
-fn bucket(key: &str) -> Cow<'_, str> {
+pub fn bucket(key: &str) -> Cow<'_, str> {
     let (prefix, addr) = match key.parse::<IpAddr>() {
         Ok(ip) => (None, ip),
         Err(_) => match key.split_once(':').map(|(p, a)| (p, a.parse::<IpAddr>())) {
