@@ -484,3 +484,23 @@ async fn a_moved_volume_target_is_switched_off_and_a_restored_database_is_not() 
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].1, "app-data");
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_plan_lists_a_volume_that_no_target_covers() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let (app, server) = new_app(&pool, &[]).await;
+    let volume = format!("qalaa-{}-uploads", app.simple());
+    sqlx::query(
+        "INSERT INTO app_volumes (volume, app_id, name, mount_path)
+         VALUES ($1, $2, 'uploads', '/uploads')",
+    )
+    .bind(&volume)
+    .bind(app)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inputs = recovery_store::plan_inputs(&pool, server).await.unwrap();
+    assert_eq!(inputs[0].volumes, [volume.as_str()]);
+}

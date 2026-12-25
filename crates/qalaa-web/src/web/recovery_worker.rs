@@ -459,7 +459,7 @@ async fn restore_data(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, F
         db_name: target.db_name.clone(),
         db_user: target.db_user.clone(),
         volume: target.volume.clone(),
-        // Volumes are not part of a plan: the deployed app has no mount to restore into.
+        // Only databases are restored by a plan, so no app has to be stopped for a volume.
         app_container: None,
     };
     let res = job::run_restore(

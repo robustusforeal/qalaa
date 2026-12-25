@@ -15,8 +15,9 @@ Servers page, **Recover on another server** on the lost server's row:
    backup targets, the newest succeeded backup that finished at or before the point.
    A target with no such backup is listed as **data will start empty**. MySQL and volume
    targets are listed the same way: the panel does not restore MySQL, and an app is deployed
-   again without its volume mounts, so a restored volume would be invisible to it. Restore a
-   volume by hand from the backups page once the app has its mount. Databases created by the
+   again with its volume mounts, so its volumes start empty: restore a volume by hand from the
+   backups page after the run. Volumes without a backup target are listed too, and you confirm
+   that this data will not be there before the run starts. Databases created by the
    panel come first, so the apps that use them find them there.
 3. **Confirm.** Type the lost server's name. If the plan changed since you read it (an app
    added, a target changed, a backup pruned), the panel refuses and you read the plan again.

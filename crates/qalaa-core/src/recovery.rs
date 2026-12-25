@@ -31,6 +31,8 @@ pub struct AppIn {
     /// A managed database: it is created again, and comes before the apps that use it.
     pub is_database: bool,
     pub targets: Vec<TargetIn>,
+    /// Volumes the app mounts that no backup target covers.
+    pub volumes: Vec<String>,
 }
 
 /// What happens to the data of one target.
@@ -60,6 +62,24 @@ pub struct PlanApp {
     pub name: String,
     pub is_database: bool,
     pub data: Vec<DataItem>,
+    /// Volumes without a backup target: the deploy creates them empty on the new server.
+    pub volumes: Vec<String>,
+}
+
+impl PlanApp {
+    /// True when a move leaves data of this app behind.
+    pub fn move_leaves_data(&self) -> bool {
+        !self.volumes.is_empty() || self.data.iter().any(|d| d.data == Data::Unsupported)
+    }
+
+    /// True when a recovery starts some data of this app empty.
+    pub fn recovery_leaves_data(&self) -> bool {
+        !self.volumes.is_empty()
+            || self
+                .data
+                .iter()
+                .any(|d| !matches!(d.data, Data::Restore { .. }))
+    }
 }
 
 /// The newest backup that finished at or before `point`.
@@ -71,8 +91,8 @@ pub fn pick(candidates: &[Candidate], point: i64) -> Option<&Candidate> {
 }
 
 fn restorable(kind: Kind) -> bool {
-    // A volume is not restored: the app is deployed again without its mounts, so restored
-    // files would be invisible to it.
+    // A volume is not restored: the deploy mounts it on the new server, empty, and there is
+    // no step that fills it.
     matches!(kind, Kind::Postgres)
 }
 
@@ -84,6 +104,7 @@ pub fn build_plan(apps: Vec<AppIn>, point: i64) -> Vec<PlanApp> {
             app: a.app,
             name: a.name,
             is_database: a.is_database,
+            volumes: a.volumes,
             data: a
                 .targets
                 .into_iter()
@@ -126,7 +147,8 @@ pub fn fingerprint(plan: &[PlanApp]) -> String {
                     Data::Unsupported => format!("{}=unsupported", d.target),
                 })
                 .collect();
-            format!("{}:{}", a.app, data.join(","))
+            let volumes: String = a.volumes.iter().map(|v| format!(",{v}")).collect();
+            format!("{}:{}{volumes}", a.app, data.join(","))
         })
         .collect::<Vec<_>>()
         .join(";")
@@ -421,6 +443,7 @@ mod tests {
             name: name.into(),
             is_database,
             targets,
+            volumes: Vec::new(),
         }
     }
 
@@ -660,5 +683,22 @@ mod tests {
             assert_eq!(StepKind::parse(k.as_str()), Some(k));
         }
         assert_eq!(StepKind::parse("other"), None);
+    }
+
+    #[test]
+    fn a_volume_without_a_target_is_data_left_behind() {
+        let mut a = app(1, "shop", false, vec![]);
+        let bare = build_plan(vec![a.clone()], 5);
+        assert!(!bare[0].move_leaves_data() && !bare[0].recovery_leaves_data());
+        a.volumes = vec!["qalaa-shop-uploads".into()];
+        let plan = build_plan(vec![a], 5);
+        assert!(plan[0].move_leaves_data() && plan[0].recovery_leaves_data());
+        assert_ne!(fingerprint(&bare), fingerprint(&plan));
+        // A database with no backup yet is copied by a move and starts empty in a recovery.
+        let pg = build_plan(
+            vec![app(2, "a", false, vec![target(10, Kind::Postgres, vec![])])],
+            5,
+        );
+        assert!(!pg[0].move_leaves_data() && pg[0].recovery_leaves_data());
     }
 }

@@ -247,7 +247,7 @@ fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
         } else {
             String::new()
         };
-        if a.data.is_empty() {
+        if a.data.is_empty() && a.volumes.is_empty() {
             rows.push_str(&format!(
                 "<tr><td>{}{}</td><td></td><td>{}</td></tr>",
                 esc(&a.name),
@@ -265,12 +265,33 @@ fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
                 esc(&what_happens(l, &d.data)),
             ));
         }
+        for v in &a.volumes {
+            rows.push_str(&format!(
+                "<tr><td>{}{}</td><td class=\"mono\">{}: {}</td><td>{}</td></tr>",
+                esc(&a.name),
+                esc(&tag),
+                esc(&kind_text(l, Kind::Volume)),
+                esc(v),
+                esc(&t(l, "recover.data.unsupported")),
+            ));
+        }
     }
     format!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "recover.col.app")),
         esc(&t(l, "recover.col.data")),
         esc(&t(l, "recover.col.what")),
+    )
+}
+
+/// The box the owner ticks when some data will not be on the new server. Nothing otherwise.
+pub(super) fn ack_box(l: Locale, needed: bool) -> String {
+    if !needed {
+        return String::new();
+    }
+    format!(
+        "<p><label><input type=\"checkbox\" name=\"ack\" value=\"1\" required> {}</label></p>",
+        esc(&t(l, "recover.ack"))
     )
 }
 
@@ -308,7 +329,7 @@ fn plan_page(
         ));
     }
     let inner = format!(
-        "{}{}{}{}{}",
+        "{}{}{}{}{}{}",
         hidden("to", &to.id.to_string()),
         hidden("point", &point.to_string()),
         hidden("plan", &recovery::fingerprint(plan)),
@@ -320,6 +341,7 @@ fn plan_page(
             "",
             "required maxlength=\"100\" autocomplete=\"off\" dir=\"ltr\"",
         ),
+        ack_box(l, plan.iter().any(PlanApp::recovery_leaves_data)),
         submit(l, "recover.submit"),
     );
     body.push_str(&form(&path_of(from.id), &cx.csrf, &inner));
@@ -390,6 +412,8 @@ pub struct ConfirmForm {
     plan: String,
     #[serde(default)]
     confirm: String,
+    #[serde(default)]
+    ack: Option<String>,
 }
 
 pub async fn confirm_post(
@@ -446,6 +470,9 @@ pub async fn confirm_post(
     // The list the owner confirmed is the list that runs: if it changed, review it again.
     if plan.is_empty() || recovery::fingerprint(&plan) != f.plan {
         return again("recover.invalid.changed").await;
+    }
+    if plan.iter().any(PlanApp::recovery_leaves_data) && f.ack.is_none() {
+        return again("recover.invalid.ack").await;
     }
     let started = recovery_store::start(
         &st.pool,
