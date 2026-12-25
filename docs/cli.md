@@ -114,6 +114,9 @@ job that fails or times out can still run `qalaa status APP ID`.
 `qalaa logs APP [--tail N]` prints the last lines of the running container (N from 1 to 2000),
 with control characters removed; `--json` gives the API answer. It needs an Admin or Owner token.
 
+`qalaa status APP ID` also prints the error text and log of a failed deployment when the token is
+an Admin or Owner one.
+
 ## Gaps
 
 - **`rollback` by digest or "previous"**: the API rolls back to a named earlier deployment, so that is what `--deployment` takes. Find it with `qalaa status APP`.
