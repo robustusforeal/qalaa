@@ -785,7 +785,9 @@ mod tests {
         let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
         let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
         qalaa_core::db::migrate(&pool).await.unwrap();
-        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&[7; 32]).unwrap();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
         let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
         let tag = Uuid::new_v4().simple().to_string();
         let mut rec = server();
