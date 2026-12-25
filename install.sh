@@ -9,7 +9,8 @@
 #   3. installs qalaa-web and qalaa-proxy into $QALAA_INSTALL_DIR (default /usr/local/bin)
 #   4. creates the `qalaa` system user, /var/lib/qalaa and /etc/qalaa
 #   5. creates /etc/qalaa/qalaa.env (mode 600) with a fresh QALAA_SECRET_KEY, only when
-#      no key exists yet. An existing key is never touched or printed.
+#      no key exists yet (also not as QALAA_SECRET_KEY_FILE or in the unit) and this is
+#      not an upgrade. An existing key is never touched or printed.
 #   6. installs and enables the systemd unit, but does not start it: the database URL
 #      must be set first.
 #
@@ -148,6 +149,12 @@ for bin in qalaa-web qalaa-proxy; do
   [ -f "$TMP/x/qalaa-$NUM-linux-$ARCH/$bin" ] || die "$bin is missing from the tarball"
 done
 
+# An earlier install left its unit, or its binary and env file. Decided before we write them.
+UPGRADE=0
+if [ -f "$UNIT_FILE" ] || { [ -x "$INSTALL_DIR/qalaa-web" ] && [ -f "$ENV_FILE" ]; }; then
+  UPGRADE=1
+fi
+
 # Binaries: write beside the target and rename, so a running service is not corrupted.
 mkdir -p "$INSTALL_DIR"
 for bin in qalaa-web qalaa-proxy; do
@@ -168,14 +175,33 @@ install -d -m 0750 -o root -g "$SVC_USER" "$ENV_DIR"
 
 # Environment file. Never overwrite an existing key: every sealed secret in the database
 # depends on it, and a new key would make them unreadable.
-HAVE_KEY=0
-if [ -f "$ENV_FILE" ] && grep -Eq '^[[:space:]]*QALAA_SECRET_KEY=.+' "$ENV_FILE"; then
-  HAVE_KEY=1
-fi
-if [ "$HAVE_KEY" -eq 1 ]; then
-  chmod 600 "$ENV_FILE"
-  say "Existing $ENV_FILE with a QALAA_SECRET_KEY found: left unchanged."
-else
+KEY_LINE='^[[:space:]]*QALAA_SECRET_KEY(_FILE)?=.+'
+
+# Is a key already configured? Looks at the env file, the unit with its drop-ins and any
+# other EnvironmentFile they name. A second key in $ENV_FILE would win over all of these.
+has_key() {
+  [ -f "$ENV_FILE" ] && grep -Eq "$KEY_LINE" "$ENV_FILE" && return 0
+  unit="$(systemctl cat qalaa.service 2>/dev/null)" || unit=""
+  printf '%s\n' "$unit" | grep -Eq '^[[:space:]]*Environment=.*QALAA_SECRET_KEY(_FILE)?=' && return 0
+  for f in $(printf '%s\n' "$unit" | sed -n 's/^[[:space:]]*EnvironmentFile=-\{0,1\}//p'); do
+    [ -f "$f" ] && grep -Eq "$KEY_LINE" "$f" && return 0
+  done
+  return 1
+}
+
+ensure_key() {
+  if has_key; then
+    if [ -f "$ENV_FILE" ]; then chmod 600 "$ENV_FILE"; fi
+    say "A sealing key is already configured: no new key was generated."
+    return 0
+  fi
+  if [ "$UPGRADE" -eq 1 ]; then
+    say "WARNING: this is an upgrade, but no sealing key was found in $ENV_FILE or the unit."
+    say "         No new key was generated, because it could not open the stored secrets."
+    say "         If the panel does not start, restore the old key as QALAA_SECRET_KEY or"
+    say "         QALAA_SECRET_KEY_FILE in $ENV_FILE."
+    return 0
+  fi
   # Decide before the redirection below creates the file. The subshell keeps umask 077
   # away from the unit file written later.
   if [ -f "$ENV_FILE" ]; then NEW_ENV=0; else NEW_ENV=1; fi
@@ -201,7 +227,8 @@ else
   )
   chmod 600 "$ENV_FILE"
   say "Generated a new QALAA_SECRET_KEY in $ENV_FILE (the value is not shown)."
-fi
+}
+ensure_key
 
 # systemd unit: always rewritten, it is owned by the installer.
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

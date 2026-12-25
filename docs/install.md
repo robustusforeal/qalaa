@@ -35,7 +35,7 @@ The installer:
 2. Verifies the checksum. If `cosign` is installed it also verifies the signature of `SHA256SUMS` against this repository's release workflow, and refuses to continue on a mismatch. Without `cosign` it says so clearly and checks the checksum only. Set `QALAA_REQUIRE_COSIGN=1` to make a missing `cosign` an error.
 3. Installs `qalaa-web` and `qalaa-proxy` into `/usr/local/bin` (`QALAA_INSTALL_DIR` changes it).
 4. Creates the `qalaa` system user, `/var/lib/qalaa` and `/etc/qalaa`.
-5. Creates `/etc/qalaa/qalaa.env` with mode 600 and a fresh `QALAA_SECRET_KEY` taken from `/dev/urandom`. The key is written straight to the file and never printed. If the file already has a key, it is **never overwritten**.
+5. Creates `/etc/qalaa/qalaa.env` with mode 600 and a fresh `QALAA_SECRET_KEY` taken from `/dev/urandom`. The key is written straight to the file and never printed. If a key is already configured (`QALAA_SECRET_KEY` or `QALAA_SECRET_KEY_FILE` in that file, or set by the systemd unit or a drop-in), it is **never overwritten** and no second key is added. An upgrade that finds no key warns instead of generating one.
 6. Installs and enables the `qalaa.service` unit. It does not start it, because the database URL is not set yet.
 
 Running it again is safe: it upgrades the binaries, rewrites the unit file, restarts the service if it was running, and leaves the env file, the key and your data alone.
