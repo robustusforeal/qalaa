@@ -20,7 +20,7 @@ The commands are built in [`crates/qalaa-ssh/src`](../crates/qalaa-ssh/src): `cm
 | Monitoring snapshot, once a minute | One script: `head -n1 /proc/stat` (twice, one second apart), `/proc/loadavg`, `nproc`, `/proc/meminfo`, `df -P -k`, `df -P -i`, `docker stats --no-stream`, `docker ps -aq` with `docker inspect`, one health probe per app (see below), and `cat` of the proxy's status file | The monitor worker, not a user. See [monitoring.md](monitoring.md) |
 | Health probe | `docker inspect` of the container, then `curl` from the host to the container address and the app's health path | Deploys, restarts and the monitor |
 | Container list | `docker ps --format ...` | The **Containers** page ([adopt.md](adopt.md)) |
-| Adopt inspection | `docker inspect` and `docker image inspect` of one container (exposed ports and image digests). Read only. | Owner and Admin ([adopt.md](adopt.md)) |
+| Adopt inspection | `docker inspect` and `docker image inspect` of one container (exposed ports, mount paths and image digests). Read only. | Owner and Admin ([adopt.md](adopt.md)) |
 | Logs | `docker logs --tail N --timestamps` (also `--since` and `--follow`) | Owner and Admin ([log-search.md](log-search.md)) |
 | Disk inventory | `docker system df`, `df -P -k /`, `docker ps -aq` with `docker inspect`, `docker image ls --digests`, `docker volume ls -q -f dangling=true` | Started from the cleanup page by Owner or Admin |
 | Security checks | Read-only: `apt-get -s upgrade`, a reboot-required check, `ufw status` and `systemctl is-active` for `ufw`, `firewalld` and `nftables`, `ss -ltnH`, `sshd -T` (with `sudo -n` as a fallback) and a search of the sshd config for `Match` and `Include`, `docker version` | Started from the Security page by Owner or Admin |

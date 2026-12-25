@@ -1,6 +1,6 @@
 //! Read only inspection of one running container, for adopting it as an app. Qalaa takes
-//! the image repository, its registry digest and the exposed TCP ports. It never reads the
-//! container's environment. The output is parsed defensively: anything unexpected is an
+//! the image repository, its registry digest, the exposed TCP ports and the mount
+//! destinations. It never reads the container's environment. The output is parsed defensively: anything unexpected is an
 //! error, nothing is invented.
 
 use qalaa_core::deploy::{Digest, ImageRepo};
@@ -18,6 +18,9 @@ pub struct Inspected {
     pub digest: String,
     /// Exposed TCP ports, sorted and unique.
     pub ports: Vec<u16>,
+    /// Paths inside the container where a volume or host directory is mounted. The first
+    /// deploy starts a new container without them.
+    pub mounts: Vec<String>,
 }
 
 impl Inspected {
@@ -82,11 +85,23 @@ pub fn parse_inspect(out: &str, image: &str) -> Result<Inspected, InspectError> 
         return Err(InspectError::Malformed);
     }
     let (head, digests) = out.split_once("@@digests").ok_or(InspectError::Malformed)?;
-    let ports = head
+    let (ports, mounts) = head.split_once("@@mounts").ok_or(InspectError::Malformed)?;
+    let ports = ports
         .trim()
         .strip_prefix("@@ports")
         .ok_or(InspectError::Malformed)?;
     let ports = parse_ports(ports)?;
+    let mut mounts: Vec<String> = mounts
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if mounts.iter().any(|m| !m.starts_with('/')) {
+        return Err(InspectError::Malformed);
+    }
+    mounts.sort();
+    mounts.dedup();
     let wanted = repo_of(image);
     let candidates: Vec<(&str, &str)> = digests
         .lines()
@@ -103,11 +118,12 @@ pub fn parse_inspect(out: &str, image: &str) -> Result<Inspected, InspectError> 
         image_repo: (*repo).to_owned(),
         digest: (*digest).to_owned(),
         ports,
+        mounts,
     })
 }
 
 impl SshDocker {
-    /// Reads image repo, digest and exposed ports of one container. Changes nothing.
+    /// Reads image repo, digest, exposed ports and mounts of one container. Changes nothing.
     pub async fn inspect_for_adopt(
         &self,
         name: &str,
@@ -126,7 +142,18 @@ mod tests {
     const D2: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn out(ports: &str, digests: &str) -> String {
-        format!("@@ports\n{ports}\n@@digests\n{digests}\n")
+        format!("@@ports\n{ports}\n@@mounts\n@@digests\n{digests}\n")
+    }
+
+    #[test]
+    fn mount_destinations_are_read_and_a_relative_one_is_refused() {
+        let o = |m: &str| format!("@@ports\n@@mounts\n{m}\n@@digests\nnginx@{D1}\n");
+        let i = parse_inspect(&o("/var/lib/my data\n/data\n/data"), "nginx").unwrap();
+        assert_eq!(i.mounts, ["/data", "/var/lib/my data"]);
+        assert!(matches!(
+            parse_inspect(&o("data"), "nginx"),
+            Err(InspectError::Malformed)
+        ));
     }
 
     #[test]
