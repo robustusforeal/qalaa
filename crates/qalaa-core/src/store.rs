@@ -499,7 +499,27 @@ pub struct SessionItem {
     pub handle: String,
     pub created_at: String,
     pub last_seen_at: String,
+    pub client_ip: Option<String>,
+    pub user_agent: Option<String>,
     pub current: bool,
+}
+
+/// Records where a full session was signed in from.
+pub async fn set_session_client(
+    pool: &PgPool,
+    id_hash: &[u8],
+    ip: &str,
+    agent: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sessions SET client_ip = $2, user_agent = NULLIF($3, '') WHERE id_hash = $1",
+    )
+    .bind(id_hash)
+    .bind(ip)
+    .bind(agent)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// SQL for the public handle: 16 hex chars of SHA-256 over a fixed label plus the stored hash.
@@ -525,7 +545,7 @@ pub async fn list_user_sessions(
     let rows = sqlx::query(concat!(
         "SELECT ",
         handle_sql!(),
-        " AS handle, id_hash = $2 AS current,
+        " AS handle, id_hash = $2 AS current, client_ip, user_agent,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created,
                 to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS seen
          FROM sessions
@@ -546,6 +566,8 @@ pub async fn list_user_sessions(
                 handle: r.try_get("handle")?,
                 created_at: r.try_get("created")?,
                 last_seen_at: r.try_get("seen")?,
+                client_ip: r.try_get("client_ip")?,
+                user_agent: r.try_get("user_agent")?,
                 current: r.try_get("current")?,
             })
         })

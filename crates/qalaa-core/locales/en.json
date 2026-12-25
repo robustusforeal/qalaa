@@ -1062,6 +1062,8 @@
   "sessions.intro": "The browsers and devices signed in to your account. End any you do not recognise.",
   "sessions.col.started": "Started",
   "sessions.col.seen": "Last seen",
+  "sessions.col.address": "Address",
+  "sessions.col.browser": "Browser",
   "sessions.col.handle": "Reference",
   "sessions.current": "This session",
   "sessions.end": "End session",

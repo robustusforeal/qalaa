@@ -28,9 +28,12 @@ fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
         )
     };
     format!(
-        "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{action}</td></tr>",
+        "<tr><td>{}</td><td>{}</td><td class=\"mono\" dir=\"ltr\">{}</td><td dir=\"ltr\">{}</td>\
+         <td class=\"mono\">{}</td><td>{action}</td></tr>",
         time(&s.created_at),
         time(&s.last_seen_at),
+        esc(s.client_ip.as_deref().unwrap_or("-")),
+        esc(s.user_agent.as_deref().unwrap_or("-")),
         esc(&s.handle),
     )
 }
@@ -49,9 +52,11 @@ fn table(cx: &Ctx, items: &[SessionItem]) -> String {
         format!("<p>{}</p>", esc(&t(l, "sessions.empty")))
     };
     format!(
-        "<table><thead><tr>{}{}{}<th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>{others}",
+        "<table><thead><tr>{}{}{}{}{}<th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>{others}",
         th("sessions.col.started"),
         th("sessions.col.seen"),
+        th("sessions.col.address"),
+        th("sessions.col.browser"),
         th("sessions.col.handle"),
     )
 }
@@ -158,6 +163,8 @@ mod tests {
 
     fn item(handle: &str, current: bool) -> SessionItem {
         SessionItem {
+            client_ip: None,
+            user_agent: None,
             handle: handle.into(),
             created_at: "2026-01-01 10:00:00".into(),
             last_seen_at: "2026-01-01 11:00:00".into(),

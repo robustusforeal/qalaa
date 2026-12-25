@@ -317,21 +317,22 @@ pub async fn callback_get(
             .await;
         }
     };
-    let session = match start_session_checked(&st, uid, Stage::Full, cx.session.as_ref()).await {
-        Ok(Some(s)) => s,
-        // Disabled between the lookup above and the insert.
-        Ok(None) => {
-            return refuse(
-                &st,
-                &cx,
-                "user_disabled",
-                Some(&identity.email),
-                StatusCode::UNAUTHORIZED,
-            )
-            .await;
-        }
-        Err(()) => return internal(cx.locale),
-    };
+    let session =
+        match start_session_checked(&st, uid, Stage::Full, cx.session.as_ref(), Some(&cx)).await {
+            Ok(Some(s)) => s,
+            // Disabled between the lookup above and the insert.
+            Ok(None) => {
+                return refuse(
+                    &st,
+                    &cx,
+                    "user_disabled",
+                    Some(&identity.email),
+                    StatusCode::UNAUTHORIZED,
+                )
+                .await;
+            }
+            Err(()) => return internal(cx.locale),
+        };
     refund(&st, &ik, &uk);
     audit(
         &st,

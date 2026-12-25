@@ -674,6 +674,42 @@ async fn refusals_of_the_app_limit_are_audited_up_to_a_cap() {
     assert_eq!(n, 10);
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_sessions_page_shows_where_a_session_came_from_escaped_and_capped() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "roamer", Role::Viewer).await;
+    let mut c = full_login(&e, "roamer", &secret).await;
+    // Signed in without a User-Agent: shown as "-".
+    let page = c.get("/settings/sessions").await;
+    assert!(
+        page.body.contains("<td dir=\"ltr\">-</td>"),
+        "{}",
+        page.body
+    );
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT bool_and(client_ip IS NOT NULL) FROM sessions WHERE user_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert!(recorded, "the sign-in records the address");
+    let agent = format!("<img>{}", "a".repeat(400));
+    let hash: Vec<u8> = sqlx::query_scalar("SELECT id_hash FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap();
+    let cut: String = agent.chars().take(200).collect();
+    store::set_session_client(&e.pool, &hash, "203.0.113.5", &cut)
+        .await
+        .unwrap();
+    let page = c.get("/settings/sessions").await;
+    assert!(page.body.contains("203.0.113.5"));
+    assert!(page.body.contains("&lt;img&gt;") && !page.body.contains("<img>"));
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(
