@@ -111,6 +111,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         p("/deploy-policy"),
         p("/scan-policy"),
         p("/builds/run"),
+        p(&format!("/builds/{id}/cancel")),
         p("/builds/settings"),
         p("/previews/settings"),
         p("/previews/1/remove"),

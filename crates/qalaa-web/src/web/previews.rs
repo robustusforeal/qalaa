@@ -273,6 +273,7 @@ async fn publish(
                 serde_json::json!({ "build": id, "commit": sha, "source": "preview", "pr": ev.number }),
             )
             .await;
+            super::hooks::supersede(st, preview_app, id).await;
             st.build_wake.notify_one();
             (StatusCode::ACCEPTED, "queued")
         }
