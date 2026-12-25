@@ -258,6 +258,11 @@ async fn only_the_owner_reaches_the_outgoing_webhooks() {
             ),
             post(&format!("/integrations/webhooks/{hook}/delete"), ""),
             post(
+                &format!("/integrations/webhooks/{hook}/edit"),
+                "events=deploy.failed",
+            ),
+            post(&format!("/integrations/webhooks/{hook}/test"), ""),
+            post(
                 &format!("/integrations/webhooks/deliveries/{delivery}/resend"),
                 "",
             ),

@@ -224,6 +224,23 @@ async fn deleting_a_webhook_removes_its_history_and_the_count_is_capped() {
     o::create_delivery(&pool, d, hook, "monitor.up", "{}")
         .await
         .unwrap();
+    // An edit without an address keeps it, and the secret and history stay.
+    let down = events(&["monitor.down"]);
+    assert!(o::update(&pool, hook, None, &down).await.unwrap());
+    let kept = o::config(&pool, &vault, hook).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.url.as_str(), kept.secret.as_slice()),
+        ("https://hooks.example.com/x", &b"k"[..])
+    );
+    let new = "https://hooks.example.com/new";
+    assert!(o::update(&pool, hook, Some(new), &down).await.unwrap());
+    assert_eq!(
+        o::config(&pool, &vault, hook).await.unwrap().unwrap().url,
+        new
+    );
+    assert!(!o::update(&pool, Uuid::new_v4(), None, &down).await.unwrap());
+    let rows = o::list_deliveries(&pool, 1000).await.unwrap();
+    assert!(rows.iter().any(|r| r.id == d));
     assert!(o::delete(&pool, hook).await.unwrap());
     assert!(!o::delete(&pool, hook).await.unwrap(), "already gone");
     let rows = o::list_deliveries(&pool, 1000).await.unwrap();
