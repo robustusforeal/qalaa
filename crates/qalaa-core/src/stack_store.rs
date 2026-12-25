@@ -170,6 +170,52 @@ pub async fn set_compose(pool: &PgPool, id: Uuid, compose: &str) -> Result<bool,
     )
 }
 
+/// How many files of successful deploys a stack keeps.
+pub const KEPT_VERSIONS: i64 = 10;
+
+/// Keeps `compose` as the newest version. The same file deployed again moves up, not twice.
+pub async fn keep_version(pool: &PgPool, id: Uuid, compose: &str) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM stack_versions WHERE app_id = $1 AND compose = $2")
+        .bind(id)
+        .bind(compose)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO stack_versions (app_id, compose) VALUES ($1, $2)")
+        .bind(id)
+        .bind(compose)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM stack_versions WHERE app_id = $1 AND id NOT IN
+           (SELECT id FROM stack_versions WHERE app_id = $1 ORDER BY id DESC LIMIT $2)",
+    )
+    .bind(id)
+    .bind(KEPT_VERSIONS)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// The kept versions, newest first: the id and when it was deployed (UTC).
+pub async fn versions(pool: &PgPool, id: Uuid) -> Result<Vec<(i64, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, to_char(deployed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')
+           FROM stack_versions WHERE app_id = $1 ORDER BY id DESC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn version(pool: &PgPool, id: Uuid, version: i64) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT compose FROM stack_versions WHERE app_id = $1 AND id = $2")
+        .bind(id)
+        .bind(version)
+        .fetch_optional(pool)
+        .await
+}
+
 /// Marks the stack `deploying` unless another deploy is running. The single UPDATE is the
 /// lock: of two requests at once only one changes a row.
 pub async fn begin_deploy(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
