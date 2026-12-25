@@ -11,7 +11,7 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::build::{Branch, CommitSha, RepoUrl, parse_repo_path, registry_host_of};
 use qalaa_core::build_flow::{self, BuildPlan, Deployer, Launch, MigrationPlan, RegistryLogin};
 use qalaa_core::build_source::{Overrides, SourceBuild};
-use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow};
+use qalaa_core::builds::{self, BuildConfig, BuildFinish, BuildRow, PlanLook, PlanSource};
 use qalaa_core::deploy::{AppName, Digest, ImageRepo};
 use qalaa_core::secret::Secret;
 use qalaa_core::store::{self, ServerRecord};
@@ -75,8 +75,10 @@ fn refuse(code: &'static str, why: impl Into<String>) -> Refused {
 
 pub(super) async fn run_build(st: &AppState, row: BuildRow) {
     let resource = format!("app:{}", row.app_id);
+    // Taken before the settings are read, so a preview started later counts as newer.
+    let look = builds::next_plan_look(&st.pool).await;
     let (finish_code, outcome) = match prepare(st, &row).await {
-        Ok((plan, app, server)) => {
+        Ok((plan, app, server, cfg)) => {
             let docker = docker_of(&server);
             let deployer = AutoDeploy {
                 st,
@@ -92,10 +94,22 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow) {
                 (None, true) => Some(serde_json::json!({ "dockerfile": true })),
                 (None, false) => None,
             };
-            if let Some(json) = kept
-                && let Err(e) = builds::set_detected_plan(&st.pool, app.id, &json).await
-            {
-                tracing::error!("build {}: the detected plan was not saved: {e}", row.id);
+            if let Some(json) = kept {
+                let saved = match look {
+                    Ok(number) => {
+                        let look = PlanLook {
+                            number,
+                            source: PlanSource::Build,
+                            commit: Some(&row.commit_sha),
+                            config: &cfg,
+                        };
+                        builds::set_detected_plan(&st.pool, &look, &json).await
+                    }
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = saved {
+                    tracing::error!("build {}: the detected plan was not saved: {e}", row.id);
+                }
             }
             (None, Ok(out))
         }
@@ -149,7 +163,7 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow) {
 async fn prepare(
     st: &AppState,
     row: &BuildRow,
-) -> Result<(BuildPlan, AppRecord, ServerRecord), Refused> {
+) -> Result<(BuildPlan, AppRecord, ServerRecord, BuildConfig), Refused> {
     let db = |what: &str, e: sqlx::Error| {
         tracing::error!("build {}: {what}: {e}", row.id);
         refuse("invalid_config", format!("{what} could not be read"))
@@ -174,7 +188,7 @@ async fn prepare(
         .filter(|_| is_builder)
         .ok_or_else(|| refuse("no_builder", "the chosen server is not a builder"))?;
     let plan = plan_of(st, row.id, &row.commit_sha, &app, &cfg).await?;
-    Ok((plan, app, server))
+    Ok((plan, app, server, cfg))
 }
 
 /// The plan of a build of `commit`. `id` names its temporary files on the builder.

@@ -546,3 +546,26 @@ async fn saved_secrets_are_never_shown_and_a_viewer_cannot_change_settings() {
     let (s, _) = send(Role::Admin, post(&path, &other)).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_second_preview_on_a_busy_builder_is_refused() {
+    let f = setup().await;
+    f.configure("main").await;
+    let running = f.st.try_preview(f.server).expect("free builder");
+
+    let router = routes()
+        .layer(Extension(ctx(Role::Admin)))
+        .with_state(f.st.clone());
+    let req = Request::post(format!("/apps/{}/builds/detect", f.app))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(req).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+
+    drop(running);
+    assert!(f.st.try_preview(f.server).is_some(), "freed when done");
+}

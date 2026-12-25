@@ -17,7 +17,9 @@ use qalaa_core::build::{
     validate_hook_secret,
 };
 use qalaa_core::build_source::{self, Inspected, Language, SourcePlan};
-use qalaa_core::builds::{self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, Saved};
+use qalaa_core::builds::{
+    self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, PlanLook, PlanSource, Saved,
+};
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord};
 use serde::Deserialize;
@@ -567,6 +569,24 @@ fn plan_section(cx: &Ctx, app: &AppRecord, cfg: &BuildConfig, can_manage: bool) 
         }
         _ => out.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.plan.none")))),
     }
+    if cfg.detected_plan.is_some()
+        && let Some(source) = cfg.plan_source.as_deref()
+    {
+        let key = if source == "build" {
+            "builds.plan.from_build"
+        } else {
+            "builds.plan.from_preview"
+        };
+        let commit = cfg.plan_commit.as_deref().unwrap_or("-");
+        let short = commit.get(..12).unwrap_or(commit);
+        out.push_str(&format!(
+            "<p class=\"sub\">{}</p>",
+            esc(&t(l, key)).replace(
+                "{commit}",
+                &format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(short))
+            )
+        ));
+    }
     if can_manage {
         out.push_str(&form_l(
             l,
@@ -832,6 +852,13 @@ pub async fn detect_post(
         Ok(app) => app,
         Err(r) => return r,
     };
+    let number = match builds::next_plan_look(&st.pool).await {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::error!("preview not numbered: {e}");
+            return internal(cx.locale);
+        }
+    };
     let cfg = match builds::get_config(&st.pool, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return not_found(cx.locale),
@@ -874,9 +901,21 @@ pub async fn detect_post(
             return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "builds.plan.failed");
         }
     };
-    let out = match docker_of(&server).detect_source(&plan).await {
-        Ok(out) => out,
+    let Some(slot) = st.try_preview(server_id) else {
+        return refused(&cx, StatusCode::CONFLICT, "builds.plan.busy");
+    };
+    // Its own task, so a closed browser tab does not free the slot while the builder works.
+    let look = tokio::spawn(async move {
+        let _slot = slot;
+        docker_of(&server).detect_source(&plan).await
+    });
+    let out = match look.await {
+        Ok(Ok(out)) => out,
         Err(e) => {
+            tracing::error!("detect for app {id} stopped: {e}");
+            return internal(cx.locale);
+        }
+        Ok(Err(e)) => {
             tracing::warn!("detect for app {id} failed: {}", e.output);
             return refused(&cx, StatusCode::BAD_GATEWAY, "builds.plan.failed");
         }
@@ -902,10 +941,16 @@ pub async fn detect_post(
         },
     };
     if let Some(json) = kept {
-        match builds::set_detected_plan(&st.pool, id, &json).await {
-            Ok(true) => {}
-            // The app, or its build settings, went away while the builder was looking.
-            Ok(false) => return not_found(cx.locale),
+        let commit = build_source::inspected_commit(&out);
+        let look = PlanLook {
+            number,
+            source: PlanSource::Preview,
+            commit: commit.as_ref().map(CommitSha::as_str),
+            config: &cfg,
+        };
+        match builds::set_detected_plan(&st.pool, &look, &json).await {
+            // Not saved means the settings changed or a later look won: the page shows that.
+            Ok(_) => {}
             Err(e) => {
                 tracing::error!("the detected plan was not saved: {e}");
                 return internal(cx.locale);
