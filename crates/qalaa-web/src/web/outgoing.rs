@@ -105,9 +105,29 @@ pub fn emit(
                 event: event.to_owned(),
                 body,
             };
-            tokio::spawn(run(st.clone(), hook, job));
+            tokio::spawn(run(st.clone(), hook, job, 0));
         }
     });
+}
+
+/// Picks up the deliveries a stop of the panel left unsent, under the same delivery id and
+/// with the tries they have left. Call once at start, before the workers.
+pub(super) async fn resume(st: &AppState) -> Result<(), sqlx::Error> {
+    for (job, tried) in outgoing::claim_pending(&st.pool).await? {
+        match outgoing::config(&st.pool, &st.vault, job.webhook).await {
+            Ok(Some(hook)) => {
+                tokio::spawn(run(st.clone(), hook, job, tried));
+            }
+            // The webhook was removed, and its deliveries with it.
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("outgoing delivery {} not resumed: {e}", job.id);
+                let reason = "settings not read";
+                outgoing::record_attempt(&st.pool, job.id, tried, "failed", None, reason).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What one attempt came to: ok, the HTTP status if there was an answer, a short reason.
@@ -131,8 +151,9 @@ fn next_status(ok: bool, done: u32, code: Option<u16>) -> &'static str {
 }
 
 /// Runs one delivery to its end: tries, waits, records each try.
-async fn run(st: AppState, mut hook: HookConfig, job: Job) {
-    let mut done = 0u32;
+async fn run(st: AppState, mut hook: HookConfig, job: Job, tried: u32) {
+    // A stop between a last try and its result leaves one more try, not none.
+    let mut done = tried.min(MAX_ATTEMPTS - 1);
     loop {
         done += 1;
         let ts = now_secs();
@@ -473,7 +494,7 @@ pub async fn resend_post(
         json!({ "delivery": job.id, "event": job.event }),
     )
     .await;
-    tokio::spawn(run(st.clone(), hook, job));
+    tokio::spawn(run(st.clone(), hook, job, 0));
     redirect("/integrations/webhooks")
 }
 

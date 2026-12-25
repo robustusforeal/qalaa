@@ -324,6 +324,7 @@ See docs/configuration.md for everything else.";
         let state = AppState::new(pool, vault, cfg).with_alerts(alerts);
         // The workers reach servers, S3 and webhooks: none of them starts in the demo.
         if !demo {
+            web::resume_deliveries(state.clone()).await?;
             web::start_build_worker(state.clone()).await?;
             web::start_backup_worker(state.clone()).await?;
             web::start_monitor_worker(state.clone()).await?;

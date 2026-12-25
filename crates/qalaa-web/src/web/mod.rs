@@ -487,6 +487,12 @@ pub async fn start_recovery_worker(state: AppState) -> Result<(), sqlx::Error> {
     recovery_worker::start(state).await
 }
 
+/// Sends the outgoing webhook deliveries the last stop left unsent. Call once, after
+/// migrations and before any worker can create a new one.
+pub async fn resume_deliveries(state: AppState) -> Result<(), sqlx::Error> {
+    outgoing::resume(&state).await
+}
+
 /// Starts the monitor: collection every minute, alert rules, retention. Call once, after
 /// migrations. Also closes terminal sessions that a stopped panel left open.
 pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
