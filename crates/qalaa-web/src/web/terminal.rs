@@ -338,11 +338,13 @@ pub async fn terminal_get(
     }
     let body = format!(
         "<p class=\"banner\" role=\"status\">{banner}</p>\
-         <pre id=\"term\" tabindex=\"0\" aria-label=\"{label}\" data-ws=\"/terminal/{sid}/{name}/ws\" \
+         <pre id=\"term\" tabindex=\"0\" aria-label=\"{label}\" aria-describedby=\"term-help\" data-ws=\"/terminal/{sid}/{name}/ws\" \
          data-csrf=\"{csrf}\" data-closed=\"{closed}\"></pre>\
+         <p id=\"term-help\" class=\"muted\" tabindex=\"-1\">{help}</p>\
          <script src=\"/terminal/term.js\"></script>",
         banner = esc(&t(l, "terminal.banner")),
         label = esc(&t(l, "terminal.label")),
+        help = esc(&t(l, "terminal.keys_help")),
         name = esc(&name),
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "terminal.closed")),

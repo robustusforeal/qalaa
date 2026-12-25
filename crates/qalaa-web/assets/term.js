@@ -254,6 +254,12 @@
       if (e.metaKey) {
         return;
       }
+      // Tab and Escape belong to the shell, so Ctrl+M is the keyboard way out.
+      if (e.ctrlKey && !e.altKey && (e.code === "KeyM" || e.key.toLowerCase() === "m")) {
+        e.preventDefault();
+        document.getElementById("term-help").focus();
+        return;
+      }
       var out = null;
       if (e.ctrlKey && !e.altKey && e.key.length === 1) {
         var k = e.key.toLowerCase();
