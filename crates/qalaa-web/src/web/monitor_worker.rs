@@ -22,6 +22,7 @@ use qalaa_core::monitor::{
 use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::terminal;
+use qalaa_ssh::METRICS_LIMIT_MAX;
 use uuid::Uuid;
 
 use super::actions;
@@ -31,8 +32,9 @@ use super::servers::docker_of;
 use super::state::AppState;
 
 const TICK: Duration = Duration::from_secs(60);
-/// One server may take this long (connect, one second of CPU sampling, the probes).
-const SERVER_LIMIT: Duration = Duration::from_secs(150);
+/// One server may take this long: its metrics command, plus a margin so the command's own
+/// limit ends first.
+const SERVER_LIMIT: Duration = METRICS_LIMIT_MAX.saturating_add(Duration::from_secs(10));
 const PRUNE_EVERY_SECS: i64 = 3600;
 const RESTART_WINDOW_SECS: i64 = 600;
 

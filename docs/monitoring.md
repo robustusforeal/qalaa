@@ -11,7 +11,8 @@ already uses, which is slower than a push agent and simpler to trust.
 every minute, per server, one SSH command (in parallel across servers)
   -> CPU (two samples one second apart), load, memory, disk per mount
   -> docker stats --no-stream, container state and restart count
-  -> a health probe per running app (the same HTTP probe a deploy uses, or "is it running")
+  -> a health probe per running app (the same HTTP probe a deploy uses, or "is it running"),
+     ten at a time, with no new ones after 90 seconds
   -> the proxy's status file (certificate issue times)
   -> samples are stored; rules are checked; changes are sent
 once an hour

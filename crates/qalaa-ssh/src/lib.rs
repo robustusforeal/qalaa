@@ -36,7 +36,7 @@ pub use cmd::{LOG_TAIL_DEFAULT, LOG_TAIL_MAX, parse_tail, valid_container};
 pub use dbcmd::{DbRun, StartError};
 pub use keyload::{KEY_NEEDS_PASSPHRASE, KEY_WRONG_PASSPHRASE};
 pub use logs::LogText;
-pub use monitor::Discovered;
+pub use monitor::{Discovered, METRICS_LIMIT_MAX};
 pub use opscmd::{JobResult, REMOVE_CHUNK, StepResult};
 pub use panelkey::{
     DEFAULT_PANEL_KEY, PanelKey, create_staged_key, discard_staged_key, ensure_panel_key,

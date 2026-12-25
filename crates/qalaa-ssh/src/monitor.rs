@@ -21,22 +21,42 @@ const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
      echo '@@inode'; df -P -i -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null | tail -n +2; \
      echo '@@stats'; docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemPerc}}' 2>/dev/null; \
      echo '@@ctr'; docker ps -aq 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.State.Status}}|{{.RestartCount}}|{{.State.OOMKilled}}' 2>/dev/null; \
-     echo '@@health'; ";
+     echo '@@health'; t0=$(date +%s); ";
+
+/// Probes run this many at a time, so apps that hang cost one timeout per batch, not one
+/// each.
+const PROBES_AT_ONCE: usize = 10;
+/// No new batch of probes starts after this many seconds, so a server whose probes overrun
+/// still reports its own numbers instead of looking unreachable.
+const PROBE_BUDGET_SECS: u64 = 90;
+/// What the script needs besides the probes, and what one batch of them can take.
+const BASE_SECS: u64 = 40;
+const BATCH_SECS: u64 = 4;
+/// The longest one server's metrics command is given.
+pub const METRICS_LIMIT_MAX: Duration =
+    Duration::from_secs(BASE_SECS + PROBE_BUDGET_SECS + 2 * BATCH_SECS);
 
 /// The whole script. Every step may fail without stopping the rest: a server without
 /// Docker still reports its CPU, memory and disks.
 pub fn metrics_script(probes: &[HealthProbe]) -> Result<String, RuntimeError> {
     let mut s = String::from(FIXED_HEAD);
-    for p in probes {
-        let health = match &p.http {
-            Some(t) => cmd::health(&p.container, t)?,
-            None => cmd::running(&p.container)?,
-        };
-        // The subshell keeps the probe's `exit` from ending the script.
+    for batch in probes.chunks(PROBES_AT_ONCE) {
         s.push_str(&format!(
-            "( {health} ) >/dev/null 2>&1; echo '{}|'\"$?\"; ",
-            p.app
+            "if [ $(($(date +%s) - t0)) -lt {PROBE_BUDGET_SECS} ]; then "
         ));
+        for p in batch {
+            let health = match &p.http {
+                Some(t) => cmd::health(&p.container, t)?,
+                None => cmd::running(&p.container)?,
+            };
+            // The subshell keeps the probe's `exit` from ending the script. Each answer is
+            // one short line, so lines of probes running together do not mix.
+            s.push_str(&format!(
+                "{{ ( {health} ) >/dev/null 2>&1; echo '{}|'\"$?\"; }} & ",
+                p.app
+            ));
+        }
+        s.push_str("wait; fi; ");
     }
     s.push_str(&format!(
         "echo '@@proxy'; cat {} 2>/dev/null; echo '@@end'; exit 0",
@@ -45,9 +65,11 @@ pub fn metrics_script(probes: &[HealthProbe]) -> Result<String, RuntimeError> {
     Ok(s)
 }
 
-/// One round can take a second of CPU sampling plus up to three seconds per probe.
+/// The time the script gets: its own numbers plus one batch timeout per batch of probes.
 fn limit(probes: usize) -> Duration {
-    Duration::from_secs(40 + 4 * probes.min(100) as u64)
+    let batches = probes.div_ceil(PROBES_AT_ONCE) as u64;
+    Duration::from_secs(BASE_SECS.saturating_add(batches.saturating_mul(BATCH_SECS)))
+        .min(METRICS_LIMIT_MAX)
 }
 
 /// A running container that Qalaa did not start.
@@ -235,7 +257,41 @@ mod tests {
     #[test]
     fn the_time_limit_grows_with_the_probes_but_stays_bounded() {
         assert_eq!(limit(0), Duration::from_secs(40));
-        assert_eq!(limit(10), Duration::from_secs(80));
-        assert_eq!(limit(10_000), Duration::from_secs(440));
+        assert_eq!(limit(1), Duration::from_secs(44));
+        assert_eq!(limit(40), Duration::from_secs(56));
+        assert_eq!(limit(10_000), METRICS_LIMIT_MAX);
+        // The last batch may start just before the budget ends and still has to finish.
+        assert!(METRICS_LIMIT_MAX.as_secs() > BASE_SECS + PROBE_BUDGET_SECS);
+    }
+
+    /// Runs the real script with stand-ins for Docker and curl: every app hangs for a second.
+    #[cfg(unix)]
+    #[test]
+    fn hung_apps_are_probed_together_and_each_still_gets_an_answer() {
+        let probes: Vec<HealthProbe> = (0..25u128)
+            .map(|i| {
+                let mut p = probe(&format!("web-{i}"), "/");
+                p.app = Uuid::from_u128(i + 1);
+                p
+            })
+            .collect();
+        let script = format!(
+            "docker() {{ case \"$1\" in inspect) case \"$3\" in *Running*) echo true;; *) echo 10.0.0.2;; esac;; esac; }}; \
+             curl() {{ sleep 1; return 28; }}; df() {{ :; }}; {}",
+            metrics_script(&probes).unwrap()
+        );
+        let started = std::time::Instant::now();
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let took = started.elapsed();
+        let text = String::from_utf8_lossy(&out.stdout);
+        for p in &probes {
+            assert!(text.contains(&format!("{}|97\n", p.app)), "{text}");
+        }
+        assert!(text.contains("@@end"));
+        // One after another this is 25 seconds of probes; three batches are three.
+        assert!(took < Duration::from_secs(15), "{took:?}");
     }
 }
