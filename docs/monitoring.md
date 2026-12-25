@@ -119,9 +119,12 @@ A failed deployment, rollback, build or automatic rollback is sent there too (`d
 with secrets blanked, in `detail`. The webhook and chat channels get every failure: the 10
 minute limit is on the mail only.
 
-Known limits: an alert whose target disappears (a removed container) or whose rule is
-switched off while it is firing stays "firing" in the history. There is no maintenance
-window yet.
+A firing alert also ends, with a `resolved` row and a notice that says why, when its rule
+is switched off or deleted, when its server or app is removed, or when a reading of a server
+that answered no longer has its container, mount or certificate (a deployment replaces the
+container, for example). A server that does not answer ends nothing.
+
+Known limit: there is no maintenance window yet.
 
 If the monitor makes no progress for five minutes, the Monitoring page says so, and
 `GET /metrics` gives the age as `qalaa_monitor_last_round_age_seconds`. It watches the loop, not

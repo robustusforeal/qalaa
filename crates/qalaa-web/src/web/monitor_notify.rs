@@ -225,6 +225,8 @@ pub struct Notice {
     pub label: String,
     pub value: Option<f64>,
     pub threshold: f64,
+    /// Why, when the value itself does not say it.
+    pub detail: &'static str,
 }
 
 /// Stores the notice for every channel and wakes the sender. Returns once it is stored, so
@@ -240,7 +242,7 @@ pub async fn notify(st: &AppState, n: Notice) -> Result<(), sqlx::Error> {
         value: n.value,
         threshold: n.threshold,
         at: now_secs(),
-        detail: String::new(),
+        detail: n.detail.into(),
     };
     queue(st, &message, true).await?;
     if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {

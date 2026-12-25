@@ -396,6 +396,74 @@ pub async fn save_state(
     Ok(())
 }
 
+/// The (rule, target) pairs that are firing, with whether the rule is switched on.
+pub async fn firing_states(pool: &PgPool) -> Result<Vec<(Uuid, String, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT s.rule_id, s.target, r.enabled FROM alert_state s
+         JOIN alert_rules r ON r.id = s.rule_id WHERE s.firing",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// A firing alert that was ended without a sample back inside the limit.
+#[derive(Debug, Clone)]
+pub struct Ended {
+    pub history_id: i64,
+    pub metric: String,
+    pub severity: String,
+    pub target: String,
+    pub label: String,
+    pub threshold: f64,
+}
+
+/// Drops the state of a rule and target and, if it was firing, writes its `resolved` row in
+/// the same statement. Of two callers only one gets the row.
+pub async fn end_firing(
+    pool: &PgPool,
+    rule: Uuid,
+    target: &str,
+) -> Result<Option<Ended>, sqlx::Error> {
+    let row = sqlx::query(
+        "WITH gone AS (
+             DELETE FROM alert_state WHERE rule_id = $1 AND target = $2 AND firing
+             RETURNING rule_id, target
+         )
+         INSERT INTO alert_history (event, rule_id, metric, severity, target, label, threshold)
+         SELECT 'resolved', r.id, r.metric, r.severity, g.target,
+                coalesce((SELECT h.label FROM alert_history h
+                          WHERE h.rule_id = g.rule_id AND h.target = g.target
+                          ORDER BY h.id DESC LIMIT 1), g.target),
+                r.threshold
+         FROM gone g JOIN alert_rules r ON r.id = g.rule_id
+         RETURNING id, metric, severity, target, label, threshold",
+    )
+    .bind(rule)
+    .bind(target)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|r| {
+        Ok(Ended {
+            history_id: r.try_get("id")?,
+            metric: r.try_get("metric")?,
+            severity: r.try_get("severity")?,
+            target: r.try_get("target")?,
+            label: r.try_get("label")?,
+            threshold: r.try_get("threshold")?,
+        })
+    })
+    .transpose()
+}
+
+/// Forgets how long the targets of a rule have been in breach.
+pub async fn forget_breaches(pool: &PgPool, rule: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM alert_state WHERE rule_id = $1 AND NOT firing")
+        .bind(rule)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 // ---- history ---------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -478,9 +546,12 @@ pub async fn list_history(pool: &PgPool, limit: i64) -> Result<Vec<HistoryRow>, 
 
 /// Targets that are firing now, with their label from the newest history row.
 pub async fn firing_targets(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT target FROM alert_state WHERE firing")
-        .fetch_all(pool)
-        .await
+    sqlx::query_scalar(
+        "SELECT DISTINCT s.target FROM alert_state s
+         JOIN alert_rules r ON r.id = s.rule_id WHERE s.firing AND r.enabled",
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // ---- webhook ---------------------------------------------------------------

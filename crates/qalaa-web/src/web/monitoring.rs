@@ -26,6 +26,7 @@ use super::html::{
     alert, err_attrs, err_msg, esc, form, hidden, latest_note, page, redirect, submit,
     submit_danger, time,
 };
+use super::monitor_worker::end_alerts;
 use super::sparkline::sparkline;
 use super::state::AppState;
 
@@ -681,6 +682,15 @@ pub async fn rule_toggle_post(
     let on = f.on == "1";
     match mstore::set_rule_enabled(&st.pool, id, on).await {
         Ok(true) => {
+            if !on {
+                end_alerts(&st, |rule, _, _| {
+                    (rule == id).then_some("the rule was switched off")
+                })
+                .await;
+                if let Err(e) = mstore::forget_breaches(&st.pool, id).await {
+                    tracing::error!("breaches of a switched off rule not cleared: {e}");
+                }
+            }
             audit(
                 &st,
                 who(a),
@@ -735,6 +745,11 @@ pub async fn rule_delete_post(
     ) {
         return r;
     }
+    // Before the delete: the history row and the state need the rule.
+    end_alerts(&st, |rule, _, _| {
+        (rule == id).then_some("the rule was deleted")
+    })
+    .await;
     match mstore::delete_rule(&st.pool, id).await {
         Ok(true) => {
             audit(
