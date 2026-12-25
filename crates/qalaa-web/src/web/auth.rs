@@ -19,7 +19,8 @@ use uuid::Uuid;
 use super::actions;
 use super::common::{
     audit, clear_session_cookie, internal, nav, need_enrol, need_pending, not_found,
-    pending_target, session_cookie, start_factor_session, start_session, who, with_cookies,
+    pending_target, session_cookie, start_factor_session, start_password_session, start_session,
+    who, with_cookies,
 };
 use super::ctx::Ctx;
 use super::html::{
@@ -563,7 +564,7 @@ pub async fn login_post(
         .await;
     }
     refund(&st, &ik, &uk);
-    match start_session(&st, u.id, Stage::PasswordOk, cx.session.as_ref()).await {
+    match start_password_session(&st, u.id, &cx, &u.password_hash).await {
         Ok(c) => with_cookies(redirect("/2fa/verify"), &[c]),
         Err(()) => internal(cx.locale),
     }

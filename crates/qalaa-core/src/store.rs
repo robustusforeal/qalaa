@@ -392,18 +392,52 @@ pub async fn create_session(
     stage: Stage,
     csrf_token: &str,
 ) -> Result<bool, sqlx::Error> {
+    insert_session(pool, id_hash, user_id, stage, csrf_token, None).await
+}
+
+/// The pending session after a password check. It stores nothing if the password that was
+/// verified is no longer the user's, so a reset also cuts off a sign-in already in flight.
+pub async fn create_password_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    user_id: Uuid,
+    csrf_token: &str,
+    verified_hash: &str,
+) -> Result<bool, sqlx::Error> {
+    let stage = Stage::PasswordOk;
+    insert_session(
+        pool,
+        id_hash,
+        user_id,
+        stage,
+        csrf_token,
+        Some(verified_hash),
+    )
+    .await
+}
+
+async fn insert_session(
+    pool: &PgPool,
+    id_hash: &[u8],
+    user_id: Uuid,
+    stage: Stage,
+    csrf_token: &str,
+    verified_hash: Option<&str>,
+) -> Result<bool, sqlx::Error> {
     sqlx::query("DELETE FROM sessions WHERE last_seen_at < now() - interval '7 days'")
         .execute(pool)
         .await?;
     let n = sqlx::query(
         "INSERT INTO sessions (id_hash, user_id, stage, csrf_token)
          SELECT $1::bytea, id, $3::text, $4::text FROM users
-         WHERE id = $2 AND disabled_at IS NULL FOR SHARE",
+         WHERE id = $2 AND disabled_at IS NULL
+           AND ($5::text IS NULL OR password_hash = $5) FOR SHARE",
     )
     .bind(id_hash)
     .bind(user_id)
     .bind(stage.as_str())
     .bind(csrf_token)
+    .bind(verified_hash)
     .execute(pool)
     .await?
     .rows_affected();

@@ -233,6 +233,31 @@ pub async fn start_session_checked(
     }
 }
 
+/// `start_session` for the pending session after a password check. It fails when the password
+/// was changed or reset meanwhile.
+pub async fn start_password_session(
+    st: &AppState,
+    user: Uuid,
+    cx: &Ctx,
+    verified_hash: &str,
+) -> Result<String, ()> {
+    let id = new_token().map_err(|_| ())?;
+    let csrf = new_token().map_err(|_| ())?;
+    revoke_previous(st, cx.session.as_ref()).await?;
+    let hash = hash_token(&id);
+    match store::create_password_session(&st.pool, &hash, user, &csrf, verified_hash).await {
+        Ok(true) => Ok(session_cookie(st, &id)),
+        Ok(false) => {
+            tracing::warn!("session refused: the account changed during sign-in");
+            Err(())
+        }
+        Err(e) => {
+            tracing::error!("create session failed: {e}");
+            Err(())
+        }
+    }
+}
+
 /// `start_session` for a full session right after a second-factor check. It fails when the
 /// user's factor was reset meanwhile, so a sign-in in flight cannot outlive the reset.
 pub async fn start_factor_session(st: &AppState, user: Uuid, cx: &Ctx) -> Result<String, ()> {

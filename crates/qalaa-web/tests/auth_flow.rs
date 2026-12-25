@@ -1590,6 +1590,12 @@ async fn a_forgotten_password_is_reset_once_by_the_host_or_the_owner() {
     .await
     .unwrap();
     assert_eq!(live, 0);
+    // Nor does a password check that used the old password.
+    assert!(
+        !store::create_password_session(&e.pool, &hash_token("late0"), vic, "csrf", "old-hash")
+            .await
+            .unwrap()
+    );
     // A second-factor check or a token request that began before the reset gets nothing.
     assert!(
         !store::create_factor_session(&e.pool, &hash_token("late"), vic, "csrf", &pending)
