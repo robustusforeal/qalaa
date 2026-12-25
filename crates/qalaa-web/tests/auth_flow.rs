@@ -631,6 +631,19 @@ async fn a_user_replaces_their_authenticator_and_recovery_codes() {
     assert_eq!(c.get("/settings/2fa").await.status, StatusCode::OK);
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_activity_page_names_the_actor_and_shows_the_owner_the_detail() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "reader", Role::Owner).await;
+    let mut c = full_login(&e, "reader", &secret).await;
+    let page = c.get("/activity").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(&format!("title=\"{id}\">reader</a>")));
+    assert!(page.body.contains("<details>"));
+    assert!(page.body.contains("&quot;ip&quot;"));
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(

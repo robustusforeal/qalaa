@@ -770,3 +770,54 @@ async fn retention_leaves_the_backups_of_another_store_alone() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_target_is_edited_paused_and_resumed_without_losing_its_history() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let now = 1_800_000_000;
+    let target = new_target(&pool, now).await;
+    assert!(
+        backups::enqueue_backup_now(&pool, target, Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+    let before = backups::get_target(&pool, target).await.unwrap().unwrap();
+    let mut changed = input(before.app_id, before.server_id, "main");
+    changed.retention = "30".into();
+    changed.hour = "5".into();
+    let changed = validate_target(&changed).unwrap();
+    assert!(
+        backups::update_target(&pool, target, &changed, now)
+            .await
+            .unwrap()
+    );
+    let after = backups::get_target(&pool, target).await.unwrap().unwrap();
+    assert_eq!((after.retention, after.schedule.hour), (30, 5));
+    assert_eq!(after.next_drill_at, before.next_drill_at);
+    assert_eq!(count(&pool, BACKUPS_OF, target).await, 1);
+
+    // Paused: nothing is queued however late it is. Resumed: it waits for its next time.
+    let late = now + 30 * 86_400;
+    assert!(
+        backups::set_enabled(&pool, target, false, late)
+            .await
+            .unwrap()
+    );
+    assert_eq!(backups::enqueue_due_backups(&pool, late).await.unwrap(), 0);
+    let next = after.schedule.next_after(late);
+    assert!(
+        backups::set_enabled(&pool, target, true, next)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        backups::get_target(&pool, target)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_run_at,
+        next
+    );
+}

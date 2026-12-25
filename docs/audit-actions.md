@@ -20,7 +20,7 @@ The log is append-only. A database trigger rejects `UPDATE`, `DELETE` and `TRUNC
 
 ## Where you can see and export it
 
-- The **Activity** page lists the rows with filters (outcome, dates, action prefix, actor). Its CSV download has the columns `id`, `at`, `actor_kind`, `actor_id`, `actor_role`, `action`, `resource`, `outcome`. **The `detail` column is never in the CSV.** The download holds every row that matches the filters, however many. Downloading the CSV writes an `activity.export` row.
+- The **Activity** page lists the rows with filters (outcome, dates, action prefix, actor). It shows the username or token name of the actor, and the Owner can open the `detail` of a row. Its CSV download has the columns `id`, `at`, `actor_kind`, `actor_id`, `actor_role`, `action`, `resource`, `outcome`. **The `detail` column is never in the CSV.** The download holds every row that matches the filters, however many. Downloading the CSV writes an `activity.export` row.
 - The daily audit export to the S3 store holds the whole row, including `detail`, as JSON lines in a gzip file that is encrypted before upload. See [backups.md](backups.md#audit-export-and-retention).
 
 ## The actions
@@ -156,7 +156,7 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `preview.settings_set` | The pull request preview settings of an app were changed. See [previews.md](previews.md). |
 | `preview.create` | A preview was created for a pull request. |
 | `preview.redeploy` | A new commit on a pull request queued a rebuild of its preview. |
-| `preview.remove` | A preview was removed because its pull request closed or merged. |
+| `preview.remove` | A preview was removed because its pull request closed or merged, or a user removed it. |
 | `preview.refused` | A preview was not made: the limit was reached, the pull request came from a fork, or the name or address was taken. The row says which. |
 | `registry.add` | A registry login was added. |
 | `registry.remove` | A registry login was removed. |
@@ -194,6 +194,9 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `backup.storage` | The backup storage settings were changed. See [backups.md](backups.md). |
 | `backup.target_add` | A backup target was added. |
 | `backup.target_remove` | A backup target was removed. |
+| `backup.target_edit` | The schedule, retention or drill settings of a backup target were changed. |
+| `backup.target_pause` | A backup target was paused. |
+| `backup.target_resume` | A paused backup target was resumed. |
 | `backup.run` | A backup started. |
 | `backup.finish` | A backup ended. |
 | `backup.prune` | Old backups were pruned. |

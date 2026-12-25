@@ -114,6 +114,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         p("/builds/run"),
         p("/builds/settings"),
         p("/previews/settings"),
+        p("/previews/1/remove"),
         p("/move"),
         p(&format!("/approvals/{id}/approve")),
         p(&format!("/domains/{id}/remove")),

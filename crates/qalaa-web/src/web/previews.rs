@@ -13,7 +13,7 @@ use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use qalaa_core::apps::{self, AppRecord};
+use qalaa_core::apps::{self, AppRecord, DeployStatus};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::builds::{self, BuildConfig, Enqueued};
@@ -22,6 +22,7 @@ use qalaa_core::i18n::t;
 use qalaa_core::previews::{
     self, Created, NewPreview, PrAction, PrEvent, PreviewConfig, PreviewRow, Refusal,
 };
+use qalaa_core::role::Role;
 use qalaa_core::runtime::Runtime;
 use qalaa_core::{proxy_apply, proxy_store, store, volumes_store};
 use serde::Deserialize;
@@ -31,13 +32,17 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::domains::dns_points_to;
-use super::html::{alert, anchored, esc, field, form_l, page, redirect, submit, textarea, time};
+use super::html::{
+    alert, anchored, esc, field, form, form_l, named, page, redirect, submit, submit_danger,
+    textarea, time,
+};
 use super::servers::docker_of;
 use super::state::AppState;
 
 type Reply = (StatusCode, &'static str);
 
 const PROXY_TIMEOUT: Duration = Duration::from_secs(60);
+const REMOVE_RETRY: Duration = Duration::from_secs(60);
 
 // ---- the webhook side ------------------------------------------------------
 
@@ -81,7 +86,7 @@ pub(super) async fn handle(
     if ev.action == PrAction::Close {
         // Closing works even when previews were switched off meanwhile.
         return match existing {
-            Some(p) => remove(st, cfg.app_id, &p).await,
+            Some(p) => remove(st, cfg.app_id, &p, None, true).await,
             None => (StatusCode::ACCEPTED, "no preview"),
         };
     }
@@ -339,63 +344,70 @@ async fn verify_domains(st: &AppState, preview_app: Uuid, server_host: &str) {
 }
 
 /// Stops and removes the preview's container and route and deletes its app (its domain,
-/// builds and row here go with it).
-async fn remove(st: &AppState, parent: Uuid, p: &PreviewRow) -> Reply {
+/// builds and row here go with it). The preview is marked first, so a removal that cannot
+/// finish is retried. `report` audits a failure; the retries do not, to keep the log small.
+async fn remove(
+    st: &AppState,
+    parent: Uuid,
+    p: &PreviewRow,
+    actor: Option<(Uuid, Role)>,
+    report: bool,
+) -> Reply {
     let resource = format!("app:{parent}");
     let detail = serde_json::json!({
         "pr": p.pr_number, "preview_app": p.preview_app_id, "host": p.host,
     });
-    let fail = |why: &'static str| {
-        let mut d = detail.clone();
-        d["why"] = why.into();
-        d
+    if let Err(e) = previews::mark_closing(&st.pool, p.preview_app_id).await {
+        tracing::error!("previews: {} not marked for removal: {e}", p.preview_app_id);
+        return SERVER_ERROR;
+    }
+    let failed = async |why: &'static str| {
+        if report {
+            let mut d = detail.clone();
+            d["why"] = why.into();
+            let outcome = Outcome::Failure;
+            audit(st, actor, actions::PREVIEW_REMOVE, &resource, outcome, d).await;
+        }
     };
     let (app, server) = match load_parent(st, p.preview_app_id).await {
         Ok(v) => v,
         Err(r) => return r,
     };
     let docker = docker_of(&server);
+    // A running deploy would start a container again, so nothing is touched until it ends.
+    match apps::list_deployments(&st.pool, app.id, 1).await {
+        Ok(d)
+            if d.first().is_some_and(|d| {
+                matches!(d.status, DeployStatus::Pending | DeployStatus::Running)
+            }) =>
+        {
+            failed("busy").await;
+            return (StatusCode::CONFLICT, "preview is busy");
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::error!("previews: deployments not read: {e}");
+            failed("database").await;
+            return SERVER_ERROR;
+        }
+    }
     if let Some(c) = &app.current_container
         && let Err(e) = docker.remove(c).await
     {
         tracing::error!("previews: container of {} not removed: {e}", app.name);
-        audit(
-            st,
-            None,
-            actions::PREVIEW_REMOVE,
-            &resource,
-            Outcome::Failure,
-            fail("container"),
-        )
-        .await;
+        failed("container").await;
         return (StatusCode::BAD_GATEWAY, "removal failed");
     }
     // Conditional on the container and on no running deploy, like any app deletion.
     match volumes_store::delete_app(&st.pool, app.id, app.current_container.as_deref()).await {
         Ok(true) => {}
         Ok(false) => {
-            audit(
-                st,
-                None,
-                actions::PREVIEW_REMOVE,
-                &resource,
-                Outcome::Failure,
-                fail("busy"),
-            )
-            .await;
+            failed("busy").await;
             return (StatusCode::CONFLICT, "preview is busy");
         }
         Err(e) => {
             tracing::error!("previews: app row not deleted: {e}");
-            audit(
-                st,
-                None,
-                actions::PREVIEW_REMOVE,
-                &resource,
-                Outcome::Failure,
-                fail("database"),
-            )
-            .await;
+            failed("database").await;
             return SERVER_ERROR;
         }
     }
@@ -420,7 +432,7 @@ async fn remove(st: &AppState, parent: Uuid, p: &PreviewRow) -> Reply {
     d["routes"] = word.into();
     audit(
         st,
-        None,
+        actor,
         actions::PREVIEW_REMOVE,
         &resource,
         Outcome::Success,
@@ -431,6 +443,48 @@ async fn remove(st: &AppState, parent: Uuid, p: &PreviewRow) -> Reply {
         (StatusCode::OK, "removed")
     } else {
         (StatusCode::ACCEPTED, "removed, routes not updated")
+    }
+}
+
+/// Removes every preview whose removal did not finish.
+pub(super) async fn remove_closing(st: &AppState) {
+    match previews::list_closing(&st.pool).await {
+        Ok(rows) => {
+            for (parent, p) in rows {
+                remove(st, parent, &p, None, false).await;
+            }
+        }
+        Err(e) => tracing::error!("previews: pending removals not read: {e}"),
+    }
+}
+
+pub(super) async fn retry_removals(st: AppState) {
+    loop {
+        tokio::time::sleep(REMOVE_RETRY).await;
+        remove_closing(&st).await;
+    }
+}
+
+pub async fn remove_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, number)): Path<(Uuid, u32)>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageApps, &format!("app:{id}")).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match previews::get_by_pr(&st.pool, id, number).await {
+        Ok(Some(p)) => {
+            // A removal that cannot finish now stays on the page, marked, and is retried.
+            remove(&st, id, &p, who(a), true).await;
+            redirect(&format!("/apps/{id}/previews"))
+        }
+        Ok(None) => not_found(cx.locale),
+        Err(e) => {
+            tracing::error!("previews: load failed: {e}");
+            internal(cx.locale)
+        }
     }
 }
 
@@ -575,9 +629,21 @@ async fn render(
         let trs: String = rows
             .iter()
             .map(|p| {
+                let mut last = String::new();
+                if p.closing {
+                    last.push_str(&format!("<p>{}</p>", esc(&t(l, "previews.closing"))));
+                }
+                if can_manage {
+                    let action = format!("/apps/{}/previews/{}/remove", app.id, p.pr_number);
+                    last.push_str(&form(
+                        &action,
+                        &cx.csrf,
+                        &named(submit_danger(l, "previews.remove"), &format!("#{}", p.pr_number)),
+                    ));
+                }
                 format!(
                     "<tr><td><a href=\"/apps/{}\">#{}</a></td><td class=\"mono\" dir=\"ltr\">{}</td>\
-                     <td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
+                     <td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}{last}</td></tr>",
                     p.preview_app_id,
                     p.pr_number,
                     esc(&p.host),

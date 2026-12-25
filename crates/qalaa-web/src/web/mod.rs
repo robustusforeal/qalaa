@@ -11,6 +11,7 @@ mod apps;
 mod audit_export;
 mod auth;
 mod autorollback;
+mod backup_edit;
 mod backup_worker;
 mod backups;
 mod build_worker;
@@ -95,6 +96,7 @@ pub use appearance::load as load_appearance;
 pub use auth::reset_second_factor;
 pub use common::parent_page;
 pub use ctx::{Authed, Ctx, Side, cookie, origin_ok, pick_ip};
+pub use deploy::reconcile_interrupted;
 pub use healthz::probe as healthcheck;
 pub use state::{AppState, Config};
 
@@ -178,6 +180,10 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
         .route("/apps/{id}/previews", get(previews::get))
         .route(
+            "/apps/{id}/previews/{number}/remove",
+            post(previews::remove_post),
+        )
+        .route(
             "/apps/{id}/previews/settings",
             post(previews::settings_post),
         )
@@ -187,6 +193,15 @@ pub fn routes() -> Router<AppState> {
             get(backups::storage_get).post(backups::storage_post),
         )
         .route("/backups/targets", post(backups::add_post))
+        .route(
+            "/backups/targets/{id}/edit",
+            get(backup_edit::get).post(backup_edit::post),
+        )
+        .route("/backups/targets/{id}/pause", post(backup_edit::pause_post))
+        .route(
+            "/backups/targets/{id}/resume",
+            post(backup_edit::resume_post),
+        )
         .route("/backups/targets/{id}/run", post(backups::run_post))
         .route("/backups/targets/{id}/drill", post(backups::drill_post))
         .route("/backups/targets/{id}/remove", post(backups::remove_post))
@@ -473,9 +488,15 @@ pub fn app(state: AppState) -> Router {
 }
 
 pub use domain_recheck::Recheck as DomainRecheck;
+/// One pass over the previews whose removal did not finish. The build worker starts the
+/// loop that repeats it.
+pub async fn remove_closing_previews(state: &AppState) {
+    previews::remove_closing(state).await;
+}
 
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
+    tokio::spawn(previews::retry_removals(state.clone()));
     build_worker::start(state).await
 }
 
@@ -511,6 +532,7 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
             "{stale} terminal session(s) were interrupted by the last stop and are closed"
         );
     }
+    autorollback::resume(&state).await?;
     tokio::spawn(domain_recheck::run(state.clone()));
     monitor_worker::start(state);
     Ok(())
