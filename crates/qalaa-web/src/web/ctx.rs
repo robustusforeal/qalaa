@@ -14,8 +14,8 @@ use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store::{self, SessionInfo};
 
 use super::actions;
-use super::common::{audit, who};
-use super::html::{esc, page};
+use super::common::{audit, parent_page, who};
+use super::html::{BACK, esc, page};
 use super::state::AppState;
 
 pub const SESSION_COOKIE: &str = "qalaa_session";
@@ -427,7 +427,13 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         ip,
         side,
     });
-    let mut resp = next.run(req).await;
+    let posted = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    let mut resp = if posted {
+        let back = parent_page(req.uri().path());
+        BACK.scope(back, next.run(req)).await
+    } else {
+        next.run(req).await
+    };
     if new_csrf_cookie {
         add_cookie(
             &mut resp,

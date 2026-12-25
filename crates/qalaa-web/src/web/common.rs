@@ -45,6 +45,28 @@ pub fn who(a: &Authed) -> Option<(Uuid, Role)> {
     Some((a.info.user_id, a.info.role))
 }
 
+/// The page that holds the form a post to `path` came from. Every answer is a page that a GET
+/// can reach.
+pub fn parent_page(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let keep = match parts.as_slice() {
+        ["servers", "new" | "key" | "confirm", ..] => return "/servers/new".to_owned(),
+        ["servers", _, "remove" | "builder"] | ["logout"] | ["demo", ..] => return "/".to_owned(),
+        ["backups", "files", _, "restore"] => 4,
+        ["servers", _, _, ..] | ["users", _, "apps"] => 3,
+        [
+            "apps" | "stacks" | "settings" | "monitoring" | "integrations" | "invite" | "2fa",
+            _,
+            ..,
+        ]
+        | ["backups", "audit" | "storage", ..]
+        | ["databases", "new"]
+        | ["logs", "search"] => 2,
+        _ => 1,
+    };
+    format!("/{}", parts[..keep.min(parts.len())].join("/"))
+}
+
 pub fn internal(locale: Locale) -> Response {
     page(
         locale,

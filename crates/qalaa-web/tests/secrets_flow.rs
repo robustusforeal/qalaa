@@ -273,3 +273,40 @@ async fn bad_names_are_refused_and_a_rollback_needs_a_saved_digest() {
         "an unknown deployment is not a target"
     );
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_refused_app_page_form_comes_back_with_what_was_typed() {
+    let (st, app) = setup().await;
+    for (path, form, kept, field) in [
+        (
+            "jobs",
+            "name=nightly&cron=not-a-cron&timezone=UTC&command=echo+hi",
+            [
+                "value=\"nightly\"",
+                "value=\"not-a-cron\"",
+                ">echo hi</textarea>",
+            ],
+            "cron-err",
+        ),
+        (
+            "volumes",
+            "name=data&path=relative",
+            ["value=\"data\"", "value=\"relative\"", "name=\"path\""],
+            "path-err",
+        ),
+        (
+            "domains",
+            "host=10.0.0.1",
+            ["value=\"10.0.0.1\"", "name=\"host\"", "maxlength=\"253\""],
+            "host-err",
+        ),
+    ] {
+        let (s, html) = send(&st, Role::Admin, post(&format!("/apps/{app}/{path}"), form)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {html}");
+        for text in kept {
+            assert!(html.contains(text), "{path} lost {text}: {html}");
+        }
+        assert!(html.contains(field), "{path}: {html}");
+    }
+}

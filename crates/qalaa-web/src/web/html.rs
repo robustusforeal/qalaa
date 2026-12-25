@@ -137,6 +137,11 @@ pub fn page_html(
     )
 }
 
+tokio::task_local! {
+    /// The page a post came from: every refusal page rendered for it links back there.
+    pub static BACK: String;
+}
+
 /// A full page. `nav` is pre-built HTML (already escaped) or empty.
 pub fn page(
     locale: Locale,
@@ -145,7 +150,20 @@ pub fn page(
     nav: &str,
     body: &str,
 ) -> Response {
-    let html = page_html(&super::appearance::current(), locale, title_key, nav, body);
+    let back = BACK
+        .try_with(Clone::clone)
+        .ok()
+        .filter(|_| title_key == "error.title")
+        .map(|to| {
+            format!(
+                "<p><a href=\"{}\">{}</a></p>",
+                esc(&to),
+                esc(&t(locale, "error.back"))
+            )
+        })
+        .unwrap_or_default();
+    let body = format!("{body}{back}");
+    let html = page_html(&super::appearance::current(), locale, title_key, nav, &body);
     let mut r = (status, html).into_response();
     if nav.starts_with(SIDE_MARK) {
         // The sidebar script is a file of ours; the default policy allows no script at all.

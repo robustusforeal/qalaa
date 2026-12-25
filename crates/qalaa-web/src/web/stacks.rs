@@ -122,12 +122,16 @@ pub(super) fn parse_route(
 }
 
 /// The two extra fields of the add-domain form for a stack: which service, and its port.
-pub(super) fn route_fields(l: Locale, row: &StackRow) -> String {
+pub(super) fn route_fields(l: Locale, row: &StackRow, service: &str, port: &str) -> String {
+    let port = if port.is_empty() { "80" } else { port };
     let options: String = stack::check(&row.compose, &row.name)
         .map(|c| c.services)
         .unwrap_or_default()
         .iter()
-        .map(|s| format!("<option value=\"{0}\">{0}</option>", esc(s)))
+        .map(|s| {
+            let chosen = if s == service { " selected" } else { "" };
+            format!("<option value=\"{0}\"{chosen}>{0}</option>", esc(s))
+        })
         .collect();
     format!(
         "<p><label>{}<br><select name=\"service\" required>{options}</select></label></p>{}",
@@ -137,7 +141,7 @@ pub(super) fn route_fields(l: Locale, row: &StackRow) -> String {
             "stacks.field.port",
             "port",
             "number",
-            "80",
+            port,
             "required min=\"1\" max=\"65535\""
         ),
     )

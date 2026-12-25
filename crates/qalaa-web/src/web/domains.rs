@@ -36,7 +36,7 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::dns;
 use super::html::{
-    alert, anchored, empty_section, esc, field, form, form_l, page, redirect, submit,
+    alert, anchored, empty_section, esc, field, field_err, form, form_l, page, redirect, submit,
     submit_danger, textarea,
 };
 use super::proxy_mode;
@@ -228,7 +228,7 @@ pub(super) async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRe
 
 // ---- handlers --------------------------------------------------------------
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct AddForm {
     host: String,
     /// A checkbox: present ("on") when ticked.
@@ -255,6 +255,58 @@ async fn verify(st: &AppState, app: Uuid, d: &DomainRow, server: &ServerRecord) 
     }
 }
 
+/// The new-domain form, filled with `v`. A stack also asks which of its services the domain
+/// goes to.
+async fn add_form(
+    st: &AppState,
+    cx: &Ctx,
+    app: Uuid,
+    offer_record: bool,
+    v: &AddForm,
+    error: Option<&str>,
+) -> String {
+    let l = cx.locale;
+    let stack_fields = match stack_store::get(&st.pool, app).await {
+        Ok(Some(row)) => super::stacks::route_fields(l, &row, &v.service, &v.port),
+        _ => String::new(),
+    };
+    let inner = format!(
+        "{}{stack_fields}{}{}",
+        field_err(
+            l,
+            "domains.field.host",
+            "host",
+            "text",
+            &v.host,
+            "required maxlength=\"253\" dir=\"ltr\"",
+            error.filter(|k| k.starts_with("domains")),
+        ),
+        if offer_record {
+            checkbox(l, "create_record", "dns.checkbox")
+        } else {
+            String::new()
+        },
+        submit(l, "domains.add"),
+    );
+    form_l(l, &format!("/apps/{app}/domains"), &cx.csrf, &inner)
+}
+
+/// A refused new domain: the reason and the form again with what was typed.
+async fn refused_add(
+    st: &AppState,
+    cx: &Ctx,
+    status: StatusCode,
+    app: Uuid,
+    v: &AddForm,
+    key: &str,
+) -> Response {
+    let l = cx.locale;
+    let (offer_record, _) = dns_offers(st, cx, app).await;
+    let form = add_form(st, cx, app, offer_record, v, Some(key)).await;
+    let body = format!("{}{form}", alert(l, key));
+    page(l, status, "error.title", &nav(cx), &body)
+}
+
 pub async fn add_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -268,7 +320,7 @@ pub async fn add_post(
     };
     let host = match Hostname::parse(f.host.trim()) {
         Ok(h) => h,
-        Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+        Err(k) => return refused_add(&st, &cx, StatusCode::UNPROCESSABLE_ENTITY, id, &f, k).await,
     };
     let wants_record = !f.create_record.is_empty();
     if wants_record && a.info.scope.is_limited() {
@@ -282,7 +334,9 @@ pub async fn add_post(
     let route = match stack_store::get(&st.pool, id).await {
         Ok(Some(row)) => match super::stacks::parse_route(&row, &f.service, &f.port) {
             Ok(r) => Some(r),
-            Err(k) => return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, k),
+            Err(k) => {
+                return refused_add(&st, &cx, StatusCode::UNPROCESSABLE_ENTITY, id, &f, k).await;
+            }
         },
         Ok(None) => None,
         Err(e) => {
@@ -294,7 +348,9 @@ pub async fn add_post(
     match proxy_store::add_domain(&st.pool, did, id, host.as_str()).await {
         Ok(AddDomain::Added) => {}
         Ok(AddDomain::Duplicate) => {
-            return refused(&cx, StatusCode::CONFLICT, "domains.invalid.duplicate");
+            let status = StatusCode::CONFLICT;
+            let key = "domains.invalid.duplicate";
+            return refused_add(&st, &cx, status, id, &f, key).await;
         }
         Err(e) => {
             tracing::error!("add domain failed: {e}");
@@ -1241,31 +1297,10 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         )
     };
     let add = if can_manage {
-        // A stack also asks which of its services the domain goes to.
-        let stack_fields = match stack_store::get(&st.pool, app.id).await {
-            Ok(Some(row)) => super::stacks::route_fields(l, &row),
-            _ => String::new(),
-        };
-        let inner = format!(
-            "{}{stack_fields}{}{}",
-            field(
-                l,
-                "domains.field.host",
-                "host",
-                "text",
-                "",
-                "required maxlength=\"253\" dir=\"ltr\""
-            ),
-            if offer_record {
-                checkbox(l, "create_record", "dns.checkbox")
-            } else {
-                String::new()
-            },
-            submit(l, "domains.add"),
-        );
+        let typed = AddForm::default();
         anchored(
             "add-domain",
-            &form_l(l, &format!("/apps/{}/domains", app.id), &cx.csrf, &inner),
+            &add_form(st, cx, app.id, offer_record, &typed, None).await,
         )
     } else {
         String::new()

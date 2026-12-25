@@ -12,7 +12,7 @@ use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::i18n::Locale;
 use qalaa_core::role::Role;
 use qalaa_core::store::{SessionInfo, Stage};
-use qalaa_web::web::{AppState, Authed, Config, Ctx, app, routes};
+use qalaa_web::web::{AppState, Authed, Config, Ctx, app, parent_page, routes};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -153,6 +153,23 @@ fn post_paths(src: &str, func: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Every path `fn routes` serves with GET.
+fn get_paths(src: &str) -> Vec<String> {
+    let body = &src[src.find("pub fn routes()").expect("routes")..];
+    let body = &body[..body.find("\n}").expect("end of the function")];
+    body.split(".route(")
+        .skip(1)
+        .filter_map(|call| {
+            let (_, rest) = call.split_once('"')?;
+            let (path, handlers) = rest.split_once('"')?;
+            handlers
+                .match_indices("get(")
+                .any(|(i, _)| !handlers[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .then(|| path.to_owned())
+        })
+        .collect()
 }
 
 /// `/apps/{id}/deploy` to `/apps/x/deploy`.
@@ -862,4 +879,23 @@ async fn a_refused_post_is_a_translated_page_with_a_way_on() {
     let (s, html) = page_of(req).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert!(html.contains("dir=\"rtl\"") && !html.contains("evil.example"));
+}
+
+#[test]
+fn every_post_has_a_page_to_go_back_to() {
+    let paths = post_paths(PANEL_SRC, "routes");
+    let gets = get_paths(PANEL_SRC);
+    let fits = |pattern: &str, path: &str| {
+        let (a, b): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
+        a.len() == b.len()
+            && a.iter()
+                .zip(&b)
+                .all(|(p, s)| p == s || (p.starts_with('{') && !s.is_empty()))
+    };
+    let lost: Vec<_> = paths
+        .iter()
+        .map(|p| (p, parent_page(&concrete(p))))
+        .filter(|(_, back)| !gets.iter().any(|g| fits(g, back)))
+        .collect();
+    assert!(lost.is_empty(), "{lost:?}");
 }
