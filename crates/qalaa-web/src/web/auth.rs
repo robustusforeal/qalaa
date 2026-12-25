@@ -732,7 +732,9 @@ fn enrol_page(
     )
 }
 
-/// Generates a fresh pending secret, stores it encrypted, and renders the page.
+/// Renders the enrolment page. A pending secret is shown again, so a mistyped code or a reload
+/// does not invalidate the QR code already scanned. A new one is made only when there is none
+/// (a reset clears it) or the stored one cannot be opened.
 async fn start_enrolment(
     st: &AppState,
     cx: &Ctx,
@@ -741,22 +743,35 @@ async fn start_enrolment(
     status: StatusCode,
     err: Option<&str>,
 ) -> Response {
-    let secret = match totp::new_secret() {
-        Ok(s) => s,
-        Err(_) => return internal(cx.locale),
-    };
-    let sealed = match st.vault.seal(&secret, user.as_bytes()) {
-        Ok(s) => s,
-        Err(_) => return internal(cx.locale),
-    };
-    match store::put_pending_totp(&st.pool, user, &sealed).await {
-        Ok(true) => {}
-        Ok(false) => return redirect("/"),
+    let pending = match store::find_user(&st.pool, user).await {
+        Ok(u) => u
+            .filter(|u| !u.totp_enrolled)
+            .and_then(|u| u.totp_secret_enc)
+            .and_then(|s| st.vault.open(&s, user.as_bytes()).ok()),
         Err(e) => {
-            tracing::error!("pending totp store failed: {e}");
+            tracing::error!("pending totp lookup failed: {e}");
             return internal(cx.locale);
         }
-    }
+    };
+    let secret = match pending {
+        Some(s) => s,
+        None => {
+            let Ok(secret) = totp::new_secret() else {
+                return internal(cx.locale);
+            };
+            let Ok(sealed) = st.vault.seal(&secret, user.as_bytes()) else {
+                return internal(cx.locale);
+            };
+            match store::put_pending_totp(&st.pool, user, &sealed).await {
+                Ok(true) => secret,
+                Ok(false) => return redirect("/"),
+                Err(e) => {
+                    tracing::error!("pending totp store failed: {e}");
+                    return internal(cx.locale);
+                }
+            }
+        }
+    };
     let Ok(url) = totp::otpauth_url(&secret, name) else {
         return internal(cx.locale);
     };

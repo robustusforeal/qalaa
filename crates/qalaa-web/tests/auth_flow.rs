@@ -480,6 +480,54 @@ async fn sign_in_and_logout_rows_record_the_client_address() {
     assert!(rows.iter().all(|r| r.1), "{rows:?}");
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_wrong_code_or_a_reload_keeps_the_same_enrolment_secret() {
+    let e = env().await;
+    let (owner, _) = make_user(&e, "owner1", Role::Owner).await;
+    store::create_invite(
+        &e.pool,
+        owner,
+        Role::Viewer,
+        &hash_token("enrol-me"),
+        3600.0,
+    )
+    .await
+    .unwrap();
+    let mut c = Client::new(&e.state);
+    c.get("/invite/enrol-me").await;
+    c.post(
+        "/invite/enrol-me",
+        &[
+            ("username", "phone1"),
+            ("password", pw()),
+            ("confirm", pw()),
+        ],
+    )
+    .await;
+    assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
+    let id = store::find_user_by_name(&e.pool, "phone1")
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let pending = || async {
+        let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
+        e.state
+            .vault
+            .open(&u.totp_secret_enc.unwrap(), id.as_bytes())
+            .unwrap()
+    };
+    let scanned = pending().await;
+    let wrong = c.post("/2fa/enrol", &[("code", "not-a-code")]).await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
+    assert_eq!(pending().await, scanned);
+    let code = totp::code_now(&scanned).unwrap();
+    let done = c.post("/2fa/enrol", &[("code", &code)]).await;
+    assert_eq!(done.status, StatusCode::OK);
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(
