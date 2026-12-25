@@ -793,6 +793,17 @@ pub async fn finish_backup(
 }
 
 /// After a stop, jobs that were running will never finish. Marks them failed.
+/// `(target, safety backup)` of every restore marked running. At start, before
+/// `fail_interrupted`, these are the ones the last stop cut off.
+pub async fn running_restores(pool: &PgPool) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT target_id, safety_backup_id FROM restores
+          WHERE status = 'running' AND safety_backup_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn fail_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let a = sqlx::query(
         "UPDATE backups SET status = 'failed', finished_at = now(), error_code = 'interrupted'

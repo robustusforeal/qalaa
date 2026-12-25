@@ -112,7 +112,8 @@ neither repeats an alert nor forgets how long a breach has lasted.
 
 Failed backups, restore drills and audit exports keep their own email path from phase 2b (one
 mail per target per 10 minutes). They now also go to the webhook, as `backup_failed`,
-`drill_failed` or `audit_export_failed` events with severity `critical`.
+`drill_failed` or `audit_export_failed` events with severity `critical`. A failed or interrupted
+restore sends `restore_failed` the same way, with no 10 minute limit on its mail.
 
 Known limits: an alert whose target disappears (a removed container) or whose rule is
 switched off while it is firing stays "firing" in the history. There is no maintenance

@@ -327,6 +327,7 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert) {
     let metric = match a.kind {
         Kind::BackupFailed => "backup_failed",
         Kind::DrillFailed => "drill_failed",
+        Kind::RestoreFailed => "restore_failed",
         Kind::AuditExportFailed => "audit_export_failed",
         Kind::Deploy
         | Kind::Rollback

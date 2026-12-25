@@ -602,6 +602,8 @@
   "backups.audit.col.pruned": "أُزيلت من قاعدة البيانات",
   "mail.subject.backup_failed": "فشل النسخ الاحتياطي",
   "mail.subject.drill_failed": "فشلت تجربة الاسترجاع",
+  "mail.subject.restore_failed": "فشلت الاستعادة، وقد يكون التطبيق متوقفًا",
+  "mail.field.safety_backup": "نسخة الأمان",
   "mail.subject.audit_export_failed": "فشل تصدير سجل التدقيق",
   "mail.field.metric": "المقياس",
   "mail.field.target": "الهدف",
