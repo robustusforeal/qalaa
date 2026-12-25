@@ -475,8 +475,20 @@ pub async fn announce_setup_token(
     }
     let token = qalaa_core::auth::token::new_token()?;
     qalaa_core::store::put_setup_token(pool, &qalaa_core::auth::token::hash_token(&token)).await?;
-    tracing::warn!(
-        "first run: open http://{bind}/setup and enter this one-time setup token: {token}"
-    );
+    tracing::warn!("{}", setup_message(bind, &token));
     Ok(())
+}
+
+// No ':' or '=' after the word "token": the log redaction would mask the token itself.
+fn setup_message(bind: &str, token: &str) -> String {
+    format!("first run: open http://{bind}/setup and enter this one-time setup token -> {token}")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_setup_token_survives_log_redaction() {
+        let line = super::setup_message("127.0.0.1:3000", "Ab3-token_Xy9");
+        assert_eq!(qalaa_core::logging::redact(&line), line);
+    }
 }

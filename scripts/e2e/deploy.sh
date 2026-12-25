@@ -36,7 +36,7 @@ cleanup() {
   if [ -z "$passed" ]; then
     echo "::error title=End to end deploy::failed, logs follow"
     echo "--- panel log ---"
-    sed 's/setup token: .*/setup token: [redacted]/' "$work/panel.log" 2>/dev/null || true
+    sed 's/setup token -> .*/setup token -> [redacted]/' "$work/panel.log" 2>/dev/null || true
     echo "--- app page: deploy history ---"
     sed -n 's/.*Deploy history<\/h2>//p' "$work/page" 2>/dev/null || true
     echo "--- docker logs $pg ---"
@@ -153,7 +153,7 @@ post() { # path, expected status, name=value...
 }
 
 step "first run: create the owner and the second factor"
-setup_token="$(sed -n 's/.*one-time setup token: \([^ ]*\).*/\1/p' "$work/panel.log" | tr -d '\033' | head -n 1)"
+setup_token="$(sed -n 's/.*one-time setup token -> \([^ ]*\).*/\1/p' "$work/panel.log" | tr -d '\033' | head -n 1)"
 [ -n "$setup_token" ] || fail "no setup token in the panel log"
 password="$(openssl rand -base64 24)"
 get /setup
