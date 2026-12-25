@@ -1062,7 +1062,21 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
     let bad = c.post("/recover", &[("token", "not-the-token")]).await;
     assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
-    let ok = c.post("/recover", &[("token", &token)]).await;
+    // The token alone, or with a wrong password, gives nothing and stays usable.
+    for form in [
+        vec![("token", token.as_str())],
+        vec![
+            ("token", token.as_str()),
+            ("password", "not-the-password-1"),
+        ],
+    ] {
+        let r = c.post("/recover", &form).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
+    }
+    let ok = c
+        .post("/recover", &[("token", &token), ("password", pw())])
+        .await;
     assert_eq!(ok.location(), "/2fa/enrol");
     assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
     let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
@@ -1080,7 +1094,10 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
     let mut again = Client::new(&e.state);
     again.get("/recover").await;
     assert_eq!(
-        again.post("/recover", &[("token", &token)]).await.status,
+        again
+            .post("/recover", &[("token", &token), ("password", pw())])
+            .await
+            .status,
         StatusCode::UNAUTHORIZED,
         "a token works once"
     );
@@ -1100,7 +1117,9 @@ async fn bad_recovery_tokens_from_one_client_do_not_block_the_real_one() {
         let bad = c.post("/recover", &[("token", "not-the-token")]).await;
         assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
     }
-    let ok = c.post("/recover", &[("token", &token)]).await;
+    let ok = c
+        .post("/recover", &[("token", &token), ("password", pw())])
+        .await;
     assert_eq!(ok.location(), "/2fa/enrol");
 }
 
@@ -1316,7 +1335,9 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
         .unwrap();
     c.get("/recover").await;
     assert_eq!(
-        c.post("/recover", &[("token", &token)]).await.status,
+        c.post("/recover", &[("token", &token), ("password", pw())])
+            .await
+            .status,
         StatusCode::UNAUTHORIZED
     );
     store::create_invite(&e.pool, boss, Role::Viewer, &hash_token("inv"), 3600.0)
@@ -1568,7 +1589,9 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
     let mut c = Client::new(&e.state);
     c.get("/recover").await;
     assert_eq!(
-        c.post("/recover", &[("token", &token)]).await.location(),
+        c.post("/recover", &[("token", &token), ("password", pw())])
+            .await
+            .location(),
         "/2fa/enrol"
     );
 

@@ -1075,6 +1075,21 @@ pub async fn redeem_password_reset(
     Ok(Some(user))
 }
 
+/// The account and password hash a still usable recovery token belongs to. Spends nothing.
+pub async fn enrol_token_account(
+    pool: &PgPool,
+    token_hash: &[u8],
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT u.id, u.password_hash FROM enrol_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now()
+           AND u.totp_enrolled_at IS NULL AND u.disabled_at IS NULL",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Single use, in one transaction: spends the recovery token and starts the enrol session
 /// `id_hash` for its user. If the session cannot be stored the token stays unspent. The user
 /// whose token this is, or `None` if it is unknown, used, expired or the account has a factor.

@@ -381,12 +381,15 @@ pub async fn reset_second_factor(pool: &sqlx::PgPool, username: &str) -> Result<
 #[derive(Deserialize)]
 pub struct RecoverForm {
     token: String,
+    /// Empty for accounts that sign in through the company provider and have no password.
+    #[serde(default)]
+    password: String,
 }
 
 fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "<p>{}</p>{}{}{}",
+        "<p>{}</p>{}{}{}{}",
         esc(&t(l, "account_recover.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field_err(
@@ -397,6 +400,14 @@ fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Respon
             "",
             "required autocomplete=\"off\"",
             err_if(error_key, &["account_recover.bad_token"])
+        ),
+        field(
+            l,
+            "account_recover.password",
+            "password",
+            "password",
+            "",
+            "autocomplete=\"current-password\""
         ),
         submit(l, "account_recover.submit"),
     );
@@ -414,7 +425,8 @@ pub async fn recover_get(Extension(cx): Extension<Ctx>) -> Response {
 }
 
 /// Trades a one-time recovery token for an enrol-stage session, the same session the setup
-/// token and an invite start. It never signs anyone in: the user still enrols a new factor.
+/// token and an invite start. An account with a password must also give it, so a leaked
+/// token alone does not take the account over once a new factor is enrolled.
 pub async fn recover_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -433,14 +445,44 @@ pub async fn recover_post(
         st.ip_limiter.refund(&ik);
         return internal(cx.locale);
     };
+    let token_hash = hash_token(f.token.trim());
+    match store::enrol_token_account(&st.pool, &token_hash).await {
+        // Provider-only accounts store '!', which no password matches.
+        Ok(Some((user, hash))) if hash != "!" => {
+            // Only a token holder reaches this key, so strangers cannot block a recovery.
+            let uk = format!("recover:{user}");
+            if st.account_limiter.try_acquire(&uk, Instant::now()) != Acquire::Allowed {
+                return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
+            }
+            if !password::verify(&f.password, &hash) {
+                audit(
+                    &st,
+                    None,
+                    actions::RECOVER_ENROL,
+                    "users",
+                    Outcome::Failure,
+                    serde_json::json!({ "user": user.to_string() }),
+                )
+                .await;
+                return recover_page(
+                    &cx,
+                    StatusCode::UNAUTHORIZED,
+                    Some("account_recover.bad_token"),
+                );
+            }
+            st.account_limiter.refund(&uk);
+        }
+        // An unknown token is refused below, by the redemption itself.
+        Ok(_) => {}
+        Err(e) => {
+            st.ip_limiter.refund(&ik);
+            tracing::error!("recovery token lookup failed: {e}");
+            return internal(cx.locale);
+        }
+    }
     // Token and session are stored together: a failed insert leaves the token unspent.
-    let redeemed = store::redeem_enrol_token(
-        &st.pool,
-        &hash_token(f.token.trim()),
-        &hash_token(&id_token),
-        &csrf,
-    )
-    .await;
+    let redeemed =
+        store::redeem_enrol_token(&st.pool, &token_hash, &hash_token(&id_token), &csrf).await;
     match redeemed {
         Ok(Some(id)) => {
             st.ip_limiter.refund(&ik);
