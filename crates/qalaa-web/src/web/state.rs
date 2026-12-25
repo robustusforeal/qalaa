@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -216,6 +217,13 @@ impl Drop for PreviewSlot {
 }
 
 impl AppState {
+    /// Seconds since the monitor last finished a reading; `None` where it does not run.
+    pub fn monitor_age(&self, now: i64) -> Option<i64> {
+        Some(self.monitor_seen.load(Ordering::Relaxed))
+            .filter(|seen| *seen > 0)
+            .map(|seen| (now - seen).max(0))
+    }
+
     /// `None` while another preview runs on this builder.
     pub fn try_preview(&self, builder: Uuid) -> Option<PreviewSlot> {
         let free = self
@@ -308,6 +316,8 @@ pub struct AppState {
     pub alerts: Arc<Alerts>,
     /// Wakes the sender of queued alert notifications.
     pub alert_sender: Arc<tokio::sync::Notify>,
+    /// When the monitor last finished a reading (unix seconds); 0 where it does not run.
+    pub monitor_seen: Arc<AtomicI64>,
     /// Failed webhook attempts per client address. A verified delivery gives its slot back.
     pub hook_limiter: Arc<FailureLimiter>,
     /// Failed API bearer attempts per client address. A verified token gives its slot back.
@@ -353,6 +363,7 @@ impl AppState {
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
             alert_sender: Arc::default(),
+            monitor_seen: Arc::default(),
             alerts: Arc::new(Alerts::disabled()),
             hook_limiter: Arc::new(FailureLimiter::new(10, window)),
             api_limiter: Arc::new(FailureLimiter::new(20, window)),

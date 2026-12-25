@@ -626,6 +626,7 @@ pub async fn panel_counts(pool: &PgPool) -> Result<super::prom::PanelCounts, sql
     .fetch_one(pool)
     .await?;
     Ok(super::prom::PanelCounts {
+        monitor_age_secs: None,
         deployments,
         deliveries,
         backup_age_secs,

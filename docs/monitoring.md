@@ -123,6 +123,10 @@ Known limits: an alert whose target disappears (a removed container) or whose ru
 switched off while it is firing stays "firing" in the history. There is no maintenance
 window yet.
 
+If no reading of any server finishes for five minutes, the Monitoring page says so, and
+`GET /metrics` gives the age as `qalaa_monitor_last_round_age_seconds`. A round that panics does
+not end the loop. `/healthz` does not look at the monitor.
+
 ## Channels
 
 **Email** uses the existing settings (`QALAA_SMTP_URL`, `QALAA_ALERT_TO`, ...). A monitoring

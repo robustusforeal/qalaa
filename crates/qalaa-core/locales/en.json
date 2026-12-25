@@ -649,6 +649,7 @@
   "monitoring.title": "Monitoring",
   "monitoring.rules": "Alert rules",
   "monitoring.history": "Alert history",
+  "monitoring.stalled": "Monitoring has not finished a check for more than 5 minutes, so alerts may not be sent. The panel log says why.",
   "monitoring.firing.none": "No alert is firing",
   "monitoring.firing.some": "Alerts firing now",
   "monitoring.no_servers": "No servers yet",

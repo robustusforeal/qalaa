@@ -649,6 +649,7 @@
   "monitoring.title": "المراقبة",
   "monitoring.rules": "قواعد التنبيه",
   "monitoring.history": "سجل التنبيهات",
+  "monitoring.stalled": "لم تُكمل المراقبة أي فحص منذ أكثر من 5 دقائق، فقد لا تُرسل التنبيهات. سجل اللوحة يوضح السبب.",
   "monitoring.firing.none": "لا يوجد تنبيه قائم",
   "monitoring.firing.some": "تنبيهات قائمة الآن",
   "monitoring.no_servers": "لا توجد خوادم بعد",

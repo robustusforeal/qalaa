@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -47,6 +48,8 @@ fn now_secs() -> i64 {
 
 /// Starts the loop. Call once, after migrations.
 pub fn start(st: AppState) {
+    // Counted from the start, so a monitor that never finishes a reading shows too.
+    st.monitor_seen.store(now_secs(), Ordering::Relaxed);
     tokio::spawn(worker(st));
 }
 
@@ -57,7 +60,11 @@ async fn worker(st: AppState) {
     let busy = InFlight::default();
     loop {
         tick.tick().await;
-        round(&st, &busy).await;
+        let (state, held) = (st.clone(), busy.clone());
+        // In its own task, so a panic ends this round and not the loop.
+        if let Err(e) = tokio::spawn(async move { round(&state, &held).await }).await {
+            tracing::error!("monitoring: a round failed: {e}");
+        }
         let now = now_secs();
         if now - last_prune >= PRUNE_EVERY_SECS {
             last_prune = now;
@@ -290,6 +297,9 @@ async fn round(st: &AppState, busy: &InFlight) {
         Ok(e) => e,
         Err(e) => return tracing::error!("monitoring: health settings not read: {e}"),
     };
+    if servers.is_empty() {
+        st.monitor_seen.store(now_secs(), Ordering::Relaxed);
+    }
     let now = now_secs();
     dispatch(servers, busy, |server| {
         let probes = probes_for(&apps, server.id, &expectations);
@@ -354,6 +364,7 @@ async fn watch_server(
     if let Err(e) = check_rules(&st, &obs, now).await {
         tracing::error!("monitoring: rules not checked, the next sample tries again: {e}");
     }
+    st.monitor_seen.store(now_secs(), Ordering::Relaxed);
 }
 
 /// Turns samples into what rules can watch. `lowest` is the lowest restart count each
