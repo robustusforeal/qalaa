@@ -50,6 +50,8 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `2fa.enrol` | A user enrolled a second factor. |
 | `user.invite` | An invitation was created. |
 | `user.invite_accept` | An invitation was accepted. |
+| `2fa.replace` | A user moved to a new authenticator, or was refused. |
+| `2fa.recovery_codes` | A user made new recovery codes, or was refused. |
 | `user.invite_revoke` | The Owner cancelled an unused invitation. |
 | `invite.mail_sent` | The invitation mail was sent. |
 | `invite.mail_failed` | The invitation mail could not be sent. |

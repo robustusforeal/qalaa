@@ -695,8 +695,10 @@ fn qr_svg(url: &str) -> String {
         .unwrap_or_default()
 }
 
-fn enrol_page(
+pub(super) fn enrol_page(
     cx: &Ctx,
+    action: &str,
+    hidden: &str,
     status: StatusCode,
     secret_b32: &str,
     url: &str,
@@ -704,7 +706,7 @@ fn enrol_page(
 ) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><div dir=\"ltr\" style=\"max-width:14rem;background:#fff;padding:.5rem\">{qr}</div><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
+        "{hidden}<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><div dir=\"ltr\" style=\"max-width:14rem;background:#fff;padding:.5rem\">{qr}</div><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
         intro = esc(&t(l, "enrol.intro")),
         sl = esc(&t(l, "enrol.secret")),
         secret = esc(secret_b32),
@@ -728,7 +730,7 @@ fn enrol_page(
         status,
         "enrol.title",
         &nav(cx),
-        &form("/2fa/enrol", &cx.csrf, &inner),
+        &form(action, &cx.csrf, &inner),
     )
 }
 
@@ -775,7 +777,15 @@ async fn start_enrolment(
     let Ok(url) = totp::otpauth_url(&secret, name) else {
         return internal(cx.locale);
     };
-    enrol_page(cx, status, &totp::secret_base32(&secret), &url, err)
+    enrol_page(
+        cx,
+        "/2fa/enrol",
+        "",
+        status,
+        &totp::secret_base32(&secret),
+        &url,
+        err,
+    )
 }
 
 pub async fn enrol_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
@@ -877,7 +887,7 @@ pub async fn enrol_post(
     with_cookies(recovery_page(cx.locale, &codes), &[cookie])
 }
 
-fn recovery_page(l: Locale, codes: &[String]) -> Response {
+pub(super) fn recovery_page(l: Locale, codes: &[String]) -> Response {
     let items: String = codes
         .iter()
         .map(|c| format!("<li><code dir=\"ltr\">{}</code></li>", esc(c)))
