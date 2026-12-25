@@ -234,7 +234,15 @@ fn event_name(l: Locale, e: &str) -> String {
     t(l, &format!("hooks.event.{e}"))
 }
 
-fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView]) -> String {
+/// An edit that was refused: its form stays open with what was typed and why.
+struct Refused<'a> {
+    id: Uuid,
+    url: &'a str,
+    events: Vec<String>,
+    error: &'a str,
+}
+
+fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView], refused: Option<&Refused>) -> String {
     if hooks.is_empty() {
         return format!("<p>{}</p>", esc(&t(l, "hooks.none")));
     }
@@ -248,7 +256,7 @@ fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView]) -> String {
                 esc(&t(l, "hooks.test"))
             ),
         );
-        let edit = edit_form(l, cx, h);
+        let edit = edit_form(l, cx, h, refused.filter(|r| r.id == h.id));
         let names: Vec<String> = h.events.iter().map(|e| esc(&event_name(l, e))).collect();
         out.push_str(&format!(
             "<li><code dir=\"ltr\">{}</code>: {}{test}{edit}{}</li>",
@@ -286,17 +294,25 @@ fn event_boxes(l: Locale, chosen: &[String]) -> String {
 }
 
 /// The stored address is never shown in full, so an empty field keeps it.
-fn edit_form(l: Locale, cx: &Ctx, h: &HookView) -> String {
+fn edit_form(l: Locale, cx: &Ctx, h: &HookView, refused: Option<&Refused>) -> String {
     let inner = format!(
-        "<p><label>{}<br><input type=\"url\" name=\"url\" autocomplete=\"off\" placeholder=\"https://\"></label></p>\
-         <fieldset><legend>{}</legend>{}</fieldset><p><button type=\"submit\">{}</button></p>",
-        esc(&t(l, "hooks.edit.url")),
+        "{}<fieldset><legend>{}</legend>{}</fieldset><p><button type=\"submit\">{}</button></p>",
+        field_err(
+            l,
+            "hooks.edit.url",
+            "url",
+            "url",
+            refused.map_or("", |r| r.url),
+            "autocomplete=\"off\" placeholder=\"https://\"",
+            err_if(refused.map(|r| r.error), &URL_ERRORS)
+        ),
         esc(&t(l, "hooks.events")),
-        event_boxes(l, &h.events),
+        event_boxes(l, refused.map_or(&h.events, |r| &r.events)),
         esc(&t(l, "hooks.edit.save")),
     );
     format!(
-        "<details><summary>{}</summary>{}</details>",
+        "<details{}><summary>{}</summary>{}</details>",
+        if refused.is_some() { " open" } else { "" },
         esc(&t(l, "hooks.edit")),
         form(
             &format!("/integrations/webhooks/{}/edit", h.id),
@@ -375,6 +391,16 @@ fn deliveries_block(l: Locale, cx: &Ctx, rows: &[DeliveryRow]) -> String {
 }
 
 async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error: Option<&str>) -> Response {
+    render_page(st, cx, status, error, None).await
+}
+
+async fn render_page(
+    st: &AppState,
+    cx: &Ctx,
+    status: StatusCode,
+    error: Option<&str>,
+    refused: Option<Refused<'_>>,
+) -> Response {
     let l = cx.locale;
     let loaded = tokio::try_join!(
         outgoing::list(&st.pool),
@@ -389,10 +415,13 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error: Option<&str>
     };
     let body = format!(
         "{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}",
-        error.map(|k| alert(l, k)).unwrap_or_default(),
+        error
+            .or(refused.as_ref().map(|r| r.error))
+            .map(|k| alert(l, k))
+            .unwrap_or_default(),
         esc(&t(l, "hooks.intro")),
         esc(&t(l, "hooks.list")),
-        hooks_block(l, cx, &hooks),
+        hooks_block(l, cx, &hooks, refused.as_ref()),
         esc(&t(l, "hooks.new")),
         add_form(l, cx, error),
         esc(&t(l, "hooks.history")),
@@ -491,13 +520,20 @@ pub async fn edit_post(
         .map(|(_, v)| v.as_str())
         .collect();
     let unproc = StatusCode::UNPROCESSABLE_ENTITY;
+    let refused = |error| Refused {
+        id,
+        url: url.unwrap_or_default(),
+        events: chosen.iter().map(|c| (*c).to_owned()).collect(),
+        error,
+    };
     let Some(events) = outgoing::parse_events(&chosen) else {
-        return render(&st, &cx, unproc, Some("hooks.invalid.events")).await;
+        let r = refused("hooks.invalid.events");
+        return render_page(&st, &cx, unproc, None, Some(r)).await;
     };
     if let Some(url) = url
         && let Err(e) = check(url, &SystemResolver).await
     {
-        return render(&st, &cx, unproc, Some(e.key())).await;
+        return render_page(&st, &cx, unproc, None, Some(refused(e.key()))).await;
     }
     match outgoing::update(&st.pool, id, url, &events).await {
         Ok(true) => {}

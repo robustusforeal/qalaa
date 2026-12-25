@@ -232,6 +232,11 @@ async fn deleting_a_webhook_removes_its_history_and_the_count_is_capped() {
         (kept.url.as_str(), kept.secret.as_slice()),
         ("https://hooks.example.com/x", &b"k"[..])
     );
+    sqlx::query("UPDATE webhook_deliveries SET status = 'ok' WHERE id = $1")
+        .bind(d)
+        .execute(&pool)
+        .await
+        .unwrap();
     let new = "https://hooks.example.com/new";
     assert!(o::update(&pool, hook, Some(new), &down).await.unwrap());
     assert_eq!(
@@ -240,7 +245,11 @@ async fn deleting_a_webhook_removes_its_history_and_the_count_is_capped() {
     );
     assert!(!o::update(&pool, Uuid::new_v4(), None, &down).await.unwrap());
     let rows = o::list_deliveries(&pool, 1000).await.unwrap();
-    assert!(rows.iter().any(|r| r.id == d));
+    let sent = rows.iter().find(|r| r.id == d).unwrap();
+    assert_eq!(
+        sent.url, "https://hooks.example.com/x",
+        "where it really went"
+    );
     assert!(o::delete(&pool, hook).await.unwrap());
     assert!(!o::delete(&pool, hook).await.unwrap(), "already gone");
     let rows = o::list_deliveries(&pool, 1000).await.unwrap();

@@ -61,7 +61,8 @@ delivery twice.
 
 **Send a test** posts one delivery with the event `webhook.test`, signed like any other, and it
 shows in the history. **Edit** changes the events and, if you type one, the address. The secret
-and the history are kept.
+and the history are kept. Deliveries already finished keep showing the address they went to; one
+still waiting for a retry goes to the new address.
 
 ## Delivery
 
@@ -90,7 +91,7 @@ address never delays a deploy, a backup or a page.
 
 - Plain `http` addresses, and private or loopback addresses, are refused. There is no setting to
   allow them: the panel is the one that connects, so this stays a hard rule.
-- No pausing a webhook, no editing its events or address: remove it and add it again.
+- No pausing a webhook: remove it and add it again.
 - No per-app filter: an event is sent for every app and server.
 - A receiver can get one delivery twice if the panel stops between its answer and the record of
   it: deduplicate on `X-Qalaa-Delivery`.
