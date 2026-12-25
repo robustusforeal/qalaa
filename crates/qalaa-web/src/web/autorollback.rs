@@ -6,6 +6,7 @@
 //! lives in memory: a panel restart during the window ends it, and the deploy stays as it is.
 //! A rollback is never watched itself, so two bad versions cannot bounce each other.
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use axum::Form;
@@ -18,9 +19,11 @@ use qalaa_core::auth::policy::Action;
 use qalaa_core::autorollback::{self, Verdict, Watch};
 use qalaa_core::autorollback_store as store_of;
 use qalaa_core::deploy::Digest;
+use qalaa_core::deploy_flow;
 use qalaa_core::i18n::t;
 use qalaa_core::monitor::Entity;
 use qalaa_core::monitor::store as mstore;
+use qalaa_core::runtime::Runtime;
 use qalaa_core::store;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -31,10 +34,14 @@ use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::{Job, refused, run_job};
 use super::html::{alert, esc, field, form, redirect, submit};
+use super::servers::docker_of;
 use super::state::AppState;
 
 /// How often the watch looks at the probes.
 const TICK: Duration = Duration::from_secs(15);
+/// What is kept of a bad version's output, and the longest its read may delay the rollback.
+const LOG_TAIL: u32 = 200;
+const LOG_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---- the section on the app page -----------------------------------------------------
 
@@ -233,6 +240,25 @@ async fn probes_since(st: &AppState, app: Uuid, secs: u64) -> Result<Vec<f64>, s
         .unwrap_or_default())
 }
 
+/// The redacted last lines of the bad container. None when they cannot be read in time: a
+/// failed read never holds the rollback back.
+async fn last_lines<E: std::fmt::Display>(
+    read: impl Future<Output = Result<String, E>>,
+    env: &[(String, String)],
+) -> Option<String> {
+    match tokio::time::timeout(LOG_TIMEOUT, read).await {
+        Ok(Ok(logs)) => Some(deploy_flow::redact(&logs, env)),
+        Ok(Err(e)) => {
+            tracing::warn!("auto rollback: logs of the bad container not read: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("auto rollback: reading the logs of the bad container timed out");
+            None
+        }
+    }
+}
+
 async fn roll_back(
     st: &AppState,
     app: AppRecord,
@@ -297,7 +323,25 @@ async fn roll_back(
                 detail,
             )
             .await;
-            let env = apps::open_env(&st.vault, app.id, &app.env_enc).unwrap_or_default();
+            let env = apps::open_env(&st.vault, app.id, &app.env_enc);
+            // The rollback removes the bad container, and with it the only trace of why it
+            // failed. Without the env the secrets in its output cannot be blanked, so then
+            // nothing is kept.
+            match &env {
+                Ok(env) => {
+                    let docker = docker_of(&server);
+                    if let Some(logs) = last_lines(docker.logs(container, LOG_TAIL), env).await
+                        && let Err(e) = apps::save_deployment_logs(&st.pool, dep, &logs).await
+                    {
+                        tracing::error!("auto rollback of app {}: logs not saved: {e}", app.id);
+                    }
+                }
+                Err(e) => tracing::error!(
+                    "auto rollback of app {}: logs not kept, the env cannot be opened: {e}",
+                    app.id
+                ),
+            }
+            let env = env.unwrap_or_default();
             let done = FailureAlert {
                 kind: Kind::AutoRollback,
                 app_id: app.id,
@@ -355,6 +399,18 @@ async fn roll_back(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_kept_lines_are_redacted_and_a_failed_read_keeps_nothing() {
+        let env = [("KEY".to_owned(), "s3cret-value".to_owned())];
+        let read = async { Ok::<_, String>("boot\ntoken=s3cret-value".to_owned()) };
+        assert_eq!(
+            last_lines(read, &env).await.as_deref(),
+            Some("boot\ntoken=[redacted]")
+        );
+        let failed = async { Err::<String, _>("no such container".to_owned()) };
+        assert_eq!(last_lines(failed, &env).await, None);
+    }
 
     fn form(enabled: &str, watch: &str, percent: &str) -> WatchForm {
         WatchForm {

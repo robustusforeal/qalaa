@@ -1388,6 +1388,7 @@
   "autorollback.save": "حفظ إعدادات التراجع التلقائي",
   "autorollback.state.on": "التراجع التلقائي مفعّل.",
   "autorollback.state.off": "التراجع التلقائي متوقف.",
+  "autorollback.logs": "السجلات المحفوظة قبل التراجع التلقائي",
   "autorollback.invalid.watch": "يجب أن تكون مدة المراقبة عددًا صحيحًا من الثواني بين 120 و3600",
   "autorollback.invalid.percent": "يجب أن تكون نسبة الفحوص الفاشلة عددًا صحيحًا بين 1 و100",
   "mail.subject.auto_rollback": "تم التراجع التلقائي",

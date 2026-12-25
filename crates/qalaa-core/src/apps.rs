@@ -406,6 +406,17 @@ pub async fn mark_running(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> 
     Ok(n == 1)
 }
 
+/// Keeps log lines on a finished deployment: what its container said before an automatic
+/// rollback removed it. The text is redacted by the caller.
+pub async fn save_deployment_logs(pool: &PgPool, id: Uuid, logs: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE deployments SET logs = $2 WHERE id = $1")
+        .bind(id)
+        .bind(logs)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub struct Finish<'a> {
     pub id: Uuid,
     pub app: Uuid,

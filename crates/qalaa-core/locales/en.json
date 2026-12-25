@@ -1388,6 +1388,7 @@
   "autorollback.save": "Save the automatic rollback settings",
   "autorollback.state.on": "Automatic rollback is on.",
   "autorollback.state.off": "Automatic rollback is off.",
+  "autorollback.logs": "Logs saved before the automatic rollback",
   "autorollback.invalid.watch": "The watch time must be a whole number of seconds from 120 to 3600",
   "autorollback.invalid.percent": "The share of failed probes must be a whole number from 1 to 100",
   "mail.subject.auto_rollback": "Automatic rollback done",

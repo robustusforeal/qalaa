@@ -698,6 +698,7 @@ pub async fn detail_get(
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);
+    let view_logs = policy::allowed(a.info.role, Action::ViewLogs);
     let scans = match scan_store::list_for_app(&st.pool, id, HISTORY).await {
         Ok(s) => s,
         Err(e) => {
@@ -755,10 +756,10 @@ pub async fn detail_get(
                     esc(d.logs.as_deref().unwrap_or("")),
                 ),
                 (Some(code), false) => esc(&t(l, &format!("deploy.code.{code}"))),
-                (None, _) => d
-                    .error
-                    .as_deref()
-                    .map_or_else(|| "-".to_owned(), esc),
+                (None, _) => {
+                    let note = d.error.as_deref().map_or_else(|| "-".to_owned(), esc);
+                    note + &saved_logs(l, d.logs.as_deref().filter(|_| view_logs))
+                }
             };
             let badge = if d.rollback_of.is_some() {
                 format!(" ({})", esc(&t(l, "rollback.badge")))
@@ -826,6 +827,18 @@ pub async fn detail_get(
         esc(&t(l, "apps.detail.history")),
     );
     page(l, StatusCode::OK, "apps.title", &nav(&cx), &body)
+}
+
+/// The lines kept of a version that an automatic rollback removed, folded away. Empty when
+/// there are none, or the reader may not see logs (then None is passed).
+fn saved_logs(l: Locale, logs: Option<&str>) -> String {
+    logs.map_or_else(String::new, |logs| {
+        format!(
+            "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
+            esc(&t(l, "autorollback.logs")),
+            esc(logs)
+        )
+    })
 }
 
 #[cfg(test)]
