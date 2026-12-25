@@ -197,6 +197,13 @@ mod tests {
     }
 
     #[test]
+    fn only_owner_manages_the_dns_token() {
+        assert!(require(Role::Owner, Action::ManageDns).is_ok());
+        assert_eq!(require(Role::Admin, Action::ManageDns), Err(Forbidden));
+        assert_eq!(require(Role::Viewer, Action::ManageDns), Err(Forbidden));
+    }
+
+    #[test]
     fn only_owner_manages_users() {
         assert!(require(Role::Owner, Action::ManageUsers).is_ok());
         assert_eq!(require(Role::Admin, Action::ManageUsers), Err(Forbidden));
