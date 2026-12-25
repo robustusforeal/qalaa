@@ -12,7 +12,7 @@ use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
-use qalaa_core::import::{self, ApplyError, PlannedApp, Skipped, UNPINNED_DIGEST};
+use qalaa_core::import::{self, Applied, ApplyError, PlannedApp, Skipped, UNPINNED_DIGEST};
 use qalaa_core::store::{self, ServerRecord};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -253,42 +253,60 @@ pub async fn apply_post(
             &alert(l, "import.plan_expired"),
         );
     };
-    match import::apply(&st.pool, &st.vault, server, &planned).await {
-        Ok(done) => {
-            audit(
-                &st,
-                who(a),
-                actions::APP_IMPORT,
-                &format!("server:{server}"),
-                Outcome::Success,
-                detail(server, &planned, &done.created, &done.skipped),
-            )
-            .await;
-            let list: String = done
-                .created
-                .iter()
-                .map(|(id, name)| format!("<li><a href=\"/apps/{id}\">{}</a></li>", esc(name)))
-                .collect();
-            let created = if done.created.is_empty() {
-                format!("<p>{}</p>", esc(&t(l, "import.done.none")))
-            } else {
-                format!(
-                    "<h2>{}</h2><ul>{list}</ul>",
-                    esc(&t(l, "import.done.created"))
-                )
-            };
-            let body = format!("{created}{}", skipped_table(l, &done.skipped));
-            page(l, StatusCode::OK, "import.done.title", &nav(&cx), &body)
-        }
-        Err(ApplyError::NoServer) => page(
+    let done = import::apply(&st.pool, &st.vault, server, &planned).await;
+    if done.stopped == Some(ApplyError::NoServer) && done.created.is_empty() {
+        return page(
             l,
             StatusCode::UNPROCESSABLE_ENTITY,
             "import.title",
             &nav(&cx),
             &alert(l, "apps.invalid.server"),
-        ),
-        Err(ApplyError::Store) => internal(l),
+        );
     }
+    // A partial import is audited and listed too: what it created stays.
+    audit(
+        &st,
+        who(a),
+        actions::APP_IMPORT,
+        &format!("server:{server}"),
+        if done.stopped.is_none() {
+            Outcome::Success
+        } else {
+            Outcome::Failure
+        },
+        detail(server, &planned, &done.created, &done.skipped),
+    )
+    .await;
+    result_page(&cx, &done)
+}
+
+fn result_page(cx: &Ctx, done: &Applied) -> Response {
+    let l = cx.locale;
+    let list: String = done
+        .created
+        .iter()
+        .map(|(id, name)| format!("<li><a href=\"/apps/{id}\">{}</a></li>", esc(name)))
+        .collect();
+    let created = if !done.created.is_empty() {
+        format!(
+            "<h2>{}</h2><ul>{list}</ul>",
+            esc(&t(l, "import.done.created"))
+        )
+    } else if done.stopped.is_none() {
+        format!("<p>{}</p>", esc(&t(l, "import.done.none")))
+    } else {
+        String::new()
+    };
+    let (status, stopped) = if done.stopped.is_some() {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            alert(l, "import.done.stopped"),
+        )
+    } else {
+        (StatusCode::OK, String::new())
+    };
+    let body = format!("{stopped}{created}{}", skipped_table(l, &done.skipped));
+    page(l, status, "import.done.title", &nav(cx), &body)
 }
 
 #[cfg(test)]
@@ -310,6 +328,19 @@ mod tests {
             side: Default::default(),
             session: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_import_lists_what_was_created() {
+        let done = Applied {
+            created: vec![(Uuid::nil(), "first".into())],
+            stopped: Some(ApplyError::Store),
+            ..Applied::default()
+        };
+        let r = result_page(&cx(), &done);
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let h = body_of(r).await;
+        assert!(h.contains(">first</a>") && h.contains("role=\"alert\""));
     }
 
     #[tokio::test]

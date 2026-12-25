@@ -23,9 +23,7 @@ async fn importing_registers_apps_with_sealed_env_and_twice_creates_nothing_new(
     let plan = import::parse(&file).unwrap();
     assert_eq!((plan.apps.len(), plan.skipped.len()), (1, 1));
 
-    let first = import::apply(&pool, &vault(), server, &plan.apps)
-        .await
-        .unwrap();
+    let first = import::apply(&pool, &vault(), server, &plan.apps).await;
     assert_eq!(first.created.len(), 1);
     let (id, name) = &first.created[0];
     assert_eq!(name, &format!("imp-{tag}"));
@@ -38,9 +36,7 @@ async fn importing_registers_apps_with_sealed_env_and_twice_creates_nothing_new(
         vec![("APP_MODE".to_owned(), "live".to_owned())]
     );
 
-    let again = import::apply(&pool, &vault(), server, &plan.apps)
-        .await
-        .unwrap();
+    let again = import::apply(&pool, &vault(), server, &plan.apps).await;
     assert!(again.created.is_empty());
     assert_eq!(again.skipped[0].reason, "import.skip.exists");
 }
@@ -55,5 +51,25 @@ async fn an_unknown_server_is_refused_and_writes_nothing() {
     ))
     .unwrap();
     let out = import::apply(&pool, &vault(), Uuid::new_v4(), &plan.apps).await;
-    assert_eq!(out.err(), Some(import::ApplyError::NoServer));
+    assert_eq!(out.stopped, Some(import::ApplyError::NoServer));
+    assert!(out.created.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_failure_in_the_middle_reports_what_was_already_created() {
+    let pool = pool().await;
+    let (_, server) = new_app(&pool, &[]).await;
+    let tag = &Uuid::new_v4().simple().to_string()[..10];
+    let file = format!(
+        r#"[{{"name":"a-{tag}","dockerImage":"a/b"}},{{"name":"b-{tag}","dockerImage":"a/b"}},
+            {{"name":"c-{tag}","dockerImage":"a/b"}}]"#
+    );
+    let mut plan = import::parse(&file).unwrap();
+    // The database refuses port 0.
+    plan.apps[1].port = 0;
+    let out = import::apply(&pool, &vault(), server, &plan.apps).await;
+    assert_eq!(out.stopped, Some(import::ApplyError::Store));
+    assert_eq!(out.created.len(), 1);
+    assert_eq!(out.created[0].1, format!("a-{tag}"));
 }

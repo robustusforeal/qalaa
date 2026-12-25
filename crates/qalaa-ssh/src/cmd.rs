@@ -141,21 +141,27 @@ pub const LIST_RUNNING: &str = "docker ps --format '{{.Names}}'";
 /// running container, tab separated.
 pub const LIST_ALL: &str = "docker ps --format '{{.Names}}\t{{.Image}}\t{{.Label \"qalaa.managed\"}}\t{{.Ports}}\t{{.Status}}'";
 
-/// Go templates for `inspect_adopt`: exposed ports, repo digests of the image, image id.
+/// Go templates for `inspect_adopt`: exposed ports, mount destinations (a tmpfs holds
+/// nothing to lose), repo digests of the image, image id.
 const FMT_PORTS: &str = "{{range $p, $v := .Config.ExposedPorts}}{{println $p}}{{end}}";
+const FMT_MOUNTS: &str =
+    "{{range .Mounts}}{{if ne .Type \"tmpfs\"}}{{println .Destination}}{{end}}{{end}}";
 const FMT_DIGESTS: &str = "{{range .RepoDigests}}{{println .}}{{end}}";
 const FMT_IMAGE: &str = "{{.Image}}";
 
-/// Read only. Prints `@@ports` and the exposed ports of one container, then `@@digests`
+/// Read only. Prints `@@ports` and the exposed ports of one container, `@@mounts` and
+/// where it has volumes or host directories mounted, then `@@digests`
 /// and the repo digests of its image. Any failing step ends the script with its status.
 /// The only dynamic part is the container name, validated and quoted.
 pub fn inspect_adopt(name: &str) -> Result<String, RuntimeError> {
     Ok(format!(
         "set -e; n={}; echo '@@ports'; docker inspect --format {} \"$n\"; \
+         echo '@@mounts'; docker inspect --format {} \"$n\"; \
          echo '@@digests'; img=$(docker inspect --format {} \"$n\"); \
          docker image inspect --format {} \"$img\"",
         container(name)?,
         quote(FMT_PORTS),
+        quote(FMT_MOUNTS),
         quote(FMT_IMAGE),
         quote(FMT_DIGESTS),
     ))

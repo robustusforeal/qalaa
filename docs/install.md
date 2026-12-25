@@ -56,7 +56,7 @@ The panel has its own SSH key. You do not create it by hand.
 
 1. Sign in as an Owner or Admin and open **Add a server**, then the link **Show the panel SSH key**. The first visit creates an ed25519 key pair at `/var/lib/qalaa/ssh/target_ed25519` (`QALAA_SSH_KEY_PATH` changes the path). The private file has mode 600 and is never shown. Creation is written to the audit log.
 2. Copy the command on that page and run it on the target server, as the SSH user you will use. It appends the panel's public key to `~/.ssh/authorized_keys`.
-3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. The server list shows the pinned fingerprint of each server.
+3. Back on **Add a server**, enter the host, port and user. The key path is already filled in. The panel shows the host key fingerprint for you to confirm, then pins it. On confirming (and on editing a server) it also logs in and runs `docker version`; if the key is rejected or Docker is missing or not permitted, it says so and saves only if you tick "Save anyway". The server list shows the pinned fingerprint of each server.
 
 ### Rotating the key
 

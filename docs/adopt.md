@@ -23,7 +23,8 @@ When you press **Adopt as an app**, the panel posts only the container name. It 
 
 - the image repository, for example `ghcr.io/acme/web`;
 - the image's registry digest, for example `sha256:...`;
-- the TCP ports the image declares (`EXPOSE`). UDP ports are ignored.
+- the TCP ports the image declares (`EXPOSE`). UDP ports are ignored;
+- the paths inside the container where a volume or a host directory is mounted (a tmpfs is left out).
 
 The container's environment variables are never read.
 
@@ -31,6 +32,10 @@ The container's environment variables are never read.
 
 - **Exactly one TCP port declared.** The panel uses it and shows no form. A port you type is ignored in this case.
 - **No port or several ports declared.** The panel cannot tell which one the app listens on. It shows a small form that lists "Ports the image declares" and asks for the internal port (1 to 65535) and a health path. The health path defaults to `/` and must start with a slash.
+
+## When the container has mounts
+
+The panel lists the mount paths and asks you to tick a box that says you understand. Nothing is registered without it. Qalaa does not copy the mounts: the first deploy starts a new container without them, so set up [volumes](volumes.md) for the app before you deploy it. The acknowledged paths are kept in the `container.adopt` audit row.
 
 ## What adopting changes, and what it does not
 
