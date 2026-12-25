@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 
 use crate::deploy::Digest;
+use crate::limits::{MAX_HOOK_BODY, within_size};
 
 /// Every i18n key a validator in this module can return. A test checks each one exists.
 pub const ERROR_KEYS: &[&str] = &[
@@ -311,15 +312,13 @@ struct PushPayload {
 
 /// Reads a GitHub style push payload and decides whether it asks for a build of `branch`.
 pub fn decide_push(body: &[u8], branch: &Branch) -> PushDecision {
-    // The body is already authenticated by its HMAC and capped in size by the caller, so
-    // this is a plain parse into a three-field struct.
-    let mut de = serde_json::Deserializer::from_slice(body);
-    let Ok(p) = PushPayload::deserialize(&mut de) else {
+    // The body is already authenticated by its HMAC.
+    let Some(body) = within_size(body, MAX_HOOK_BODY) else {
         return PushDecision::Invalid;
     };
-    if de.end().is_err() {
+    let Ok(p) = serde_json::from_slice::<PushPayload>(body) else {
         return PushDecision::Invalid;
-    }
+    };
     let (Some(git_ref), Some(after)) = (p.git_ref, p.after) else {
         return PushDecision::Invalid;
     };
@@ -635,6 +634,20 @@ mod tests {
                 PushDecision::Invalid,
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn a_push_over_the_size_limit_or_with_trailing_data_is_invalid() {
+        let b = main_branch();
+        let ok = format!(r#"{{"ref":"refs/heads/main","after":"{SHA}"}}"#);
+        let padded = format!("{ok}{}", " ".repeat(MAX_HOOK_BODY - ok.len()));
+        assert!(matches!(
+            decide_push(padded.as_bytes(), &b),
+            PushDecision::Build(_)
+        ));
+        for bad in [format!("{padded} "), format!("{ok}{ok}")] {
+            assert_eq!(decide_push(bad.as_bytes(), &b), PushDecision::Invalid);
         }
     }
 

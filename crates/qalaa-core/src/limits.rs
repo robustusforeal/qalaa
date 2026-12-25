@@ -10,6 +10,17 @@ const MIN_MEMORY_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_MEMORY_BYTES: u64 = 1 << 50;
 const MAX_CPUS_MILLI: u64 = 1024 * 1000;
 
+/// Largest git webhook body that is parsed. The same as the web framework's default limit,
+/// stated here so the parsers do not depend on it.
+pub const MAX_HOOK_BODY: usize = 2 * 1024 * 1024;
+
+/// The data, only when it is at most `max` bytes long. Data from outside passes here right
+/// before it is parsed, so its size bounds what the parser can allocate
+/// (`.github/codeql/extensions/qalaa-barriers` names it as an unsafe-deserialization barrier).
+pub fn within_size(data: &[u8], max: usize) -> Option<&[u8]> {
+    (data.len() <= max).then_some(data)
+}
+
 /// A number with a unit `k`, `m` or `g` (any case), for example `512m` or `1g`.
 /// Returns the lowercase form. Empty input means no limit and gives an empty string.
 pub fn parse_memory(s: &str) -> Result<String, &'static str> {
@@ -74,6 +85,13 @@ pub fn parse_cpus(s: &str) -> Result<String, &'static str> {
 mod tests {
     use super::*;
     use crate::i18n::{AR_JSON, EN_JSON, parse};
+
+    #[test]
+    fn within_size_passes_the_limit_and_refuses_one_byte_more() {
+        assert_eq!(within_size(b"", 0), Some(&b""[..]));
+        assert_eq!(within_size(b"abc", 3), Some(&b"abc"[..]));
+        assert_eq!(within_size(b"abcd", 3), None);
+    }
 
     #[test]
     fn memory_takes_a_number_and_a_unit() {
