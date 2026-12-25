@@ -54,6 +54,7 @@ mod ops_worker;
 mod outgoing;
 mod password_change;
 mod previews;
+mod progress;
 mod projects;
 mod proxy_mode;
 mod recovery;
@@ -172,9 +173,14 @@ pub fn routes() -> Router<AppState> {
             get(update::get).post(update::settings_post),
         )
         .route("/settings/update/apply", post(update::apply_post))
+        .route("/apps/{id}/progress", get(progress::get))
         .route("/apps/{id}/builds", get(builds::get))
         .route("/apps/{id}/builds/settings", post(builds::settings_post))
         .route("/apps/{id}/builds/run", post(builds::run_post))
+        .route(
+            "/apps/{id}/builds/{build}/cancel",
+            post(builds::cancel_post),
+        )
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
         .route("/apps/{id}/previews", get(previews::get))
         .route(

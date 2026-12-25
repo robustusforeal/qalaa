@@ -1,5 +1,5 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
-//! The stack delete page names the DNS records the panel created and offers to delete them.
+//! The stack delete page offers to delete DNS records; earlier deployed files open in the editor.
 //! Set QALAA_TEST_DATABASE_URL and run `cargo test -p qalaa-web -- --ignored`.
 
 use axum::body::Body;
@@ -127,4 +127,30 @@ async fn the_delete_page_offers_the_records_the_panel_created() {
 
     let (_, body) = send(&st, Role::Admin, page().unwrap()).await;
     assert!(body.contains(&host) && body.contains("name=\"remove_records\""));
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_last_deployed_files_are_kept_and_open_in_the_editor() {
+    let (st, pool, stack) = setup().await;
+    for n in 0..=stack_store::KEPT_VERSIONS {
+        stack_store::keep_version(&pool, stack, &format!("# v{n}\n"))
+            .await
+            .unwrap();
+    }
+    stack_store::keep_version(&pool, stack, "# v5\n")
+        .await
+        .unwrap();
+    let kept = stack_store::versions(&pool, stack).await.unwrap();
+    assert_eq!(kept.len() as i64, stack_store::KEPT_VERSIONS);
+    let newest = stack_store::version(&pool, stack, kept[0].0).await.unwrap();
+    assert_eq!(newest.as_deref(), Some("# v5\n"));
+
+    let oldest = kept.last().unwrap().0;
+    let get = Request::get(format!("/stacks/{stack}/edit?version={oldest}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&st, Role::Admin, get).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("# v1"));
 }

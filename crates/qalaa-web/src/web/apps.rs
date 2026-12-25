@@ -790,7 +790,13 @@ pub async fn detail_get(
             esc(&t(l, "apps.col.result")),
         )
     };
-    let hist = hist + &latest_note(l, history.len(), HISTORY);
+    let mut hist = hist + &latest_note(l, history.len(), HISTORY);
+    if history
+        .first()
+        .is_some_and(|d| super::progress::deploying(d.status))
+    {
+        hist = super::progress::follow_link(l, app.id) + &hist;
+    }
     let domains = super::domains::section(&st, &cx, &app, can_manage).await;
     let secrets = super::secrets::section(&st, &cx, &app, can_manage).await;
     let restart = super::restart::section(&cx, &app, can_manage);

@@ -749,3 +749,35 @@ async fn a_close_during_a_running_deploy_is_retried_until_the_preview_is_gone() 
     );
     assert!(apps::get_app(&f.pool, preview).await.unwrap().is_none());
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_newer_push_skips_older_queued_pushes_and_a_queued_build_can_be_cancelled() {
+    let f = setup().await;
+    f.configure("main").await;
+    let manual = builds::enqueue(&f.pool, f.app, SHA, "manual", "manual-00000001", None)
+        .await
+        .unwrap();
+    let Enqueued::Queued(manual) = manual else {
+        panic!("queued");
+    };
+    for (delivery, sha) in [("push-1", "a".repeat(40)), ("push-2", "b".repeat(40))] {
+        let body = format!(r#"{{"ref":"refs/heads/main","after":"{sha}"}}"#);
+        let status = f.hook("push", delivery, &body, Some(&f.secret)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    let rows = builds::list_builds(&f.pool, f.app, 10).await.unwrap();
+    let code = |sha: &str| {
+        let row = rows.iter().find(|r| r.commit_sha == sha).unwrap();
+        row.error_code.clone()
+    };
+    assert_eq!(code(&"a".repeat(40)).as_deref(), Some(builds::SUPERSEDED));
+    assert_eq!(code(&"b".repeat(40)), None, "the newest stays queued");
+    assert_eq!(code(SHA), None, "a manual build stays queued");
+
+    assert!(builds::cancel_queued(&f.pool, f.app, manual).await.unwrap());
+    assert!(
+        !builds::cancel_queued(&f.pool, f.app, manual).await.unwrap(),
+        "only a queued build"
+    );
+}

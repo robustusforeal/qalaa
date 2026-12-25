@@ -18,7 +18,8 @@ use qalaa_core::build::{
 };
 use qalaa_core::build_source::{self, Inspected, Language, SourcePlan};
 use qalaa_core::builds::{
-    self, BuildConfig, BuildRow, ConfigInput, Enqueued, KeyChange, PlanLook, PlanSource, Saved,
+    self, BuildConfig, BuildRow, BuildStatus, ConfigInput, Enqueued, KeyChange, PlanLook,
+    PlanSource, Saved,
 };
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, ServerRecord};
@@ -31,7 +32,7 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, empty_section, esc, field, form_l, hidden, latest_note, page, redirect,
+    alert, anchored, empty_section, esc, field, form, form_l, hidden, latest_note, page, redirect,
     submit, submit_quiet, textarea, time,
 };
 use super::servers::docker_of;
@@ -218,12 +219,25 @@ fn builds_table(
                 .image_digest
                 .as_deref()
                 .map_or_else(|| "-".to_owned(), |d| esc(super::apps::short(d)));
+            let cancel = if can_manage && b.status == BuildStatus::Queued {
+                let action = format!("/apps/{}/builds/{}/cancel", b.app_id, b.id);
+                form(&action, &cx.csrf, &submit_quiet(l, "builds.cancel"))
+            } else {
+                String::new()
+            };
             format!(
                 "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td>\
-                 <td class=\"mono\">{}</td><td>{result}{logs}</td></tr>",
+                 <td class=\"mono\">{}</td><td>{result}{logs}{cancel}</td></tr>",
                 time(&b.created_at),
                 esc(b.commit_sha.get(..12).unwrap_or(&b.commit_sha)),
-                status_label(l, b.status.as_str()),
+                // Cancelled and skipped builds are stored as failed with their own reason.
+                status_label(
+                    l,
+                    match b.error_code.as_deref() {
+                        Some(c @ (builds::CANCELLED | builds::SUPERSEDED)) => c,
+                        _ => b.status.as_str(),
+                    }
+                ),
                 mig,
                 dep,
                 digest,
@@ -690,6 +704,12 @@ async fn render(
     } else {
         None
     };
+    if rows
+        .first()
+        .is_some_and(|b| super::progress::building(b.status))
+    {
+        body.push_str(&super::progress::follow_link(l, app.id));
+    }
     body.push_str(&builds_table(cx, &rows, can_manage, next));
     body.push_str(&latest_note(l, rows.len(), LIST));
     page(l, status, "builds.title", &nav(cx), &body)
@@ -1027,6 +1047,38 @@ pub async fn run_post(
             internal(cx.locale)
         }
     }
+}
+
+pub async fn cancel_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path((id, build)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ManageApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match builds::cancel_queued(&st.pool, id, build).await {
+        Ok(true) => {
+            audit(
+                &st,
+                who(a),
+                actions::BUILD_CANCEL,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "build": build }),
+            )
+            .await;
+        }
+        // Started or ended meanwhile: the page shows which.
+        Ok(false) => {}
+        Err(e) => {
+            tracing::error!("cancel build {build} failed: {e}");
+            return internal(cx.locale);
+        }
+    }
+    redirect(&format!("/apps/{id}/builds"))
 }
 
 #[cfg(test)]

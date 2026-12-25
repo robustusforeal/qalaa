@@ -85,6 +85,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         g(""),
         g("/builds"),
         g("/previews"),
+        g("/progress"),
         g("/move"),
         // logs and the log socket
         g("/logs"),
@@ -111,6 +112,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         p("/deploy-policy"),
         p("/scan-policy"),
         p("/builds/run"),
+        p(&format!("/builds/{id}/cancel")),
         p("/builds/settings"),
         p("/previews/settings"),
         p("/previews/1/remove"),

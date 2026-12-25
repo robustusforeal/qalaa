@@ -644,6 +644,33 @@ async fn the_activity_page_names_the_actor_and_shows_the_owner_the_detail() {
     assert!(page.body.contains("&quot;ip&quot;"));
 }
 
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn refusals_of_the_app_limit_are_audited_up_to_a_cap() {
+    let e = env().await;
+    let (id, secret) = make_user(&e, "narrow", Role::Admin).await;
+    store::set_app_scope(
+        &e.pool,
+        id,
+        &qalaa_core::auth::scope::AppScope::Only(vec![]),
+    )
+    .await
+    .unwrap();
+    let mut c = full_login(&e, "narrow", &secret).await;
+    for _ in 0..12 {
+        assert_eq!(c.get("/servers/new").await.status, StatusCode::FORBIDDEN);
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'authz.denied' AND actor_id = $1 \
+         AND resource = '/servers/new'",
+    )
+    .bind(id.to_string())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(n, 10);
+}
+
 /// A user whose second factor was never enrolled (password known, no TOTP).
 async fn make_unenrolled(e: &Env, name: &str, role: Role) -> Uuid {
     sqlx::query_scalar(
@@ -1096,7 +1123,12 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
         .unwrap();
 
     let mut owner = full_login(&e, "boss", &bsecret).await;
-    owner.get("/users").await;
+    // Every row control names its user, and the invite select has a visible label.
+    let users = owner.get("/users?lang=en").await.body;
+    assert!(users.contains("<select name=\"role\" aria-label=\"Role ada\">"));
+    assert!(users.contains("aria-label=\"Disable ada\">Disable</button>"));
+    assert!(users.contains("aria-label=\"Disable bob\">Disable</button>"));
+    assert!(users.contains("<label>Role<br><select name=\"role\">"));
     // The first post only asks, and changes nothing.
     let r = owner.post(&format!("/users/{ada}/disable"), &[]).await;
     assert_eq!(r.status, StatusCode::OK);

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::Form;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::apps::{self, CreateOutcome};
@@ -568,6 +568,11 @@ pub async fn detail_get(
             ));
         }
     }
+    let versions = if can_manage {
+        versions_block(&st, l, id).await
+    } else {
+        String::new()
+    };
     let actions_html = if can_manage {
         format!(
             "{}{}{}<p><a href=\"/stacks/{id}/edit\">{}</a> | <a href=\"/stacks/{id}/delete\">{}</a></p>",
@@ -576,7 +581,7 @@ pub async fn detail_get(
             action_form(&cx, id, "stop", "stacks.stop", true),
             esc(&t(l, "stacks.edit")),
             esc(&t(l, "stacks.delete")),
-        )
+        ) + &versions
     } else {
         String::new()
     };
@@ -641,18 +646,60 @@ fn edit_page(
     page(l, status, "stacks.edit", &nav(cx), &body)
 }
 
+#[derive(Deserialize)]
+pub struct EditQuery {
+    /// An earlier deployed file to start the editor from.
+    version: Option<i64>,
+}
+
+/// Links that open an earlier deployed file in the editor.
+async fn versions_block(st: &AppState, l: Locale, id: Uuid) -> String {
+    let kept = match stack_store::versions(&st.pool, id).await {
+        Ok(v) if v.is_empty() => return String::new(),
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("list stack versions failed: {e}");
+            return alert(l, "error.internal");
+        }
+    };
+    let items: String = kept
+        .iter()
+        .map(|(v, at)| {
+            format!(
+                "<li><span class=\"mono\" dir=\"ltr\">{}</span> <a href=\"/stacks/{id}/edit?version={v}\">{}</a></li>",
+                esc(at),
+                esc(&t(l, "stacks.versions.restore")),
+            )
+        })
+        .collect();
+    format!("<h3>{}</h3><ul>{items}</ul>", esc(&t(l, "stacks.versions")))
+}
+
 pub async fn edit_get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
     Path(id): Path<Uuid>,
+    Query(q): Query<EditQuery>,
 ) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ManageApps, &format!("stack:{id}")).await {
         return r;
     }
-    match load(&st, &cx, id).await {
-        Ok(row) => edit_page(&cx, &row, StatusCode::OK, &row.compose, None),
-        Err(r) => r,
-    }
+    let row = match load(&st, &cx, id).await {
+        Ok(row) => row,
+        Err(r) => return r,
+    };
+    let text = match q.version {
+        None => row.compose.clone(),
+        Some(v) => match stack_store::version(&st.pool, id, v).await {
+            Ok(Some(text)) => text,
+            Ok(None) => return not_found(cx.locale),
+            Err(e) => {
+                tracing::error!("read stack version failed: {e}");
+                return internal(cx.locale);
+            }
+        },
+    };
+    edit_page(&cx, &row, StatusCode::OK, &text, None)
 }
 
 pub async fn edit_post(
@@ -709,6 +756,8 @@ struct Job {
     name: String,
     server: ServerRecord,
     compose: String,
+    /// The stored file it was rendered from, kept if the deploy succeeds.
+    source: String,
     env: Vec<(String, String)>,
     actor: Option<(Uuid, qalaa_core::role::Role)>,
 }
@@ -792,6 +841,11 @@ async fn run_deploy(st: AppState, job: Job) {
     if let Err(e) = stack_store::set_status(&st.pool, job.id, status, code, detail.as_deref()).await
     {
         tracing::error!("stack {} status not recorded: {e}", job.id);
+    }
+    if status == Status::Running
+        && let Err(e) = stack_store::keep_version(&st.pool, job.id, &job.source).await
+    {
+        tracing::error!("stack {} file not kept: {e}", job.id);
     }
     apply_proxy(&st, &job.server, job.actor, job.id).await;
     audit(
@@ -926,6 +980,7 @@ pub async fn deploy_post(
         name: row.name.clone(),
         server,
         compose,
+        source: row.compose.clone(),
         env,
         actor: who(a),
     };

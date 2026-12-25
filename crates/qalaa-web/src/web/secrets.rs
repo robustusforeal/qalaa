@@ -21,8 +21,8 @@ use super::confirm;
 use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{
-    alert, anchored, app_done, empty_section, esc, field, form, form_l, hidden, page, submit,
-    submit_danger, textarea, time,
+    alert, anchored, app_done, empty_section, esc, field, form, form_l, hidden, named, page,
+    submit, submit_danger, textarea, time,
 };
 use super::state::AppState;
 
@@ -64,7 +64,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
                     &format!(
                         "{}{}",
                         hidden("name", n),
-                        submit_danger(l, "secrets.delete")
+                        named(submit_danger(l, "secrets.delete"), n)
                     ),
                 )
             } else {
