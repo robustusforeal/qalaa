@@ -173,6 +173,40 @@ fn drop_replaced_probes(
     samples
 }
 
+/// The published apps of a server that could not be read this round nor the round before:
+/// one lost round is not an outage.
+async fn lost_apps(
+    st: &AppState,
+    server: Uuid,
+    samples: &[Sample],
+    apps: &[AppRecord],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    if !samples
+        .iter()
+        .any(|s| s.metric == "server_up" && s.value < 1.0)
+    {
+        return Ok(Vec::new());
+    }
+    let key = Entity::Server.target(server);
+    let before = mstore::series(&st.pool, std::slice::from_ref(&key), &["server_up"], 600).await?;
+    if before
+        .get(&(key, "server_up".to_owned()))
+        .and_then(|v| v.last())
+        .is_none_or(|v| *v >= 1.0)
+    {
+        return Ok(Vec::new());
+    }
+    Ok(status_store::list_selected(&st.pool)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| {
+            apps.iter()
+                .any(|a| a.id == *id && a.server_id == server && a.current_container.is_some())
+        })
+        .collect())
+}
+
 /// Counts each app health probe into the daily rows behind the public status page.
 async fn count_for_status_page(st: &AppState, samples: &[Sample]) {
     for s in samples {
@@ -271,16 +305,33 @@ async fn watch_server(
         .await
         .unwrap_or_else(|_| vec![mstore::server_up(false)]);
     // A deploy may have switched containers while the server was being read.
-    let samples = match apps::list_apps(&st.pool).await {
+    let mut samples = match apps::list_apps(&st.pool).await {
         Ok(current) => drop_replaced_probes(samples, &apps, &current),
         Err(e) => {
             tracing::error!("monitoring: apps not read again: {e}");
             samples
         }
     };
+    let lost = lost_apps(&st, server.id, &samples, &apps)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("monitoring: apps of {} not marked down: {e}", server.name);
+            Vec::new()
+        });
+    let of_lost = |metric, value| {
+        lost.iter().map(move |id| Sample {
+            entity: Entity::App(*id),
+            metric,
+            value,
+        })
+    };
+    samples.extend(of_lost("app_unreachable", 1.0));
     if let Err(e) = mstore::insert_samples(&st.pool, server.id, &samples).await {
         tracing::error!("monitoring: samples of {} not stored: {e}", server.name);
     }
+    // A failed probe for the status page and the alert rules, but not a stored one:
+    // automatic rollback must not read a lost server as a bad version.
+    samples.extend(of_lost("app_health_ok", 0.0));
     store_app_usage(&st, server.id, &samples, &apps).await;
     count_for_status_page(&st, &samples).await;
     let prefix = format!("container:{}/", server.id);
@@ -725,5 +776,81 @@ mod tests {
             told.extend(ev.iter().map(|e| (t, e.fire)));
         }
         assert_eq!(told, [(180, true), (240, false)]);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn a_server_lost_twice_counts_against_its_published_apps() {
+        use qalaa_core::secret::Secret;
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&[7; 32]).unwrap();
+        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let tag = Uuid::new_v4().simple().to_string();
+        let mut rec = server();
+        rec.name = format!("srv-{tag}");
+        rec.host_key_fingerprint = "SHA256:test".into();
+        assert!(store::add_server(&pool, &rec).await.unwrap());
+        let rec = store::list_server_records(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == rec.name)
+            .unwrap();
+        let id = Uuid::new_v4();
+        let env = apps::seal_env(&st.vault, id, &[]).unwrap();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let new = apps::NewApp {
+            id,
+            name: &format!("app-{}", &tag[..12]),
+            server_id: rec.id,
+            image_repo: "registry.example/web",
+            digest: &digest,
+            port: 8080,
+            health_path: "/",
+            env_enc: &env,
+        };
+        apps::create_app(&pool, &new).await.unwrap();
+        sqlx::query("UPDATE apps SET current_container = 'web-1' WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO status_monitors (app_id, name) VALUES ($1, 'Site')")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let listed = Arc::new(apps::list_apps(&pool).await.unwrap());
+        let counted = || async {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT coalesce(sum(ok), 0)::bigint, coalesce(sum(total), 0)::bigint
+                 FROM status_daily WHERE app_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let round = || watch_server(st.clone(), rec.clone(), Vec::new(), listed.clone(), 0);
+        round().await;
+        assert_eq!(counted().await, (0, 0), "one lost round is not an outage");
+        round().await;
+        assert_eq!(counted().await, (0, 1));
+        let rollback_sees = mstore::series(
+            &pool,
+            &[Entity::App(id).target(rec.id)],
+            &["app_health_ok"],
+            600,
+        )
+        .await
+        .unwrap();
+        assert!(rollback_sees.is_empty(), "no stored probe to roll back on");
+        sqlx::query("DELETE FROM apps WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 }

@@ -123,10 +123,11 @@ pub async fn public_page(pool: &PgPool, slug: &str) -> Result<Option<PublicPage>
     let targets: Vec<String> = ids.iter().map(|id| format!("app:{id}")).collect();
 
     let latest: HashMap<String, (f64, f64)> = sqlx::query(
-        "SELECT DISTINCT ON (target) target, value,
+        "SELECT DISTINCT ON (target) target,
+                CASE metric WHEN 'app_unreachable' THEN 0 ELSE value END AS value,
                 extract(epoch FROM (now() - at))::float8 AS age
          FROM metrics
-         WHERE metric = 'app_health_ok' AND target = ANY($1)
+         WHERE metric IN ('app_health_ok', 'app_unreachable') AND target = ANY($1)
            AND at > now() - interval '10 minutes'
          ORDER BY target, at DESC",
     )
