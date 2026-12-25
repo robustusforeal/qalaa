@@ -292,7 +292,7 @@ docker exec qalaa qalaa-web reset-2fa --user NAME
 
 It needs `QALAA_DATABASE_URL` (or the `_FILE` variant) in its environment, as above. The env file stays root-only (mode 600). For that user it:
 
-1. Clears the second factor and deletes the recovery codes and every session. The password, role and history are kept.
+1. Clears the second factor and deletes the recovery codes and every session, and revokes the user's API tokens. The password, role and history are kept.
 2. Writes a system audit row (`user.2fa_reset`) in the same transaction, so a reset that cannot be recorded does not happen and the command reports an error. The token is never written to the log.
 3. Prints a one-time recovery token. Hand it to the user over a channel you trust.
 
@@ -300,7 +300,7 @@ The user opens `/recover` on the panel, enters the token, and sets up the authen
 
 ### Reset another user's second factor from the panel
 
-An Owner can do the same for any Admin or Viewer on the Users page ("Reset two-factor"). It asks the Owner to confirm with a password or code first (valid for five minutes, as for the terminal), clears the factor, recovery codes and sessions of that user, and shows the one-time token once. The user enters it on `/recover`. The audit row `user.2fa_reset` names the Owner and the target user. The Owner account is refused here, including your own: for an Owner use the host command above.
+An Owner can do the same for any Admin or Viewer on the Users page ("Reset two-factor"). It asks the Owner to confirm with a password or code first (valid for five minutes, as for the terminal), clears the factor, recovery codes and sessions of that user, revokes their API tokens, and shows the one-time token once. The user enters it on `/recover`. The audit row `user.2fa_reset` names the Owner and the target user. The Owner account is refused here, including your own: for an Owner use the host command above.
 
 ### Disable a user
 

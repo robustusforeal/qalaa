@@ -198,6 +198,26 @@ async fn full_login(e: &Env, name: &str, secret: &[u8]) -> Client {
     c
 }
 
+async fn add_api_token(e: &Env, user: Uuid) {
+    sqlx::query(
+        "INSERT INTO api_tokens (user_id, name, role, token_hash, hint) \
+         VALUES ($1, 't', 'viewer', $2, 'hint')",
+    )
+    .bind(user)
+    .bind(hash_token(&user.to_string()).to_vec())
+    .execute(&e.pool)
+    .await
+    .unwrap();
+}
+
+async fn live_api_tokens(e: &Env, user: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn setup_creates_the_owner_once_then_is_404() {
@@ -927,6 +947,7 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
         .execute(&e.pool)
         .await
         .unwrap();
+    add_api_token(&e, id).await;
     let mut old = full_login(&e, "boss", &secret).await;
     assert_eq!(old.get("/").await.status, StatusCode::OK);
 
@@ -954,6 +975,7 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
             .unwrap(),
     );
     assert_eq!((sessions, codes), (0, 0));
+    assert_eq!(live_api_tokens(&e, id).await, 0);
     assert!(
         !store::find_user(&e.pool, id)
             .await
@@ -962,12 +984,14 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
             .totp_enrolled
     );
     let detail: String = sqlx::query_scalar(
-        "SELECT detail::text FROM audit_log WHERE action = 'user.2fa_reset' AND actor_kind = 'system'",
+        "SELECT detail::text FROM audit_log WHERE action = 'user.2fa_reset' AND actor_kind = 'system' \
+         ORDER BY id DESC LIMIT 1",
     )
     .fetch_one(&e.pool)
     .await
     .unwrap();
     assert!(!detail.contains(&token), "the token is never audited");
+    assert!(detail.contains("\"api_tokens_revoked\": 1"), "{detail}");
 
     // The password alone still cannot sign in or choose a factor.
     let mut c = Client::new(&e.state);
@@ -1305,6 +1329,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
         .await
         .unwrap()
     );
+    add_api_token(&e, id).await;
     let new_pw = qalaa_core::auth::token::new_token().unwrap();
     let code = recovery_code_of(&e, id).await;
     assert_eq!(c.get("/settings/password").await.status, StatusCode::OK);
@@ -1363,6 +1388,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
         .await
         .unwrap();
     assert_eq!(still, 2);
+    assert_eq!(live_api_tokens(&e, id).await, 1);
 
     // The right ones change it and end the other session, not this one.
     let r = c
@@ -1386,6 +1412,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
         .await
         .unwrap();
     assert_eq!(n, 1, "only the session that changed the password is left");
+    assert_eq!(live_api_tokens(&e, id).await, 0);
     assert_eq!(c.get("/").await.status, StatusCode::OK);
     // The code worked once, and no password reached the audit log.
     assert_eq!(
@@ -1409,6 +1436,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
     .await
     .unwrap();
     assert!(!logged.contains(&new_pw) && !logged.contains(pw()));
+    assert!(logged.contains("\"api_tokens_revoked\": 1"), "{logged}");
 }
 
 #[tokio::test]

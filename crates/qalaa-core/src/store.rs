@@ -188,18 +188,30 @@ pub async fn set_user_disabled(
     Ok(n == 1)
 }
 
-/// Replaces the user's password hash and ends every session except `keep` (the one that
-/// asked for the change). `old_hash` is the hash the caller verified: the update applies only
-/// if it is still the stored one, so a password changed meanwhile is never overwritten.
-/// Returns how many other sessions ended, or `None` (nothing changed, nothing ended) if the
-/// user is gone or the stored hash is no longer `old_hash`.
+/// Revokes every live API token of `user`, inside the caller's transaction.
+async fn revoke_api_tokens(tx: &mut sqlx::PgConnection, user: Uuid) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user)
+    .execute(tx)
+    .await?
+    .rows_affected())
+}
+
+/// Replaces the user's password hash, revokes the user's API tokens and ends every session
+/// except `keep` (the one that asked for the change). `old_hash` is the hash the caller
+/// verified: the update applies only if it is still the stored one, so a password changed
+/// meanwhile is never overwritten. Returns how many other sessions ended and how many tokens
+/// were revoked, or `None` (nothing changed) if the user is gone or the stored hash is no
+/// longer `old_hash`.
 pub async fn change_password(
     pool: &PgPool,
     user: Uuid,
     old_hash: &str,
     password_hash: &str,
     keep: &[u8],
-) -> Result<Option<u64>, sqlx::Error> {
+) -> Result<Option<(u64, u64)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let n = sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
         .bind(user)
@@ -222,8 +234,9 @@ pub async fn change_password(
         .execute(&mut *tx)
         .await?
         .rows_affected();
+    let revoked = revoke_api_tokens(&mut tx, user).await?;
     tx.commit().await?;
-    Ok(Some(ended))
+    Ok(Some((ended, revoked)))
 }
 
 /// Limits a non-owner user to `scope`, or lifts the limit, and ends that user's sessions so
@@ -837,8 +850,8 @@ pub async fn use_recovery_code(
     Ok(n == 1)
 }
 
-/// Host-side recovery: clears the user's second factor, recovery codes, sessions and any
-/// earlier recovery token, and stores the hash of a new one-time enrol token. Returns the
+/// Host-side recovery: clears the user's second factor, recovery codes, sessions, API tokens
+/// and any earlier recovery token, and stores the hash of a new one-time enrol token. Returns the
 /// user's id and role, or `None` if no such user exists. All or nothing: the system audit row
 /// named `audit_action` is written in the same transaction, so no reset goes unrecorded.
 pub async fn reset_second_factor(
@@ -917,6 +930,7 @@ async fn reset_factor(
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }
+    let revoked = revoke_api_tokens(&mut tx, id).await?;
     sqlx::query(
         "INSERT INTO enrol_tokens (token_hash, user_id, expires_at)
          VALUES ($1, $2, now() + make_interval(secs => $3))",
@@ -937,7 +951,11 @@ async fn reset_factor(
         action: audit_action.to_owned(),
         resource: "users".to_owned(),
         outcome: crate::audit::Outcome::Success,
-        detail: serde_json::json!({ "user": id.to_string(), "role": role.as_str() }),
+        detail: serde_json::json!({
+            "user": id.to_string(),
+            "role": role.as_str(),
+            "api_tokens_revoked": revoked,
+        }),
     };
     crate::audit::append(&mut *tx, &ev).await?;
     tx.commit().await?;
