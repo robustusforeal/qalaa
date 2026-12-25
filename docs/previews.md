@@ -35,6 +35,9 @@ It works with the same git hosts as builds: GitHub, Gitea (and Forgejo) and GitL
 - **New commits:** the preview is rebuilt at the new head commit.
 - **Closed or merged:** the preview's container is removed, its route is dropped, and its
   app is deleted. This also works if previews were switched off in the meantime.
+  A removal that cannot finish (a deploy of the preview is running, or the server cannot be
+  reached) is retried every minute until it does. The previews page marks such a preview and
+  has a **Remove preview** button.
 
 A preview takes the build settings, the deploy key, the health check and the resource
 limits of the app. Its build fetches the pull request head by the git host's ref
@@ -74,5 +77,3 @@ number, the host, the commit and the names of the secrets given, never values.
 
 - The panel does not post the address as a comment on the pull request: it has no outbound
   client or API token for the git hosts. This is a follow-up.
-- A preview that cannot be removed because a deploy of it is still running (the git host
-  gets 409) stays until you delete that app by hand; it keeps counting against the limit.

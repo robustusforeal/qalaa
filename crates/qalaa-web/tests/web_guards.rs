@@ -350,6 +350,7 @@ async fn viewer_gets_403_on_every_write() {
             format!("/apps/{id}/previews/settings"),
             "enabled=1&base=app.example.com".to_owned(),
         ),
+        (format!("/apps/{id}/previews/1/remove"), String::new()),
         (
             format!("/apps/{id}/builds/run"),
             "commit=abc&key=abcdefgh".to_owned(),

@@ -1913,6 +1913,8 @@
   "previews.col.host": "Address",
   "previews.col.branch": "Branch",
   "previews.col.updated": "Updated",
+  "previews.remove": "Remove preview",
+  "previews.closing": "Waiting to be removed. The panel keeps trying.",
   "previews.invalid.base": "The base domain is not a valid domain name.",
   "previews.invalid.max": "The number of previews must be between 1 and 10.",
   "previews.invalid.secrets": "Too many secret names. Name at most 50.",

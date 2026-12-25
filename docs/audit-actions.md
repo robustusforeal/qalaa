@@ -156,7 +156,7 @@ Sign-in, second factor, recovery, invite-accept and logout rows carry the client
 | `preview.settings_set` | The pull request preview settings of an app were changed. See [previews.md](previews.md). |
 | `preview.create` | A preview was created for a pull request. |
 | `preview.redeploy` | A new commit on a pull request queued a rebuild of its preview. |
-| `preview.remove` | A preview was removed because its pull request closed or merged. |
+| `preview.remove` | A preview was removed because its pull request closed or merged, or a user removed it. |
 | `preview.refused` | A preview was not made: the limit was reached, the pull request came from a fork, or the name or address was taken. The row says which. |
 | `registry.add` | A registry login was added. |
 | `registry.remove` | A registry login was removed. |

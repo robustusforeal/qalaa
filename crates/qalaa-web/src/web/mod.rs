@@ -176,6 +176,10 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/builds/detect", post(builds::detect_post))
         .route("/apps/{id}/previews", get(previews::get))
         .route(
+            "/apps/{id}/previews/{number}/remove",
+            post(previews::remove_post),
+        )
+        .route(
             "/apps/{id}/previews/settings",
             post(previews::settings_post),
         )
@@ -471,9 +475,15 @@ pub fn app(state: AppState) -> Router {
 }
 
 pub use domain_recheck::Recheck as DomainRecheck;
+/// One pass over the previews whose removal did not finish. The build worker starts the
+/// loop that repeats it.
+pub async fn remove_closing_previews(state: &AppState) {
+    previews::remove_closing(state).await;
+}
 
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
+    tokio::spawn(previews::retry_removals(state.clone()));
     build_worker::start(state).await
 }
 

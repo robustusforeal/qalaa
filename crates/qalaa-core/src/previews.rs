@@ -395,6 +395,8 @@ pub struct PreviewRow {
     pub head_branch: String,
     pub host: String,
     pub updated: String,
+    /// The pull request closed and the removal is not finished.
+    pub closing: bool,
 }
 
 fn row_of(r: &PgRow) -> Result<PreviewRow, sqlx::Error> {
@@ -406,10 +408,11 @@ fn row_of(r: &PgRow) -> Result<PreviewRow, sqlx::Error> {
         head_branch: r.try_get("head_branch")?,
         host: r.try_get("host")?,
         updated: r.try_get("updated")?,
+        closing: r.try_get("closing")?,
     })
 }
 
-const ROW_COLS: &str = "preview_app_id, pr_number, head_sha, head_branch, host, \
+const ROW_COLS: &str = "preview_app_id, pr_number, head_sha, head_branch, host, closing, \
      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS updated";
 
 pub async fn list(pool: &PgPool, parent: Uuid) -> Result<Vec<PreviewRow>, sqlx::Error> {
@@ -442,6 +445,27 @@ pub async fn get_by_pr(
 }
 
 /// True when the app is a preview of another app (it has no webhook of its own).
+/// Records that the preview must go, so a removal that cannot finish now is retried.
+pub async fn mark_closing(pool: &PgPool, preview_app: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE app_previews SET closing = true WHERE preview_app_id = $1")
+        .bind(preview_app)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The previews still to be removed, each with its parent app.
+pub async fn list_closing(pool: &PgPool) -> Result<Vec<(Uuid, PreviewRow)>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT parent_app_id, {ROW_COLS} FROM app_previews WHERE closing ORDER BY created_at"
+    )))
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| Ok((r.try_get("parent_app_id")?, row_of(r)?)))
+    .collect()
+}
+
 pub async fn is_preview(pool: &PgPool, app: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app_previews WHERE preview_app_id = $1)")
         .bind(app)
@@ -596,7 +620,8 @@ pub async fn refresh(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let done = sqlx::query(
-        "UPDATE app_previews SET head_sha = $2, head_branch = $3, updated_at = now()
+        "UPDATE app_previews SET head_sha = $2, head_branch = $3, updated_at = now(),
+             closing = false
          WHERE preview_app_id = $1",
     )
     .bind(preview_app)
