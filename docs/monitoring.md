@@ -35,12 +35,13 @@ server still being read when the next round starts is left out of that round.
 | `load_per_core` | server | The one-minute load average (`/proc/loadavg`) divided by the core count (`nproc`). Around 1 means every core is busy. A missing or odd file, or no core count, gives no sample, never zero |
 | `container_cpu_pct`, `container_mem_pct` | container | From `docker stats` |
 | `container_restarts_10m` | container | Restarts in the last ten minutes (the restart counter now, minus its lowest value in the window; a recreated container counts as none) |
+| `container_running` | container | 1 while Docker reports the container running, else 0. Watched for `qalaa-proxy`, `qalaa-proxy-net` and the current container of each app only. A removed container is not reported; when a deploy replaces a container, the alert on the old one ends |
 | `container_oom` | container | 1 when Docker reports the container was killed for running out of memory (`State.OOMKilled`), else 0. Set a memory limit on the app page for this to be able to fire |
 | `app_health_ok` | app | 1 if the app's health path answers, else 0. For a managed database or an app with health checks off: 1 while its container runs |
 | `server_up` | server | 1 if the round could read the server, else 0 |
 | `tls_days_left` | domain | Days until the certificate ends |
 
-Also stored but not alertable: `load1`, `container_running`, `container_restart_count`.
+Also stored but not alertable: `load1`, `container_restart_count`.
 
 `tls_days_left` is the certificate's issue time (from the proxy's `status.json`) plus 90 days,
 not a date read from the certificate. That is right for the built-in ACME client. Revisit it if
@@ -91,6 +92,7 @@ and a scope (everything, one server, or one app). These exist from the start:
 | CPU above 90% for 10 min | warning | 30 min |
 | A container restarted more than 3 times in 10 min | critical | 15 min |
 | A container was killed for running out of memory | critical | 15 min |
+| The proxy or an app's container stopped for 2 min (metric `container_running`) | critical | 15 min |
 | An app's health check failing for 2 min | critical | 15 min |
 | A server unreachable for 3 min | critical | 15 min |
 | A TLS certificate with fewer than 14 days left | warning | 24 h |

@@ -384,8 +384,26 @@ async fn watch_server(
         tracing::error!("monitoring: rules not checked, the next sample tries again: {e}");
     }
     let gone = gone(server.id, &samples);
-    end_alerts(&st, |_, target, _| {
-        gone(target).then_some("the target is gone")
+    let unwatched = unwatched(server.id, &samples, &obs);
+    let running_rules: Vec<Uuid> = match mstore::list_rules(&st.pool).await {
+        Ok(rules) => rules
+            .into_iter()
+            .filter(|r| r.metric == "container_running")
+            .map(|r| r.id)
+            .collect(),
+        Err(e) => {
+            tracing::error!("monitoring: rules not read, old containers not checked: {e}");
+            Vec::new()
+        }
+    };
+    end_alerts(&st, |rule, target, _| {
+        if gone(target) {
+            Some("the target is gone")
+        } else if unwatched.contains(target) && running_rules.contains(&rule) {
+            Some("the container was replaced")
+        } else {
+            None
+        }
     })
     .await;
     st.monitor_seen.store(now_secs(), Ordering::Relaxed);
@@ -521,6 +539,20 @@ fn gone(server: Uuid, samples: &[Sample]) -> impl Fn(&str) -> bool {
     move |target| kinds.iter().any(|k| target.starts_with(k.as_str())) && !seen.contains(target)
 }
 
+/// Containers Docker still lists that nothing expects to run, such as the one a deploy
+/// replaced: an alert that one stopped would never clear.
+fn unwatched(server: Uuid, samples: &[Sample], obs: &[Obs]) -> HashSet<String> {
+    let mut targets: HashSet<String> = samples
+        .iter()
+        .filter(|s| s.metric == "container_running")
+        .map(|s| s.entity.target(server))
+        .collect();
+    for o in obs.iter().filter(|o| o.metric == "container_running") {
+        targets.remove(&o.target);
+    }
+    targets
+}
+
 /// The server or app a target belongs to is not registered any more.
 fn unregistered(target: &str, servers: &[ServerRecord], apps: &[AppRecord]) -> bool {
     let id_of = |rest: &str| {
@@ -537,6 +569,9 @@ fn unregistered(target: &str, servers: &[ServerRecord], apps: &[AppRecord]) -> b
         .and_then(id_of)
         .is_some_and(|id| !servers.iter().any(|s| s.id == id))
 }
+
+/// The proxy containers `scripts/proxy-update.sh` runs.
+const PROXY_CONTAINERS: [&str; 2] = ["qalaa-proxy", "qalaa-proxy-net"];
 
 /// Turns samples into what rules can watch. `lowest` is the lowest restart count each
 /// container showed in the last ten minutes.
@@ -560,6 +595,17 @@ pub fn observations(
                     "container_restarts_10m",
                     restart_delta(s.value, lowest.get(&target).copied()),
                 ),
+                // Only what should be running: a finished job or an old container that was
+                // stopped on purpose is not an outage.
+                "container_running" => match &s.entity {
+                    Entity::Container(n)
+                        if PROXY_CONTAINERS.contains(&n.as_str())
+                            || app_of_container(n).is_some() =>
+                    {
+                        ("container_running", s.value)
+                    }
+                    _ => return None,
+                },
                 m @ ("cpu_pct" | "mem_pct" | "disk_pct" | "inode_pct" | "load_per_core"
                 | "container_cpu_pct" | "container_mem_pct" | "container_oom"
                 | "app_health_ok" | "server_up" | "tls_days_left") => (m, s.value),
@@ -834,15 +880,21 @@ mod tests {
         let metrics: Vec<_> = obs.iter().map(|o| o.metric).collect();
         assert_eq!(
             metrics,
-            ["cpu_pct", "disk_pct", "container_mem_pct", "app_health_ok"]
+            [
+                "cpu_pct",
+                "disk_pct",
+                "container_running",
+                "container_mem_pct",
+                "app_health_ok"
+            ]
         );
         assert_eq!(obs[1].label, "srv-1:/");
         assert_eq!(
-            obs[2].app_id,
+            obs[3].app_id,
             Some(Uuid::from_u128(9)),
             "the container belongs to the app"
         );
-        assert_eq!(obs[3].label, "app-9");
+        assert_eq!(obs[4].label, "app-9");
         assert!(obs.iter().all(|o| o.server_id == s.id));
     }
 
@@ -1276,5 +1328,22 @@ mod tests {
         drop(checking);
         assert_eq!(retiring.await.unwrap().unwrap().notices.len(), 1);
         assert!(store::remove_server(&pool, sid).await.unwrap());
+    }
+
+    #[test]
+    fn a_stopped_container_is_watched_only_if_it_should_run() {
+        let samples = ["qalaa-proxy", "web-now", "one-off-job"]
+            .map(|n| sample(Entity::Container(n.into()), "container_running", 0.0));
+        let apps = [app(7, Some("web-now"))];
+        let seen: Vec<String> = observations(&server(), &samples, &HashMap::new(), &apps)
+            .into_iter()
+            .map(|o| o.label)
+            .collect();
+        assert_eq!(seen, ["srv-1/qalaa-proxy", "srv-1/web-now"]);
+        let obs = observations(&server(), &samples, &HashMap::new(), &apps);
+        assert_eq!(
+            unwatched(server().id, &samples, &obs),
+            HashSet::from([samples[2].entity.target(server().id)])
+        );
     }
 }
