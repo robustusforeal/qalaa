@@ -38,11 +38,18 @@ pub fn now_secs() -> i64 {
 
 /// Marks jobs a stopped panel left running as failed, then starts the worker.
 pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
+    let cut_off = backups::running_restores(&st.pool).await?;
     let stale = backups::fail_interrupted(&st.pool).await?;
     if stale > 0 {
         tracing::warn!(
             "{stale} backup job(s) were interrupted by the last stop and are marked failed"
         );
+    }
+    for (target, safety) in cut_off {
+        if let Some(t) = backups::get_target(&st.pool, target).await? {
+            let why = "the panel stopped during the restore";
+            super::restore::alert_failed(&st, &t, safety, "interrupted", why).await;
+        }
     }
     tokio::spawn(worker(st));
     Ok(())

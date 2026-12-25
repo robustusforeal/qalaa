@@ -690,6 +690,12 @@ async fn render(
     } else {
         None
     };
+    if rows
+        .first()
+        .is_some_and(|b| super::progress::building(b.status))
+    {
+        body.push_str(&super::progress::follow_link(l, app.id));
+    }
     body.push_str(&builds_table(cx, &rows, can_manage, next));
     body.push_str(&latest_note(l, rows.len(), LIST));
     page(l, status, "builds.title", &nav(cx), &body)

@@ -36,6 +36,9 @@ pub enum Kind {
     BackupFailed,
     DrillFailed,
     AuditExportFailed,
+    /// A restore failed or was cut off: `digest` holds the safety backup, and the app may
+    /// be stopped.
+    RestoreFailed,
     /// A new version was rolled back by itself because its health probes failed.
     AutoRollback,
 }
@@ -51,6 +54,7 @@ impl Kind {
             Kind::BackupFailed => "mail.subject.backup_failed",
             Kind::DrillFailed => "mail.subject.drill_failed",
             Kind::AuditExportFailed => "mail.subject.audit_export_failed",
+            Kind::RestoreFailed => "mail.subject.restore_failed",
             Kind::AutoRollback => "mail.subject.auto_rollback",
         }
     }
@@ -121,7 +125,14 @@ fn section(l: Locale, a: &FailureAlert, link: &str, safe_error: &str) -> String 
         "{}{}{}{}{}{}",
         line("mail.field.app", &a.app),
         line("mail.field.server", &a.server),
-        line("mail.field.digest", &a.digest),
+        line(
+            if a.kind == Kind::RestoreFailed {
+                "mail.field.safety_backup"
+            } else {
+                "mail.field.digest"
+            },
+            &a.digest
+        ),
         line("mail.field.code", &a.code),
         line("mail.field.error", safe_error),
         line("mail.field.link", link),
@@ -139,7 +150,7 @@ pub fn compose(
 ) -> Mail {
     let base = public_url.unwrap_or("").trim_end_matches('/');
     let link = match a.kind {
-        Kind::BackupFailed | Kind::DrillFailed => format!("{base}/backups"),
+        Kind::BackupFailed | Kind::DrillFailed | Kind::RestoreFailed => format!("{base}/backups"),
         Kind::AuditExportFailed => format!("{base}/backups/audit"),
         Kind::StackDeploy => format!("{base}/stacks/{}", a.app_id),
         Kind::Deploy | Kind::Rollback | Kind::Build | Kind::AutoRollback | Kind::Test => {
@@ -365,7 +376,8 @@ impl Alerts {
         now: Instant,
     ) -> Option<Mail> {
         self.smtp.as_ref()?;
-        if !self.limiter.allow(a.app_id, now) {
+        // A restore is started by a person and may leave the app down: never held back.
+        if a.kind != Kind::RestoreFailed && !self.limiter.allow(a.app_id, now) {
             return None;
         }
         Some(compose(a, self.language, self.public_url.as_deref(), env))
@@ -478,7 +490,9 @@ pub fn spawn_send(st: &AppState, alert: FailureAlert, mail: Mail) {
     tokio::spawn(async move {
         let resource = match alert.kind {
             Kind::Test => "alerts".to_owned(),
-            Kind::BackupFailed | Kind::DrillFailed => format!("backup-target:{}", alert.app_id),
+            Kind::BackupFailed | Kind::DrillFailed | Kind::RestoreFailed => {
+                format!("backup-target:{}", alert.app_id)
+            }
             Kind::AuditExportFailed => "audit-export".to_owned(),
             Kind::StackDeploy => format!("stack:{}", alert.app_id),
             Kind::Deploy | Kind::Rollback | Kind::Build | Kind::AutoRollback => {
@@ -811,5 +825,19 @@ mod tests {
             mail.body
                 .contains(&format!("https://panel.example/stacks/{}", a.app_id))
         );
+    }
+
+    #[test]
+    fn a_failed_restore_names_the_app_the_safety_backup_and_that_it_may_be_stopped() {
+        let a = FailureAlert {
+            kind: Kind::RestoreFailed,
+            app: "web / main".into(),
+            digest: "11111111-2222".into(),
+            ..alert()
+        };
+        let mail = compose(&a, Locale::En, None, &[]);
+        assert!(mail.subject.contains("may be stopped"));
+        assert!(mail.body.contains("web / main"));
+        assert!(mail.body.contains("Safety backup: 11111111-2222"));
     }
 }
