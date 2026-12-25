@@ -14,6 +14,8 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+use crate::build::CommitSha;
+
 /// Printed by the inspect step when the repository has its own Dockerfile.
 pub const MARK_DOCKERFILE: &str = "QALAA-DOCKERFILE";
 /// Files whose presence detection depends on. The inspect step tests each with `[ -f ]` and
@@ -197,6 +199,12 @@ pub fn parse_inspect(out: &str) -> Inspected {
         }
     }
     Inspected::Source(l)
+}
+
+/// The commit a preview looked at, from its `C <sha>` line.
+pub fn inspected_commit(out: &str) -> Option<CommitSha> {
+    out.lines()
+        .find_map(|l| l.strip_prefix("C ").and_then(CommitSha::parse))
 }
 
 /// The first number in `s` read as `major` or `major.minor`, from text such as `>=18`,

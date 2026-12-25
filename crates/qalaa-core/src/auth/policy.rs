@@ -39,6 +39,8 @@ pub enum Action {
     ManageDeployPolicy,
     /// Sign-in with an OpenID Connect provider: provider, secret, domains, roles. Owner only.
     ManageOidc,
+    /// The DNS provider token: it can change the records of every zone it covers. Owner only.
+    ManageDns,
     /// The panel's own update check and update request. Owner only: it replaces the program
     /// that runs everything else.
     ManageUpdates,
@@ -66,9 +68,10 @@ pub fn allowed(role: Role, action: Action) -> bool {
         Action::ViewLogs => matches!(role, Role::Owner | Role::Admin),
         Action::ManageAppearance => matches!(role, Role::Owner),
         Action::ManageTokens => matches!(role, Role::Owner | Role::Admin),
-        Action::ManageDeployPolicy | Action::ManageOidc | Action::ManageUpdates => {
-            matches!(role, Role::Owner)
-        }
+        Action::ManageDeployPolicy
+        | Action::ManageOidc
+        | Action::ManageDns
+        | Action::ManageUpdates => matches!(role, Role::Owner),
     }
 }
 
@@ -191,6 +194,13 @@ mod tests {
             require(Role::Viewer, Action::ManageDeployPolicy),
             Err(Forbidden)
         );
+    }
+
+    #[test]
+    fn only_owner_manages_the_dns_token() {
+        assert!(require(Role::Owner, Action::ManageDns).is_ok());
+        assert_eq!(require(Role::Admin, Action::ManageDns), Err(Forbidden));
+        assert_eq!(require(Role::Viewer, Action::ManageDns), Err(Forbidden));
     }
 
     #[test]

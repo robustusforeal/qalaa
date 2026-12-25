@@ -207,6 +207,10 @@ pub struct BuildConfig {
     pub plan_start: String,
     /// The last plan detected for this app (`build_source::SourcePlan` as JSON), if any.
     pub detected_plan: Option<serde_json::Value>,
+    /// `build` or `preview`, and the commit that was looked at. `None` for a plan saved
+    /// before these were recorded.
+    pub plan_source: Option<String>,
+    pub plan_commit: Option<String>,
 }
 
 fn config_of(r: &PgRow) -> Result<BuildConfig, sqlx::Error> {
@@ -231,6 +235,8 @@ fn config_of(r: &PgRow) -> Result<BuildConfig, sqlx::Error> {
         plan_build: r.try_get("plan_build")?,
         plan_start: r.try_get("plan_start")?,
         detected_plan: r.try_get("detected_plan")?,
+        plan_source: r.try_get("plan_source")?,
+        plan_commit: r.try_get("plan_commit")?,
     })
 }
 
@@ -239,7 +245,7 @@ macro_rules! config_cols {
         "app_id, repo_url, branch, builder_server_id, hook_secret_enc, deploy_key_enc, checks, \
          check_timeout_secs, migration_cmd, migration_db_image, auto_deploy, \
          context_dir, dockerfile_path, fetch_submodules, \
-         plan_install, plan_build, plan_start, detected_plan"
+         plan_install, plan_build, plan_start, detected_plan, plan_source, plan_commit"
     };
 }
 
@@ -377,18 +383,60 @@ pub async fn save_config(pool: &PgPool, c: &ConfigInput<'_>) -> Result<Saved, sq
     }
 }
 
+/// Numbers one look at a repository. Take it before reading the settings the look uses, and
+/// pass it to [`set_detected_plan`].
+pub async fn next_plan_look(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT nextval('build_plan_look')")
+        .fetch_one(pool)
+        .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanSource {
+    Build,
+    Preview,
+}
+
+/// One look at a repository that produced a plan.
+pub struct PlanLook<'a> {
+    pub number: i64,
+    pub source: PlanSource,
+    pub commit: Option<&'a str>,
+    /// The settings the look used.
+    pub config: &'a BuildConfig,
+}
+
 /// Saves the plan detected for an app (a `build_source::SourcePlan` as JSON), so the page can
-/// show it. `false` when the app has no build settings (it may have been deleted meanwhile).
+/// show it. `false` when nothing was saved: the settings that decide what is inspected have
+/// changed or are gone, or a later look already saved its plan.
 pub async fn set_detected_plan(
     pool: &PgPool,
-    app: Uuid,
+    look: &PlanLook<'_>,
     plan: &serde_json::Value,
 ) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query("UPDATE app_build_config SET detected_plan = $2 WHERE app_id = $1")
-        .bind(app)
-        .bind(plan)
-        .execute(pool)
-        .await?;
+    let c = look.config;
+    let done = sqlx::query(
+        "UPDATE app_build_config
+         SET detected_plan = $2, plan_source = $3, plan_commit = $4, plan_look = $5
+         WHERE app_id = $1 AND repo_url = $6 AND branch = $7 AND context_dir = $8
+             AND dockerfile_path = $9 AND fetch_submodules = $10
+             AND (plan_look IS NULL OR plan_look < $5)",
+    )
+    .bind(c.app_id)
+    .bind(plan)
+    .bind(match look.source {
+        PlanSource::Build => "build",
+        PlanSource::Preview => "preview",
+    })
+    .bind(look.commit)
+    .bind(look.number)
+    .bind(&c.repo_url)
+    .bind(&c.branch)
+    .bind(&c.context_dir)
+    .bind(&c.dockerfile_path)
+    .bind(c.fetch_submodules)
+    .execute(pool)
+    .await?;
     Ok(done.rows_affected() == 1)
 }
 

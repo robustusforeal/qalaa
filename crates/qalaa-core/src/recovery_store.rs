@@ -15,7 +15,8 @@ use crate::recovery::{AppIn, Candidate, Seed, StepKind, TargetIn};
 pub async fn plan_inputs(pool: &PgPool, server: Uuid) -> Result<Vec<AppIn>, sqlx::Error> {
     let apps = sqlx::query(
         "SELECT a.id, a.name, EXISTS (SELECT 1 FROM managed_databases m WHERE m.app_id = a.id) AS is_db
-           FROM apps a WHERE a.server_id = $1 ORDER BY a.name",
+           FROM apps a WHERE a.server_id = $1
+            AND NOT EXISTS (SELECT 1 FROM app_stacks k WHERE k.app_id = a.id) ORDER BY a.name",
     )
     .bind(server)
     .fetch_all(pool)

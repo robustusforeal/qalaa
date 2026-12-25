@@ -315,11 +315,22 @@ async fn viewer_gets_403_on_every_write() {
         ),
         (format!("/apps/{id}/domains/{id}/verify"), String::new()),
         (format!("/apps/{id}/domains/{id}/remove"), String::new()),
+        (
+            format!("/apps/{id}/domains/{id}/dns"),
+            "record_id=r1&kind=A&content=c&target=d".to_owned(),
+        ),
+        ("/settings/dns".to_owned(), "token=t".to_owned()),
+        ("/settings/dns/remove".to_owned(), String::new()),
+        ("/settings/dns/check".to_owned(), String::new()),
         (format!("/apps/{id}/proxy/apply"), String::new()),
         (format!("/apps/{id}/proxy/mode"), "mode=caddy".to_owned()),
         (
             format!("/apps/{id}/builds/settings"),
             format!("repo=r&branch=main&builder={id}&timeout=600"),
+        ),
+        (
+            format!("/apps/{id}/previews/settings"),
+            "enabled=1&base=app.example.com".to_owned(),
         ),
         (
             format!("/apps/{id}/builds/run"),

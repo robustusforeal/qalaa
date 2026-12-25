@@ -2,7 +2,7 @@
 
 Qalaa installs no agent. The panel opens an SSH connection to a server and runs commands there. This page lists those commands by purpose, the files Qalaa writes, and what it never does. It is meant for people who must decide whether to give the panel an SSH user.
 
-The commands are built in [`crates/qalaa-ssh/src`](../crates/qalaa-ssh/src): `cmd.rs` (deploy), `dbcmd.rs` (managed databases), `backupcmd.rs` (backups and drills), `buildcmd.rs` (builds), `opscmd.rs` (jobs, cleanup, security checks), `monitor.rs` (monitoring) and `adopt.rs`. Every changing value is checked against an allow-list and single-quoted before it reaches a shell word. Tests in those files check that hostile names are refused.
+The commands are built in [`crates/qalaa-ssh/src`](../crates/qalaa-ssh/src): `cmd.rs` (deploy), `dbcmd.rs` (managed databases), `stackcmd.rs` (stacks), `backupcmd.rs` (backups and drills), `buildcmd.rs` (builds), `opscmd.rs` (jobs, cleanup, security checks), `monitor.rs` (monitoring) and `adopt.rs`. Every changing value is checked against an allow-list and single-quoted before it reaches a shell word. Tests in those files check that hostile names are refused.
 
 ## Before any command
 
@@ -42,6 +42,10 @@ Who can deploy, restart and run jobs: Owner and Admin. See [roles.md](roles.md).
 ### Managed databases
 
 `docker run` of the engine image with a named volume, a readiness check with `docker exec`, and `docker volume rm` only when an Owner or Admin ticks the box to delete the data. See [databases.md](databases.md).
+
+### Stacks
+
+`docker compose version`, `docker compose -p qalaa-stack-NAME up -d --remove-orphans` with the re-written compose file on stdin, `stop`, `restart` and `down` of the same project, and `docker ps -a` filtered by the project label to read the state of each service. The secrets are written to a mode-600 file in `/dev/shm` for the duration of the command and removed by a `trap`. See [stacks.md](stacks.md).
 
 ### Backups and restore drills
 

@@ -111,6 +111,13 @@ static GROUPS: [Group; 4] = [
                 also: &[],
             },
             Link {
+                href: "/stacks",
+                key: "nav.stacks",
+                icon: "M12 3l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5",
+                needs: Some(Action::ViewApps),
+                also: &[],
+            },
+            Link {
                 href: "/projects",
                 key: "nav.projects",
                 icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2",
@@ -197,6 +204,13 @@ static GROUPS: [Group; 4] = [
                 key: "nav.oidc",
                 icon: "M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6zM9 12l2 2 4-4",
                 needs: Some(Action::ManageOidc),
+                also: &[],
+            },
+            Link {
+                href: "/settings/dns",
+                key: "nav.dns",
+                icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M7 8h10M7 16h10",
+                needs: Some(Action::ManageDns),
                 also: &[],
             },
             Link {
@@ -497,6 +511,7 @@ mod tests {
             "/terminal",
             "/settings/tokens",
             "/settings/appearance",
+            "/settings/dns",
             "/apps/import",
             "/apps/templates",
         ] {

@@ -84,6 +84,7 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         // pages
         g(""),
         g("/builds"),
+        g("/previews"),
         g("/move"),
         // logs and the log socket
         g("/logs"),
@@ -108,9 +109,11 @@ fn app_routes(id: Uuid) -> Vec<Request<Body>> {
         p("/scan-policy"),
         p("/builds/run"),
         p("/builds/settings"),
+        p("/previews/settings"),
         p("/move"),
         p(&format!("/approvals/{id}/approve")),
         p(&format!("/domains/{id}/remove")),
+        p(&format!("/domains/{id}/dns")),
         p(&format!("/jobs/{id}/run")),
     ]
 }
@@ -204,6 +207,7 @@ async fn every_page_that_is_not_named_safe_is_closed_to_a_limited_user() {
         "/workspace".to_owned(),
         "/apps/templates".to_owned(),
         "/settings/appearance".to_owned(),
+        "/settings/dns".to_owned(),
     ];
     for p in pages {
         let s = status(Role::Admin, AppScope::Only(vec![id]), get(&p)).await;

@@ -3,7 +3,8 @@
 //! thing that lets a request in, and it is checked before any
 //! other work. Order: rate limit, find the app, verify the signature in constant time,
 //! pick the event, decide whether the push is for the app's branch, reject a replayed
-//! delivery id, queue a build. The handler only queues; the worker does the build.
+//! delivery id, queue a build. The handler only queues; the worker does the build. A pull
+//! request event goes to `previews.rs` once the same signature check has passed.
 
 use std::net::SocketAddr;
 use std::time::Instant;
@@ -17,10 +18,12 @@ use qalaa_core::build::{Branch, PushDecision, decide_push};
 use qalaa_core::builds::{self, Enqueued};
 use qalaa_core::deploy::AppName;
 use qalaa_core::hook::{EventKind, identify};
+use qalaa_core::previews::is_preview;
 
 use super::actions;
 use super::common::audit;
 use super::ctx::pick_ip;
+use super::previews;
 use super::state::AppState;
 
 type Reply = (StatusCode, &'static str);
@@ -83,6 +86,15 @@ pub async fn git_post(
         }
     };
     let resource = format!("app:{}", cfg.app_id);
+    // A preview has no webhook of its own: it answers like an unknown name.
+    match is_preview(&st.pool, cfg.app_id).await {
+        Ok(false) => {}
+        Ok(true) => return BAD_SIGNATURE,
+        Err(e) => {
+            tracing::error!("hook: preview check failed: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        }
+    }
     let secret = match builds::open_hook_secret(&st.vault, cfg.app_id, &cfg.hook_secret_enc) {
         Ok(s) => s,
         Err(e) => {
@@ -108,13 +120,20 @@ pub async fn git_post(
     };
     st.hook_limiter.refund(&ip);
 
-    match incoming.kind() {
+    let kind = incoming.kind();
+    match kind {
         EventKind::Ping => return (StatusCode::OK, "pong"),
-        EventKind::Push => {}
+        EventKind::Push | EventKind::PullRequest => {}
         EventKind::Other => return (StatusCode::ACCEPTED, "event ignored"),
     }
     if !header(&headers, "content-type").is_some_and(|c| c.starts_with("application/json")) {
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "send application/json");
+    }
+    if kind == EventKind::PullRequest {
+        let Some(delivery) = incoming.delivery.filter(|d| delivery_ok(d)) else {
+            return (StatusCode::BAD_REQUEST, "missing delivery id");
+        };
+        return previews::handle(&st, &cfg, incoming.host, &body, delivery).await;
     }
     let Ok(branch) = Branch::parse(&cfg.branch) else {
         tracing::error!("hook: stored branch of app {} is invalid", cfg.app_id);

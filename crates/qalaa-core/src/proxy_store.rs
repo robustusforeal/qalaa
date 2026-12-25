@@ -276,9 +276,13 @@ pub async fn server_routes(
                 d.basic_auth_user, d.basic_auth_hash, d.ip_allow,
                 d.rate_rps, d.rate_burst, d.ip_block,
                 a.maintenance, a.maintenance_message, a.maintenance_allow,
-                d.hsts_max_age, rd.hostname AS redirect_host
+                d.hsts_max_age, rd.hostname AS redirect_host,
+                a.name AS app_name, sr.service AS stack_service, sr.port AS stack_port,
+                k.status AS stack_status
          FROM domains d JOIN apps a ON a.id = d.app_id
               LEFT JOIN domains rd ON rd.id = d.redirect_to AND rd.verified
+              LEFT JOIN stack_routes sr ON sr.domain_id = d.id
+              LEFT JOIN app_stacks k ON k.app_id = a.id
          WHERE a.server_id = $1 AND d.verified ORDER BY d.hostname",
     )
     .bind(server)
@@ -287,11 +291,26 @@ pub async fn server_routes(
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
         let app: Uuid = r.try_get("app_id")?;
-        let current: Option<String> = r.try_get("current_container")?;
-        let Some(container) = overrides.get(&app).cloned().or(current) else {
-            continue;
+        let stack_service: Option<String> = r.try_get("stack_service")?;
+        let (container, port): (String, i32) = if let Some(service) = stack_service {
+            // A domain of a stack goes to one of its services, by the container name the
+            // panel gave it, and only while the stack is running.
+            let status: Option<String> = r.try_get("stack_status")?;
+            if status.as_deref() != Some("running") {
+                continue;
+            }
+            let name: String = r.try_get("app_name")?;
+            (
+                crate::stack::container_name(&name, &service),
+                r.try_get("stack_port")?,
+            )
+        } else {
+            let current: Option<String> = r.try_get("current_container")?;
+            let Some(container) = overrides.get(&app).cloned().or(current) else {
+                continue;
+            };
+            (container, r.try_get("internal_port")?)
         };
-        let port: i32 = r.try_get("internal_port")?;
         out.push(RouteEntry {
             host: r.try_get("hostname")?,
             container,

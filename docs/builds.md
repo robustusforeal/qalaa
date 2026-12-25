@@ -93,6 +93,10 @@ app, so the page always shows the last one. The build log starts its build step 
 *build plan* section that names the language, version, every command and which of them the
 app settings overrode, or says that the repository's Dockerfile was used.
 
+The page says whether the saved plan comes from a preview or a build, and for which commit. A
+result never replaces the plan of a look that started later, or of other source settings. Each
+builder runs one preview at a time; a second *Detect now* is refused until it finishes.
+
 **Overriding.** The build settings have an install, a build and a start command. An empty
 field keeps the detected command, and the detected one is shown in the field as a hint. Write
 `true` in the install or build field to skip that step. The overrides are saved per app and
@@ -139,6 +143,8 @@ the log says what to add.
 - At most 5 builds may wait for one app. More are refused with 429.
 - Only one build per app runs at a time (a partial unique index). Builds of different apps
   run side by side, up to `QALAA_BUILD_CONCURRENCY`.
+- Pull request and merge request events are handled by the same endpoint after the same
+  credential check; see [previews.md](previews.md).
 - The queue is the `builds` table, so queued builds survive a restart. A build that was
   running when the panel stopped is marked failed (`interrupted`).
 
