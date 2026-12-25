@@ -18,7 +18,7 @@ use qalaa_core::scan::{Mode, Scanned, Severity};
 use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::{
-    app_ops_store, database_store, health_store, proxy_apply, proxy_store, stack_store,
+    app_ops_store, database_store, health_store, jobs_store, proxy_apply, proxy_store, stack_store,
     volumes_store,
 };
 use qalaa_ssh::SshDocker;
@@ -562,6 +562,10 @@ async fn apply_and_record(
     let recorded = proxy_store::set_current_container(&st.pool, app, container).await;
     Ok((format!("{applied:?}"), recorded))
 }
+/// How long a deploy waits for a scheduled job running in the container it replaces.
+const JOB_WAIT: Duration = Duration::from_secs(10 * 60);
+const JOB_POLL: Duration = Duration::from_secs(5);
+
 impl Switch for ProxySwitch<'_> {
     async fn switch_to(&self, container: &str) -> Result<(), SwitchError> {
         if self.hold {
@@ -587,6 +591,16 @@ impl Switch for ProxySwitch<'_> {
                     SwitchError::NotSwitched(why)
                 })
             }
+        }
+    }
+
+    async fn before_stop(&self) {
+        let app = self.job.app.id;
+        match jobs_store::wait_before_stop(&self.st.pool, app, JOB_WAIT, JOB_POLL).await {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(%app, "{n} scheduled job run(s) cut off by the deploy"),
+            // The deploy goes on: the new version already has the traffic.
+            Err(e) => tracing::error!(%app, "running jobs not read before the stop: {e}"),
         }
     }
 }
