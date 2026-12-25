@@ -20,9 +20,12 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::deploy::AppName;
 use qalaa_core::deploy_flow::redact;
+use qalaa_core::dns_store;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply;
+use qalaa_core::proxy_config::Hostname;
 use qalaa_core::proxy_store;
+use qalaa_core::role::Role;
 use qalaa_core::runtime::Runtime;
 use qalaa_core::stack::{self, Refusal};
 use qalaa_core::stack_store::{self, NewStack, StackRow, Status};
@@ -35,6 +38,7 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
+use super::dns;
 use super::html::{
     alert, empty_state, esc, field, form, form_l, page, redirect, submit, submit_danger,
     submit_quiet, textarea,
@@ -541,10 +545,10 @@ pub async fn detail_get(
 
     let mut status = status_label(l, row.status);
     if let Some(code) = row.error_code.as_deref() {
-        let key = if code == "no_compose" {
-            "stacks.code.no_compose"
-        } else {
-            "stacks.code.failed"
+        let key = match code {
+            "no_compose" => "stacks.code.no_compose",
+            "interrupted" => "stacks.code.interrupted",
+            _ => "stacks.code.failed",
         };
         status.push_str(&format!("<br>{}", esc(&t(l, key))));
         // The captured output can name paths and images: managers only.
@@ -1026,9 +1030,34 @@ pub struct DeleteForm {
     confirm: String,
     #[serde(default)]
     remove_volumes: Option<String>,
+    #[serde(default)]
+    remove_records: Option<String>,
 }
 
-fn delete_page(cx: &Ctx, row: &StackRow, status: StatusCode, error_key: Option<&str>) -> Response {
+type DnsRecords = Result<Vec<(Uuid, String, dns_store::Created)>, sqlx::Error>;
+
+/// The DNS records the panel created for this stack's domains. A limited user is not
+/// offered DNS, as on the domains page.
+async fn dns_records(st: &AppState, cx: &Ctx, id: Uuid) -> DnsRecords {
+    if cx
+        .session
+        .as_ref()
+        .is_none_or(|a| a.info.scope.is_limited())
+    {
+        return Ok(Vec::new());
+    }
+    dns_store::records_of(&st.pool, id)
+        .await
+        .inspect_err(|e| tracing::error!("reading the stack's dns records failed: {e}"))
+}
+
+async fn delete_page(
+    st: &AppState,
+    cx: &Ctx,
+    row: &StackRow,
+    status: StatusCode,
+    error_key: Option<&str>,
+) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
     body.push_str(&format!(
@@ -1038,8 +1067,23 @@ fn delete_page(cx: &Ctx, row: &StackRow, status: StatusCode, error_key: Option<&
         esc(&t(l, "stacks.delete.warning")),
         esc(&t(l, "stacks.delete.keep_volumes")),
     ));
+    let records = match dns_records(st, cx, row.id).await {
+        Ok(r) if r.is_empty() => String::new(),
+        Ok(r) => {
+            let hosts: String = r
+                .iter()
+                .map(|(_, host, _)| format!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(host)))
+                .collect();
+            format!(
+                "<p>{}</p><ul>{hosts}</ul><p><label><input type=\"checkbox\" name=\"remove_records\" value=\"yes\"> {}</label></p>",
+                esc(&t(l, "stacks.delete.records")),
+                esc(&t(l, "stacks.delete.remove_records")),
+            )
+        }
+        Err(_) => alert(l, "error.internal"),
+    };
     let inner = format!(
-        "{}<p><label><input type=\"checkbox\" name=\"remove_volumes\" value=\"yes\"> {}</label></p>{}",
+        "{}<p><label><input type=\"checkbox\" name=\"remove_volumes\" value=\"yes\"> {}</label></p>{records}{}",
         field(
             l,
             "stacks.delete.confirm_label",
@@ -1070,7 +1114,7 @@ pub async fn delete_get(
         return r;
     }
     match load(&st, &cx, id).await {
-        Ok(row) => delete_page(&cx, &row, StatusCode::OK, None),
+        Ok(row) => delete_page(&st, &cx, &row, StatusCode::OK, None).await,
         Err(r) => r,
     }
 }
@@ -1092,14 +1136,16 @@ pub async fn delete_post(
     };
     if f.confirm.trim() != row.name {
         return delete_page(
+            &st,
             &cx,
             &row,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("stacks.delete.mismatch"),
-        );
+        )
+        .await;
     }
     if row.status == Status::Deploying {
-        return delete_page(&cx, &row, StatusCode::CONFLICT, Some("stacks.busy"));
+        return delete_page(&st, &cx, &row, StatusCode::CONFLICT, Some("stacks.busy")).await;
     }
     let server = match server_of(&st, &cx, &row).await {
         Ok(s) => s,
@@ -1133,12 +1179,16 @@ pub async fn delete_post(
         )
         .await;
         return delete_page(
+            &st,
             &cx,
             &row,
             StatusCode::BAD_GATEWAY,
             Some("stacks.delete.failed"),
-        );
+        )
+        .await;
     }
+    // Read before the domains, and the memory of their records, go with the row.
+    let records = dns_records(&st, &cx, id).await;
     match stack_store::delete(&st.pool, id).await {
         Ok(_) => {
             audit(
@@ -1157,7 +1207,8 @@ pub async fn delete_post(
                 proxy_apply::apply(&st.pool, &docker_of(&server), server.id, &HashMap::new()),
             )
             .await;
-            redirect("/stacks")
+            let delete = f.remove_records.is_some();
+            after_delete(&st, &cx, who(a), &server, id, records, delete).await
         }
         Err(e) => {
             tracing::error!("delete stack row failed: {e}");
@@ -1173,4 +1224,42 @@ pub async fn delete_post(
             internal(cx.locale)
         }
     }
+}
+
+/// Deletes the records when asked to, or names them for removal by hand.
+async fn after_delete(
+    st: &AppState,
+    cx: &Ctx,
+    actor: Option<(Uuid, Role)>,
+    server: &ServerRecord,
+    stack: Uuid,
+    records: DnsRecords,
+    delete: bool,
+) -> Response {
+    let l = cx.locale;
+    let mut body = match &records {
+        Ok(r) if r.is_empty() => return redirect("/stacks"),
+        Ok(_) => String::new(),
+        Err(_) => alert(l, "dns.delete_manually"),
+    };
+    for (domain, host, created) in records.unwrap_or_default() {
+        body.push_str(&format!(
+            "<h2 class=\"mono\" dir=\"ltr\">{}</h2>",
+            esc(&host)
+        ));
+        match Hostname::parse(&host) {
+            Ok(host) if delete => {
+                let ask = dns::Ask {
+                    app: stack,
+                    domain,
+                    host: &host,
+                    server_host: &server.host,
+                };
+                body.push_str(&dns::on_remove(st, cx, actor, &ask, &created).await);
+            }
+            _ => body.push_str(&format!("<p>{}</p>", esc(&t(l, "dns.delete_manually")))),
+        }
+    }
+    body.push_str("<p><a href=\"/stacks\">&larr;</a></p>");
+    page(l, StatusCode::OK, "stacks.title", &nav(cx), &body)
 }

@@ -293,13 +293,14 @@ pub fn decide(
     client: &Client<'_>,
 ) -> Decision {
     let path = path_and_query.split('?').next().unwrap_or("");
-    if path == HEALTH_PATH {
+    let route = active.route(host);
+    // Only for hosts nothing is routed to: a routed host's `/healthz` belongs to its app.
+    if path == HEALTH_PATH && route.is_none() {
         return Decision::Health(format!(
             r#"{{"status":"ok","config_version":{}}}"#,
             active.version()
         ));
     }
-    let route = active.route(host);
     match listener {
         Listener::Http => {
             if let Some(token) = path.strip_prefix(ACME_PREFIX) {
@@ -358,23 +359,38 @@ mod tests {
     }
 
     #[test]
-    fn health_answers_on_both_listeners_for_any_host_with_the_version() {
+    fn health_answers_on_both_listeners_for_unrouted_hosts_with_the_version() {
         let c = Challenges::default();
         for l in [Listener::Http, Listener::Https] {
-            for host in ["a.example.com", "unknown.example.com", ""] {
+            for host in ["unknown.example.com", ""] {
                 assert_eq!(
-                    go(l, "/healthz", host, &c, 443),
+                    go(l, "/healthz?x=1", host, &c, 443),
                     Decision::Health(r#"{"status":"ok","config_version":7}"#.into())
                 );
             }
-            assert!(matches!(
-                go(l, "/healthz?x=1", "a.example.com", &c, 443),
-                Decision::Health(_)
-            ));
             assert_eq!(
                 go(l, "/healthz/", "unknown.example.com", &c, 443),
                 Decision::NotFound
             );
+        }
+    }
+
+    #[test]
+    fn health_of_a_routed_host_is_the_apps_and_passes_the_same_gates() {
+        let c = Challenges::default();
+        for path in ["/healthz", "/healthz?x=1"] {
+            assert_eq!(
+                go(Listener::Https, path, "a.example.com", &c, 443),
+                go(Listener::Https, "/", "a.example.com", &c, 443)
+            );
+            assert!(matches!(
+                go(Listener::Https, path, "a.example.com", &c, 443),
+                Decision::Forward(_)
+            ));
+            assert!(matches!(
+                go(Listener::Http, path, "a.example.com", &c, 443),
+                Decision::Redirect(_)
+            ));
         }
     }
 
