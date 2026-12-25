@@ -128,6 +128,16 @@ Filter on a prefix in the Activity page, for example `deploy.` or `user.`.
 | `proxy.apply` | The proxy config was written to the server. |
 | `proxy.mode_set` | The reverse proxy of a server was changed between the managed proxy, Caddy and Traefik. |
 
+### DNS records
+
+| Action | When it is written |
+|--------|--------------------|
+| `dns.token_set` | The DNS provider token was saved. The token is never in the detail. See [dns.md](dns.md). |
+| `dns.token_remove` | The DNS provider token was removed. |
+| `dns.record_create` | A DNS record was created for a domain, or creating it failed. |
+| `dns.record_update` | An existing record was replaced after a confirmation, or replacing it failed or was refused. |
+| `dns.record_delete` | The record of a removed domain was deleted or found already gone, or deleting it failed or was refused. |
+
 ### Builds and registries
 
 | Action | When it is written |

@@ -9,6 +9,8 @@ pub mod build;
 pub mod build_flow;
 pub mod build_source;
 pub mod cleanup;
+#[cfg(feature = "db")]
+pub mod cloudflare;
 pub mod cron;
 pub mod database;
 #[cfg(feature = "db")]
@@ -75,6 +77,9 @@ pub mod db;
 pub mod deploy_flow;
 #[cfg(feature = "db")]
 pub mod deploy_gate_store;
+/// The sealed DNS provider token and the records the panel created.
+#[cfg(feature = "db")]
+pub mod dns_store;
 #[cfg(feature = "db")]
 pub mod health_store;
 #[cfg(feature = "db")]

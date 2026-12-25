@@ -23,6 +23,7 @@ No connection from a managed server to the panel is needed. Qalaa has no agent: 
 | Panel | SMTP server | The port in `QALAA_SMTP_URL`, for example 465 | Alert mail and invitation mail. | no |
 | Panel | Alert webhook, ntfy topic, outgoing webhook receivers | TCP 443, HTTPS | Alerts and event deliveries. Only public HTTPS addresses are accepted. See [webhooks.md](webhooks.md) and [monitoring.md](monitoring.md). | no |
 | Panel | Company sign-in provider | TCP 443, HTTPS | Sign-in with OpenID Connect. See [oidc.md](oidc.md). | no |
+| Panel | `api.cloudflare.com` | TCP 443, HTTPS | DNS records of domains, only when a token is saved. See [dns.md](dns.md). | no |
 
 ## Connections on a managed server
 

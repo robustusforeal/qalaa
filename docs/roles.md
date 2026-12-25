@@ -28,6 +28,7 @@ Each row is one `Action` in `policy.rs`. "Yes" means the role passes `allowed`.
 | `ManageTokens` | Create and revoke API tokens | Yes | Yes | No |
 | `ManageDeployPolicy` | Approval and freeze rules of an app's deploys | Yes | No | No |
 | `ManageOidc` | Sign-in with an OpenID Connect provider | Yes | No | No |
+| `ManageDns` | The DNS provider token | Yes | No | No |
 
 Logs are closed to the Viewer because an app can print secrets into them. Deploy rules are Owner only because an Admin who could switch them off could approve their own deploys.
 
