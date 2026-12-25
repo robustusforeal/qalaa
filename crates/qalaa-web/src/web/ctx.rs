@@ -16,12 +16,15 @@ use tracing::Instrument;
 
 use super::actions;
 use super::common::{REFERENCE, audit, new_reference, parent_page, who};
-use super::html::{BACK, esc, page};
+use super::html::{BACK, esc, page, redirect};
 use super::state::AppState;
 
 pub const SESSION_COOKIE: &str = "qalaa_session";
 pub const CSRF_COOKIE: &str = "qalaa_csrf";
 const LANG_COOKIE: &str = "qalaa_lang";
+/// The page a visitor asked for before signing in. The first visit to `/` after sign-in,
+/// whichever way they signed in, goes there.
+const NEXT_COOKIE: &str = "qalaa_next";
 const MAX_FORM_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
@@ -317,6 +320,16 @@ fn harden(resp: &mut Response) {
     }
 }
 
+/// A path on this panel and nothing else: no other site, nothing a cookie or header could
+/// read differently.
+fn safe_next(v: &str) -> bool {
+    v.len() <= 512
+        && v.starts_with('/')
+        && !v.starts_with("//")
+        && v.bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b';' | b',' | b'"'))
+}
+
 /// Wire bytes a pasted `.env` may take: every decoded byte can become `%XX`, plus the
 /// field names and the CSRF token. The decoded cap stays `app_env::MAX_PASTE_BYTES`.
 const PASTE_FORM_BYTES: usize = qalaa_core::app_env::MAX_PASTE_BYTES * 3 + 4096;
@@ -374,6 +387,34 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         }
         None => None,
     };
+
+    let full = session
+        .as_ref()
+        .is_some_and(|a| a.info.stage == store::Stage::Full);
+    if full
+        && *req.method() == Method::GET
+        && req.uri().path() == "/"
+        && let Some(to) = read_cookie(req.headers(), NEXT_COOKIE).filter(|n| safe_next(n))
+    {
+        let mut resp = redirect(to);
+        add_cookie(
+            &mut resp,
+            &expired_cookie(NEXT_COOKIE, st.cfg.cookie_secure),
+        );
+        harden(&mut resp);
+        return resp;
+    }
+    // Only a page a browser asked for, never a script's request.
+    let wanted = (*req.method() == Method::GET
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|a| a.contains("text/html")))
+    .then(|| req.uri().path_and_query())
+    .flatten()
+    .map(|p| p.as_str().to_owned())
+    .filter(|p| p != "/" && safe_next(p));
 
     let saved = saved_language(&st, session.as_ref()).await;
     let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query(), saved);
@@ -452,6 +493,16 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         Some(back) => BACK.scope(back, answer).await,
         None => answer.await,
     };
+    if let Some(wanted) = wanted
+        && resp.status() == StatusCode::SEE_OTHER
+        && resp
+            .headers()
+            .get(header::LOCATION)
+            .is_some_and(|l| l == "/login")
+    {
+        let next = cookie(NEXT_COOKIE, &wanted, st.cfg.cookie_secure, 600);
+        add_cookie(&mut resp, &next);
+    }
     if new_csrf_cookie {
         add_cookie(
             &mut resp,
@@ -504,6 +555,25 @@ mod tests {
                 "camera=(), microphone=(), geolocation=(), payment=()"
             );
             assert_eq!(r.headers()["cross-origin-opener-policy"], "same-origin");
+        }
+    }
+
+    #[test]
+    fn only_a_local_path_is_kept_for_after_sign_in() {
+        for ok in ["/apps/1", "/approvals?x=1&y=%20", "/"] {
+            assert!(safe_next(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "https://evil.example",
+            "//evil.example",
+            "/\\evil.example",
+            "/a;b",
+            "/a b",
+            "/a\r\nSet-Cookie: x=1",
+            "apps",
+        ] {
+            assert!(!safe_next(bad), "{bad:?}");
         }
     }
 
