@@ -36,6 +36,10 @@ enum Status {
     HostKeyRefused,
     KeyNeedsPassphrase,
     KeyWrongPassphrase,
+    KeyRejected,
+    DockerMissing,
+    DockerDenied,
+    DockerFailed,
     Unreachable,
 }
 
@@ -79,21 +83,46 @@ async fn check_status(rec: ServerRecord) -> Status {
     let docker = docker_of(&rec);
     match tokio::time::timeout(STATUS_TIMEOUT, docker.engine_version()).await {
         Ok(Ok(v)) => Status::Online(v),
-        Ok(Err(RuntimeError::HostKey(_))) => Status::HostKeyRefused,
-        Ok(Err(RuntimeError::Connection(m))) if m.starts_with(qalaa_ssh::KEY_NEEDS_PASSPHRASE) => {
-            tracing::warn!("status check for {}: {m}", rec.name);
-            Status::KeyNeedsPassphrase
-        }
-        Ok(Err(RuntimeError::Connection(m))) if m.starts_with(qalaa_ssh::KEY_WRONG_PASSPHRASE) => {
-            tracing::warn!("status check for {}: {m}", rec.name);
-            Status::KeyWrongPassphrase
-        }
         Ok(Err(e)) => {
             tracing::warn!("status check failed for {}: {e}", rec.name);
-            Status::Unreachable
+            failure_status(&e)
         }
         Err(_) => Status::Unreachable,
     }
+}
+
+/// What a failed `docker version` says about the server. A `Command` error means the login
+/// worked and the command did not.
+fn failure_status(e: &RuntimeError) -> Status {
+    match e {
+        RuntimeError::HostKey(_) => Status::HostKeyRefused,
+        RuntimeError::Connection(m) if m.starts_with(qalaa_ssh::KEY_NEEDS_PASSPHRASE) => {
+            Status::KeyNeedsPassphrase
+        }
+        RuntimeError::Connection(m) if m.starts_with(qalaa_ssh::KEY_WRONG_PASSPHRASE) => {
+            Status::KeyWrongPassphrase
+        }
+        RuntimeError::Connection(m) if m == qalaa_ssh::AUTH_REJECTED => Status::KeyRejected,
+        RuntimeError::Command(m) if m == "timed out" => Status::Unreachable,
+        RuntimeError::Command(m) if m.starts_with("exit status 127:") => Status::DockerMissing,
+        RuntimeError::Command(m) if m.contains("permission denied") => Status::DockerDenied,
+        RuntimeError::Command(_) => Status::DockerFailed,
+        _ => Status::Unreachable,
+    }
+}
+
+/// Shown on the confirmation page when the login or Docker does not work. Saving is still
+/// allowed, but only with the box ticked.
+fn problem_box(l: Locale, problem: Option<&Status>) -> String {
+    let Some(p) = problem else {
+        return String::new();
+    };
+    format!(
+        "<p role=\"alert\"><strong>{}</strong></p><p>{}</p><p><label><input type=\"checkbox\" name=\"save_anyway\" value=\"1\" required> {}</label></p>",
+        status_cell(l, p),
+        esc(&t(l, "servers.check.failed")),
+        esc(&t(l, "servers.check.save_anyway")),
+    )
 }
 
 fn status_cell(l: Locale, s: &Status) -> String {
@@ -102,6 +131,10 @@ fn status_cell(l: Locale, s: &Status) -> String {
         Status::HostKeyRefused => esc(&t(l, "servers.status.hostkey")),
         Status::KeyNeedsPassphrase => esc(&t(l, "servers.status.key_passphrase_missing")),
         Status::KeyWrongPassphrase => esc(&t(l, "servers.status.key_passphrase_wrong")),
+        Status::KeyRejected => esc(&t(l, "servers.status.key_rejected")),
+        Status::DockerMissing => esc(&t(l, "servers.status.docker_missing")),
+        Status::DockerDenied => esc(&t(l, "servers.status.docker_denied")),
+        Status::DockerFailed => esc(&t(l, "servers.status.docker_failed")),
         Status::Unreachable => esc(&t(l, "servers.status.unreachable")),
     }
 }
@@ -270,6 +303,8 @@ pub struct NewServer {
     key_path: String,
     #[serde(default)]
     fingerprint: String,
+    #[serde(default)]
+    save_anyway: String,
 }
 
 /// Validated input. The error is the i18n key to show.
@@ -437,25 +472,30 @@ pub async fn new_post(
             );
         }
     };
+    confirm_page(&cx, &rec, &fp, None)
+}
+
+fn confirm_page(cx: &Ctx, rec: &ServerRecord, fp: &str, problem: Option<&Status>) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p>{}{}{}{}{}{}{}",
+        "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p>{}{}{}{}{}{}{}{}",
         esc(&t(l, "servers.confirm_intro")),
-        esc(&fp),
+        esc(fp),
         esc(&t(l, "servers.confirm_warning")),
         hidden("name", &rec.name),
         hidden("host", &rec.host),
         hidden("port", &rec.port.to_string()),
         hidden("user", &rec.ssh_user),
         hidden("key_path", &rec.ssh_key_path),
-        hidden("fingerprint", &fp),
+        hidden("fingerprint", fp),
+        problem_box(l, problem),
         submit(l, "servers.confirm"),
     );
     page(
         l,
         StatusCode::OK,
         "servers.confirm_title",
-        &nav(&cx),
+        &nav(cx),
         &form("/servers/confirm", &cx.csrf, &inner),
     )
 }
@@ -504,6 +544,12 @@ pub async fn confirm_post(
             "",
         );
     }
+    if f.save_anyway.is_empty() {
+        let status = check_status(rec.clone()).await;
+        if !matches!(status, Status::Online(_)) {
+            return confirm_page(&cx, &rec, &rec.host_key_fingerprint, Some(&status));
+        }
+    }
     // Not while a key rotation tests or switches: that list must not change under it.
     let _rotation = st.key_rotation.lock().await;
     match store::add_server(&st.pool, &rec).await {
@@ -534,6 +580,8 @@ pub struct EditServer {
     user: String,
     #[serde(default)]
     fingerprint: String,
+    #[serde(default)]
+    save_anyway: String,
 }
 
 /// The validated new target of an existing server. Name and key path stay as they are,
@@ -546,6 +594,7 @@ fn edit_record(old: &ServerRecord, f: &EditServer) -> Result<ServerRecord, &'sta
         user: f.user.clone(),
         key_path: old.ssh_key_path.clone(),
         fingerprint: f.fingerprint.clone(),
+        save_anyway: String::new(),
     })?;
     Ok(ServerRecord { id: old.id, ..rec })
 }
@@ -675,6 +724,17 @@ pub async fn edit_post(
             );
         }
     };
+    edit_confirm_page(&cx, &old, &rec, &fp, None)
+}
+
+fn edit_confirm_page(
+    cx: &Ctx,
+    old: &ServerRecord,
+    rec: &ServerRecord,
+    fp: &str,
+    problem: Option<&Status>,
+) -> Response {
+    let id = old.id;
     let l = cx.locale;
     let verdict = if fp == old.host_key_fingerprint {
         "servers.edit.same_key"
@@ -682,25 +742,26 @@ pub async fn edit_post(
         "servers.edit.changed_key"
     };
     let inner = format!(
-        "<p>{}</p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p><strong>{}</strong></p><p>{}</p>{}{}{}{}{}",
+        "<p>{}</p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p><strong>{}</strong></p><p>{}</p>{}{}{}{}{}{}",
         esc(&t(l, "servers.confirm_intro")),
         esc(&t(l, "servers.edit.current_key")),
         esc(&old.host_key_fingerprint),
         esc(&t(l, "servers.edit.new_key")),
-        esc(&fp),
+        esc(fp),
         esc(&t(l, verdict)),
         esc(&t(l, "servers.confirm_warning")),
         hidden("host", &rec.host),
         hidden("port", &rec.port.to_string()),
         hidden("user", &rec.ssh_user),
-        hidden("fingerprint", &fp),
+        hidden("fingerprint", fp),
+        problem_box(l, problem),
         submit(l, "servers.confirm"),
     );
     page(
         l,
         StatusCode::OK,
         "servers.confirm_title",
-        &nav(&cx),
+        &nav(cx),
         &form(&format!("/servers/{id}/edit/confirm"), &cx.csrf, &inner),
     )
 }
@@ -755,6 +816,12 @@ pub async fn edit_confirm_post(
             &old,
             Some(&f),
         );
+    }
+    if f.save_anyway.is_empty() {
+        let status = check_status(rec.clone()).await;
+        if !matches!(status, Status::Online(_)) {
+            return edit_confirm_page(&cx, &old, &rec, &rec.host_key_fingerprint, Some(&status));
+        }
     }
     let _rotation = st.key_rotation.lock().await;
     let saved = store::update_server_target(
@@ -966,6 +1033,7 @@ mod tests {
             port: port.into(),
             user: user.into(),
             key_path: "/etc/qalaa/keys/prod".into(),
+            save_anyway: String::new(),
             fingerprint: String::new(),
         }
     }
@@ -1005,6 +1073,7 @@ mod tests {
 
     fn edit(host: &str, port: &str, user: &str) -> EditServer {
         EditServer {
+            save_anyway: String::new(),
             host: host.into(),
             port: port.into(),
             user: user.into(),
@@ -1092,5 +1161,29 @@ mod tests {
             validate(&input("h", "22", "Root;rm")).err(),
             Some("servers.invalid.user")
         );
+    }
+
+    #[test]
+    fn a_refused_key_and_docker_problems_are_told_apart_from_an_unreachable_server() {
+        let conn = |m: &str| failure_status(&RuntimeError::Connection(m.into()));
+        let cmd = |m: &str| failure_status(&RuntimeError::Command(m.into()));
+        assert!(matches!(
+            conn(qalaa_ssh::AUTH_REJECTED),
+            Status::KeyRejected
+        ));
+        assert!(matches!(conn("connection refused"), Status::Unreachable));
+        assert!(matches!(
+            cmd("exit status 127: sh: docker: not found"),
+            Status::DockerMissing
+        ));
+        assert!(matches!(
+            cmd("exit status 1: permission denied while trying to connect to the Docker daemon"),
+            Status::DockerDenied
+        ));
+        assert!(matches!(
+            cmd("exit status 1: Cannot connect to the Docker daemon"),
+            Status::DockerFailed
+        ));
+        assert!(matches!(cmd("timed out"), Status::Unreachable));
     }
 }
