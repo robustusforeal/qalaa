@@ -9,6 +9,8 @@ use qalaa_core::runtime::RuntimeError;
 
 use crate::SshDocker;
 use crate::buildcmd::{self, EXIT_TIMEOUT, MARK_RESTORED};
+
+const _: () = assert!(buildcmd::REMOTE_BUILD_SECS < BUILD_LIMIT.as_secs());
 use crate::cmd::Start;
 
 const INSPECT_LIMIT: Duration = Duration::from_secs(3 * 60);
