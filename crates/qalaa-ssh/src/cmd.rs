@@ -275,6 +275,14 @@ pub fn read_file(path: &str) -> Result<String, RuntimeError> {
     ))
 }
 
+/// Exit 0 while the container runs.
+pub fn running(name: &str) -> Result<String, RuntimeError> {
+    let n = container(name)?;
+    Ok(format!(
+        "st=$(docker inspect -f '{{{{.State.Running}}}}' {n}) && [ \"$st\" = true ]"
+    ))
+}
+
 /// Reads the container address from Docker and probes it from the host with curl.
 /// Exit 0 is healthy, `EXIT_GONE` means the container is not running, `EXIT_BAD_STATUS`
 /// means it answered with a status outside `t.expect` (printed on stdout), any other

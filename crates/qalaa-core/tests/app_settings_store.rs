@@ -171,3 +171,32 @@ fn on_message(message: &str) -> MaintenanceRow {
         allow: String::new(),
     }
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn the_monitor_asks_over_http_only_apps_with_health_checks_that_are_not_databases() {
+    let pool = pool().await;
+    let (checked, s1) = new_app(&pool, &[]).await;
+    let (off, s2) = new_app(&pool, &[]).await;
+    let (database, s3) = new_app(&pool, &[]).await;
+    let mut settings = health_store::get(&pool, off).await.unwrap().unwrap();
+    settings.enabled = false;
+    assert!(health_store::save(&pool, off, &settings).await.unwrap());
+    sqlx::query(
+        "INSERT INTO managed_databases (app_id, engine, container) VALUES ($1, 'postgres', $2)",
+    )
+    .bind(database)
+    .bind(format!("db-{database}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let e = health_store::probe_expectations(&pool).await.unwrap();
+    assert_eq!(e.get(&checked), Some(&Some(Expect::Ok2xx3xx)));
+    assert_eq!(e.get(&off), Some(&None));
+    assert_eq!(e.get(&database), Some(&None));
+
+    for server in [s1, s2, s3] {
+        drop_server(&pool, server).await;
+    }
+}
