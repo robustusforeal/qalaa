@@ -32,7 +32,13 @@ pub fn csv_cell(s: &str) -> String {
 
 /// The feed as CSV with a fixed header. The detail column is never exported.
 pub fn to_csv(rows: &[ActivityRow]) -> String {
-    let mut out = String::from("id,at,actor_kind,actor_id,actor_role,action,resource,outcome\r\n");
+    let header = "id,at,actor_kind,actor_id,actor_role,action,resource,outcome\r\n";
+    format!("{header}{}", csv_rows(rows))
+}
+
+/// The lines of `to_csv` without the header, for an export written in batches.
+pub fn csv_rows(rows: &[ActivityRow]) -> String {
+    let mut out = String::new();
     for r in rows {
         let id = r.id.to_string();
         let cells = [

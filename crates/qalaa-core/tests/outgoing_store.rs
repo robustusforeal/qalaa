@@ -340,3 +340,50 @@ async fn app_use_comes_back_in_buckets_with_gaps_where_nothing_was_sampled() {
         .unwrap();
     assert!((avg[&(target, APP_CPU.to_owned())] - 30.0).abs() < 1e-9);
 }
+
+#[tokio::test]
+#[ignore = "needs QALAA_TEST_DATABASE_URL"]
+async fn a_restart_picks_up_pending_deliveries_with_their_tries_and_drops_old_ones() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let (pool, vault) = (pool().await, vault());
+    clean_table(&pool).await;
+    let hook = Uuid::new_v4();
+    let url = format!("https://hooks.example.com/{hook}");
+    assert!(
+        o::add(&pool, &vault, hook, &url, &events(&["deploy.failed"]), b"s")
+            .await
+            .unwrap()
+    );
+    let [waiting, old, done] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for id in [waiting, old, done] {
+        o::create_delivery(&pool, id, hook, "deploy.failed", "{}")
+            .await
+            .unwrap();
+    }
+    o::record_attempt(&pool, waiting, 2, "pending", Some(503), "busy")
+        .await
+        .unwrap();
+    o::record_attempt(&pool, done, 1, "ok", Some(200), "")
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE webhook_deliveries SET created_at = now() - interval '2 days' WHERE id = $1",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let claimed = o::claim_pending(&pool).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!((claimed[0].0.id, claimed[0].1), (waiting, 2));
+    let status: String = sqlx::query_scalar("SELECT status FROM webhook_deliveries WHERE id = $1")
+        .bind(old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "failed");
+    // Just claimed, so the page cannot start a second run of it.
+    assert!(o::begin_resend(&pool, waiting).await.unwrap().is_none());
+    clean_table(&pool).await;
+}

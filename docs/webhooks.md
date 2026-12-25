@@ -75,7 +75,8 @@ address never delays a deploy, a backup or a page.
 - A delivery that failed for good is written to the audit log (`webhook.delivery_failed`).
   Adding, removing and sending again are audited too (`webhook.add`, `webhook.delete`,
   `webhook.resend`). The audit rows hold the event names, never the address or the secret.
-- A delivery left "sending" by a restart reads as failed after 15 minutes and can be sent again.
+- A delivery left "sending" by a restart is picked up when the panel starts, with the tries it
+  has left and the same delivery id. One older than a day is marked failed instead.
 - History is kept 30 days, with the hourly metrics. Removing a webhook removes its history.
 
 ## What it does not do
@@ -84,5 +85,5 @@ address never delays a deploy, a backup or a page.
   allow them: the panel is the one that connects, so this stays a hard rule.
 - No pausing a webhook, no editing its events or address: remove it and add it again.
 - No per-app filter: an event is sent for every app and server.
-- Retries run in the panel process. A restart during the wait ends that delivery's retries
-  (it then shows as failed and can be sent again).
+- A receiver can get one delivery twice if the panel stops between its answer and the record of
+  it: deduplicate on `X-Qalaa-Delivery`.

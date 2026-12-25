@@ -29,7 +29,8 @@ of every app you may see, over SSH, and matches your text in the panel.
 
 A search is cancellable: the reads run as tasks tied to the request, so closing the tab or
 reaching the 45 second limit aborts every SSH read. Apps that did not answer are counted on
-the page, never hidden.
+the page, never hidden. Apps whose read filled the line limit, or the 1 MiB read limit, are counted
+too, since a match may be among the older lines.
 
 ## Audit
 

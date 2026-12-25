@@ -110,7 +110,7 @@ async fn search(
                 })?;
             Ok::<_, ()>((
                 logsearch::matching(&app.name, &logs.text, &needle),
-                logs.truncated,
+                logsearch::cut_short(logs.truncated, &logs.text),
             ))
         });
     }

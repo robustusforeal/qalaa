@@ -1,13 +1,16 @@
 //! The activity page over the audit log, and its CSV export.
 
+use axum::body::Body;
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::stream::{self, Stream, StreamExt};
 use qalaa_core::activity::{self, ActivityRow, Filter};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::{Locale, t};
 use serde::Deserialize;
+use sqlx::PgPool;
 
 use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
@@ -16,7 +19,8 @@ use super::html::{empty_state, esc, page, time};
 use super::state::AppState;
 
 const PAGE_ROWS: i64 = 200;
-const EXPORT_ROWS: i64 = 5000;
+/// Rows the export reads at a time. It has no total limit.
+const EXPORT_BATCH: i64 = 5000;
 
 #[derive(Deserialize)]
 pub struct Params {
@@ -142,6 +146,36 @@ pub async fn get(
     }
 }
 
+/// The whole filtered feed as CSV, newest first: `first` and then every older batch.
+fn csv_stream(
+    pool: PgPool,
+    f: Filter,
+    first: Vec<ActivityRow>,
+    batch: i64,
+) -> impl Stream<Item = Result<String, sqlx::Error>> + Send {
+    let older_than = move |rows: &[ActivityRow]| {
+        rows.last()
+            .map(|r| r.id)
+            .filter(|_| i64::try_from(rows.len()).is_ok_and(|n| n >= batch))
+    };
+    let head = activity::to_csv(&first);
+    let rest = stream::try_unfold(older_than(&first), move |before| {
+        let (pool, f) = (pool.clone(), f.clone());
+        async move {
+            let Some(before) = before else {
+                return Ok(None);
+            };
+            let f = Filter {
+                before: Some(before),
+                ..f
+            };
+            let rows = activity::list(&pool, batch, &f).await?;
+            Ok(Some((activity::csv_rows(&rows), older_than(&rows))))
+        }
+    });
+    stream::once(async move { Ok(head) }).chain(rest)
+}
+
 pub async fn csv_get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -155,7 +189,7 @@ pub async fn csv_get(
         before: None,
         ..filter(&p)
     };
-    let rows = match activity::list(&st.pool, EXPORT_ROWS, &f).await {
+    let rows = match activity::list(&st.pool, EXPORT_BATCH, &f).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!("activity export failed: {e}");
@@ -168,10 +202,11 @@ pub async fn csv_get(
         actions::ACTIVITY_EXPORT,
         "activity",
         Outcome::Success,
-        serde_json::json!({ "rows": rows.len() }),
+        serde_json::json!({ "filter": f.query(None) }),
     )
     .await;
-    let mut r = (StatusCode::OK, activity::to_csv(&rows)).into_response();
+    let body = Body::from_stream(csv_stream(st.pool.clone(), f, rows, EXPORT_BATCH));
+    let mut r = (StatusCode::OK, body).into_response();
     let h = r.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
@@ -285,5 +320,38 @@ mod tests {
         let html = render(Locale::En, &rows, &f);
         assert!(html.contains("/activity?outcome=success&action=deploy.&before=801"));
         assert!(!render(Locale::En, &rows[..3], &f).contains("before="));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+    async fn the_export_goes_on_past_one_batch() {
+        use qalaa_core::audit::{AuditEvent, append};
+        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
+        let pool = qalaa_core::db::connect(&qalaa_core::secret::Secret::new(url))
+            .await
+            .unwrap();
+        qalaa_core::db::migrate(&pool).await.unwrap();
+        let actor = format!("export-{}", uuid::Uuid::new_v4().simple());
+        for _ in 0..5 {
+            let event = AuditEvent {
+                actor_kind: "system",
+                actor_id: actor.clone(),
+                actor_role: None,
+                action: "test.export".into(),
+                resource: "audit_log".into(),
+                outcome: Outcome::Success,
+                detail: serde_json::json!({}),
+            };
+            append(&pool, &event).await.unwrap();
+        }
+        let f = Filter {
+            actor: Some(actor.clone()),
+            ..Filter::default()
+        };
+        let first = activity::list(&pool, 2, &f).await.unwrap();
+        let chunks: Vec<_> = csv_stream(pool.clone(), f, first, 2).collect().await;
+        let csv: String = chunks.into_iter().map(Result::unwrap).collect();
+        assert_eq!(csv.lines().count(), 6, "a header and every row");
+        assert_eq!(csv.matches(&actor).count(), 5);
     }
 }
