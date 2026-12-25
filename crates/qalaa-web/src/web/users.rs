@@ -31,7 +31,8 @@ use super::ctx::{Authed, Ctx};
 use super::html::{alert, err_if, esc, field_err, form, page, redirect, required_note, submit};
 use super::state::AppState;
 
-fn role_select(l: Locale, name: &str, current: Option<Role>) -> String {
+/// `of` names the user of a row select; the invite select is named by its visible label.
+fn role_select(l: Locale, name: &str, current: Option<Role>, of: Option<&str>) -> String {
     let opt = |r: Role| {
         let sel = if current == Some(r) { " selected" } else { "" };
         format!(
@@ -40,8 +41,15 @@ fn role_select(l: Locale, name: &str, current: Option<Role>) -> String {
             esc(&t(l, &format!("role.{}", r.as_str())))
         )
     };
+    let label = of.map_or_else(String::new, |user| {
+        format!(
+            " aria-label=\"{} {}\"",
+            esc(&t(l, "users.col.role")),
+            esc(user)
+        )
+    });
     format!(
-        "<select name=\"{name}\">{}{}</select>",
+        "<select name=\"{name}\"{label}>{}{}</select>",
         opt(Role::Admin),
         opt(Role::Viewer)
     )
@@ -77,7 +85,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                         &cx.csrf,
                         &format!(
                             "{}<button type=\"submit\">{}</button>",
-                            role_select(l, "role", Some(u.role)),
+                            role_select(l, "role", Some(u.role), Some(&u.username)),
                             esc(&t(l, "users.change_role"))
                         ),
                     ),
@@ -138,8 +146,9 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         "/users/invite",
         &cx.csrf,
         &format!(
-            "{mail_field}{}<button type=\"submit\">{}</button>",
-            role_select(l, "role", None),
+            "{mail_field}<p><label>{}<br>{}</label></p><button type=\"submit\">{}</button>",
+            esc(&t(l, "users.col.role")),
+            role_select(l, "role", None, None),
             esc(&t(l, "users.invite"))
         ),
     );
