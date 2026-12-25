@@ -571,6 +571,29 @@ pub async fn status_get(
         body.push_str(&alert(l, "recover.some_failed"));
     }
     body.push_str(&step_rows(l, &steps));
+    let held = match recovery_store::held_targets(&st.pool, id).await {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::error!("recovery status: {e}");
+            return internal(l);
+        }
+    };
+    if !held.is_empty() {
+        let items: String = held
+            .iter()
+            .map(|(app, data)| {
+                format!(
+                    "<li>{}: <span class=\"mono\">{}</span></li>",
+                    esc(app),
+                    esc(data)
+                )
+            })
+            .collect();
+        body.push_str(&format!(
+            "<p role=\"alert\" class=\"err\">{}</p><ul>{items}</ul>",
+            esc(&t(l, "recover.backups_off"))
+        ));
+    }
     if !running {
         body.push_str(&format!("<p>{}</p>", esc(&t(l, "recover.dns_note"))));
     }

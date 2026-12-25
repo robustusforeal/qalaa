@@ -411,3 +411,76 @@ async fn a_move_runs_on_the_same_checklist_and_flips_the_app_with_its_container(
         Some(Err("upload_failed".to_owned()))
     );
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_moved_volume_target_is_switched_off_and_a_restored_database_is_not() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let pool = clean_pool().await;
+    let (app, old) = new_app(&pool, &[]).await;
+    let new = other_server(&pool).await;
+    let pg = new_target(&pool, app, old, "postgres").await;
+    let vol = new_target(&pool, app, old, "volume").await;
+
+    let mine: Vec<_> = recovery_store::plan_inputs(&pool, old)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.app == app)
+        .collect();
+    let seeds = recovery::move_seeds(&recovery::build_plan(mine, 5_000)[0]);
+    let from = ServerRef {
+        id: old,
+        name: "old",
+    };
+    let to = ServerRef {
+        id: new,
+        name: "new",
+    };
+    let run = recovery_store::start_kind(&pool, &from, &to, 5_000, Uuid::new_v4(), &seeds, "move")
+        .await
+        .unwrap()
+        .expect("started");
+    for s in recovery_store::steps(&pool, run).await.unwrap() {
+        if s.kind == StepKind::Restore && s.target_id == Some(pg) {
+            assert!(recovery_store::begin_step(&pool, s.id).await.unwrap());
+            recovery_store::end_step(&pool, s.id, &Ended::Ok { note: None })
+                .await
+                .unwrap();
+        }
+    }
+    let enabled = |id| {
+        let pool = pool.clone();
+        async move {
+            backups::get_target(&pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        }
+    };
+
+    // A move that never switched leaves the targets of the old server running.
+    assert_eq!(
+        recovery_store::hold_unrestored(&pool, run, app)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(enabled(vol).await);
+
+    recovery_store::switch_server(&pool, app, old, new, Some("qalaa-web-2"), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        recovery_store::hold_unrestored(&pool, run, app)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!enabled(vol).await, "the volume was not copied");
+    assert!(enabled(pg).await, "the database was restored");
+    let held = recovery_store::held_targets(&pool, run).await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].1, "app-data");
+}

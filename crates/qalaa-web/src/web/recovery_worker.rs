@@ -37,6 +37,8 @@ const DB_RETRY_CAP: Duration = Duration::from_secs(60);
 /// A scheduled backup of a moved target waits this long, so none is taken of data that
 /// has not been restored yet (and its retention cannot prune the backup being restored).
 const BACKUP_HOLD_SECS: i64 = 6 * 3600;
+/// The same for a live move, which only needs to cover the route switch.
+const SWITCH_HOLD_SECS: i64 = 15 * 60;
 /// A move waits this long for the fresh backup of one target, checking every few seconds.
 const BACKUP_WAIT: Duration = Duration::from_secs(30 * 60);
 const BACKUP_POLL: Duration = Duration::from_secs(3);
@@ -273,6 +275,19 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
         )
         .await;
     }
+    hold_unrestored(st, rec.id, app).await;
+}
+
+/// Written until it lands: a target left on would back up empty data over the good copies.
+async fn hold_unrestored(st: &AppState, rec: Uuid, app: Uuid) {
+    retry_n(
+        rec,
+        "backups of data not restored were not switched off",
+        u32::MAX,
+        DB_RETRY_WAIT,
+        || recovery_store::hold_unrestored(&st.pool, rec, app),
+    )
+    .await;
 }
 
 async fn exec(
@@ -601,7 +616,10 @@ async fn switch_move(
     let old = (app.server_id == from)
         .then(|| app.current_container.clone())
         .flatten();
-    match recovery_store::switch_server(&st.pool, app.id, from, to, Some(container), 0).await {
+    // Held while the routes switch, so no backup of data that was not copied starts before
+    // `hold_unrestored` below switches it off.
+    let hold = SWITCH_HOLD_SECS;
+    match recovery_store::switch_server(&st.pool, app.id, from, to, Some(container), hold).await {
         Ok(Moved::Yes | Moved::AlreadyThere) => {}
         Ok(Moved::No) => return Err(fail("moved_elsewhere", "the app is not on the old server")),
         Ok(Moved::Busy) => return Err(fail("deploy_busy", "a deploy of this app is running")),
@@ -639,6 +657,7 @@ async fn switch_move(
         }
         return Err(fail("proxy_failed", why));
     }
+    hold_unrestored(st, rec.id, app.id).await;
     Ok(Done::Ok(old))
 }
 
