@@ -125,7 +125,10 @@ window yet.
 
 If no reading of any server finishes for five minutes, the Monitoring page says so, and
 `GET /metrics` gives the age as `qalaa_monitor_last_round_age_seconds`. A round that panics does
-not end the loop. `/healthz` does not look at the monitor.
+not end the loop. `/healthz` does not look at the monitor, so it keeps passing when the monitor
+has stopped: a stopped monitor cannot report itself, and you need an alert outside the panel on
+that metric (for example `qalaa_monitor_last_round_age_seconds > 300`, and one for the metric
+being absent).
 
 ## Channels
 
