@@ -602,6 +602,8 @@
   "backups.audit.col.pruned": "Removed from the database",
   "mail.subject.backup_failed": "Backup failed",
   "mail.subject.drill_failed": "Restore drill failed",
+  "mail.subject.restore_failed": "Restore failed, the app may be stopped",
+  "mail.field.safety_backup": "Safety backup",
   "mail.subject.audit_export_failed": "Audit export failed",
   "mail.field.metric": "Metric",
   "mail.field.target": "Target",
