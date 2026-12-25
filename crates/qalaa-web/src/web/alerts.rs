@@ -195,6 +195,7 @@ fn rule_section(l: Locale, a: &RuleAlertText, link: &str) -> String {
         "the rule was deleted" => Some(t(l, "mail.why.rule_deleted")),
         "the target was removed" => Some(t(l, "mail.why.target_removed")),
         "the target is gone" => Some(t(l, "mail.why.target_gone")),
+        "the container was replaced" => Some(t(l, "mail.why.replaced")),
         other => Some(other.to_owned()),
     };
     let why = why.map_or_else(String::new, |w| line("mail.field.reason", &w));
