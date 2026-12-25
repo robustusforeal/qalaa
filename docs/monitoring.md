@@ -123,8 +123,10 @@ Known limits: an alert whose target disappears (a removed container) or whose ru
 switched off while it is firing stays "firing" in the history. There is no maintenance
 window yet.
 
-If no reading of any server finishes for five minutes, the Monitoring page says so, and
-`GET /metrics` gives the age as `qalaa_monitor_last_round_age_seconds`. A round that panics does
+If the monitor makes no progress for five minutes, the Monitoring page says so, and
+`GET /metrics` gives the age as `qalaa_monitor_last_round_age_seconds`. It watches the loop, not
+the servers: a reading that could not be taken still counts (the `server_up` rule reports
+that), and so does a round with no servers. A round that panics does
 not end the loop. `/healthz` does not look at the monitor, so it keeps passing when the monitor
 has stopped: a stopped monitor cannot report itself, and you need an alert outside the panel on
 that metric (for example `qalaa_monitor_last_round_age_seconds > 300`, and one for the metric
