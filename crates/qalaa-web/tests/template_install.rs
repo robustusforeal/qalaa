@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use qalaa_core::apps::{self, CreateOutcome, NewApp};
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::i18n::Locale;
 use qalaa_core::role::Role;
@@ -110,4 +111,32 @@ async fn an_unresolved_digest_is_explained_and_creates_no_app() {
         .await
         .unwrap();
     assert_eq!(apps, 0);
+}
+
+/// The server here never answers, so a duplicate name shows only if it is checked first.
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_taken_name_is_refused_before_the_server_is_asked() {
+    let (st, server) = setup().await;
+    let name = format!("w-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let id = Uuid::new_v4();
+    let sealed = apps::seal_env(&st.vault, id, &[]).unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let app = NewApp {
+        id,
+        name: &name,
+        server_id: server,
+        image_repo: "traefik/whoami",
+        digest: &digest,
+        port: 80,
+        health_path: "/",
+        env_enc: &sealed,
+    };
+    assert_eq!(
+        apps::create_app(&st.pool, &app).await.unwrap(),
+        CreateOutcome::Created
+    );
+    let (status, page) = send(&st, Role::Admin, install(server, &name)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{page}");
+    assert!(page.contains("already exists"), "{page}");
 }

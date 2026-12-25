@@ -399,6 +399,14 @@ pub async fn new_post(
     let (digest, resolved_tag) = match (v.digest, tagged_template(&f)) {
         (Some(d), _) => (d, None),
         (None, Some(tpl)) => {
+            match apps::name_taken(&st.pool, v.name.as_str()).await {
+                Ok(false) => {}
+                Ok(true) => return again(StatusCode::CONFLICT, "apps.invalid.duplicate"),
+                Err(e) => {
+                    tracing::error!("app name lookup failed: {e}");
+                    return internal(cx.locale);
+                }
+            }
             let Some(server) = servers.iter().find(|s| s.id == v.server) else {
                 return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server");
             };

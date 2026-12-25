@@ -28,9 +28,10 @@ fn resolve_cmd(repo: &ImageRepo, tag: &str) -> Result<String, RuntimeError> {
     }
     let image = quote(&format!("{}:{tag}", repo.as_str()));
     Ok(format!(
-        "docker buildx imagetools inspect --format '{{{{.Manifest.Digest}}}}' {image} 2>/dev/null || \
-         {{ docker pull -q {image} >/dev/null && \
-         docker image inspect --format '{{{{range .RepoDigests}}}}{{{{println .}}}}{{{{end}}}}' {image}; }}"
+        "if docker buildx version >/dev/null 2>&1; \
+         then docker buildx imagetools inspect --format '{{{{.Manifest.Digest}}}}' {image}; \
+         else docker pull -q {image} >/dev/null && \
+         docker image inspect --format '{{{{range .RepoDigests}}}}{{{{println .}}}}{{{{end}}}}' {image}; fi"
     ))
 }
 
@@ -41,14 +42,19 @@ fn short_name(repo: &str) -> &str {
 }
 
 /// Either one bare digest, or `repo@digest` lines of which only the asked repository counts.
+/// Docker can record several digests for one image, so more than one match gives no answer.
 fn parse_resolved(repo: &ImageRepo, out: &str) -> Option<Digest> {
     let out = out.trim();
-    Digest::parse(out).ok().or_else(|| {
-        out.lines()
-            .filter_map(|l| l.trim().split_once('@'))
-            .find(|(name, _)| short_name(name) == short_name(repo.as_str()))
-            .and_then(|(_, d)| Digest::parse(d).ok())
-    })
+    if let Ok(d) = Digest::parse(out) {
+        return Some(d);
+    }
+    let mut matches = out
+        .lines()
+        .filter_map(|l| l.trim().split_once('@'))
+        .filter(|(name, _)| short_name(name) == short_name(repo.as_str()));
+    let (_, digest) = matches.next()?;
+    matches.next().is_none().then_some(())?;
+    Digest::parse(digest).ok()
 }
 
 impl SshDocker {
@@ -79,12 +85,13 @@ mod tests {
     }
 
     #[test]
-    fn the_command_quotes_the_reference_and_falls_back_to_a_pull() {
+    fn the_command_quotes_the_reference_and_pulls_only_without_buildx() {
         let c = resolve_cmd(&repo("traefik/whoami"), "v1.10.3").unwrap();
+        assert!(c.starts_with("if docker buildx version "), "{c}");
         assert!(
-            c.starts_with(
-                "docker buildx imagetools inspect --format '{{.Manifest.Digest}}' \
-                 'traefik/whoami:v1.10.3'"
+            c.contains(
+                "then docker buildx imagetools inspect --format '{{.Manifest.Digest}}' \
+                 'traefik/whoami:v1.10.3'; else "
             ),
             "{c}"
         );
@@ -120,6 +127,12 @@ mod tests {
             let got = parse_resolved(&repo(asked), &out).unwrap();
             assert_eq!(got.as_str(), digest('c'), "{asked}");
         }
+    }
+
+    #[test]
+    fn two_digests_for_the_repository_give_no_answer() {
+        let out = format!("nginx@{}\nnginx@{}\n", digest('b'), digest('c'));
+        assert!(parse_resolved(&repo("nginx"), &out).is_none());
     }
 
     #[test]
