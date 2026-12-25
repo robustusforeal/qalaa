@@ -28,6 +28,7 @@ use crate::deploy::{
 };
 use crate::health_store::{self, HealthSettings};
 use crate::import::UNPINNED_DIGEST;
+use crate::limits::within_size;
 use crate::proxy_config::Hostname;
 use crate::proxy_store;
 use crate::store;
@@ -137,8 +138,8 @@ fn raw_app(v: &Value) -> Option<RawApp> {
     })
 }
 
-fn raw_file(input: &str) -> Option<RawFile> {
-    let value = serde_json::from_str::<Value>(input).ok()?;
+fn raw_file(input: &[u8]) -> Option<RawFile> {
+    let value = serde_json::from_slice::<Value>(input).ok()?;
     let m = object(&value, &["version", "apps"])?;
     let apps = m
         .get("apps")?
@@ -255,10 +256,10 @@ fn read_app(i: usize, raw: RawApp, issues: &mut Vec<Issue>) -> Option<DesiredApp
 /// Reads and checks the file. Every problem found is returned (up to a limit), not only the
 /// first, so one pass over the file is enough to fix it.
 pub fn parse(text: &str) -> Result<Workspace, Vec<Issue>> {
-    if text.len() > MAX_BYTES {
+    let Some(data) = within_size(text.as_bytes(), MAX_BYTES) else {
         return Err(vec![issue("file", "workspace.err.too_big")]);
-    }
-    let Some(raw) = raw_file(text) else {
+    };
+    let Some(raw) = raw_file(data) else {
         return Err(vec![issue("file", "workspace.err.json")]);
     };
     if raw.version != VERSION {
