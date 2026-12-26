@@ -4,6 +4,7 @@ description = "Qalaa reverse proxy (Pingora): versioned route file, TLS with SNI
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 # Everything except the Pingora service is platform neutral, so its logic is testable on

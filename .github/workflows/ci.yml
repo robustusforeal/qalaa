@@ -35,10 +35,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      - name: Rust from rust-toolchain.toml
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -94,10 +92,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-          components: llvm-tools-preview
+      - name: Rust from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - run: rustup component add llvm-tools-preview
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -126,12 +124,12 @@ jobs:
   # Raise both together (see CONTRIBUTING.md); the error names the crate that failed.
   msrv:
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: "1.94" # wins over rust-toolchain.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: "1.94"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -155,7 +153,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: ShellCheck
-        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh scripts/e2e/deploy.sh scripts/install-test.sh scripts/self-update-restore-test.sh scripts/qalaa-self-update.sh scripts/self-update-test.sh
+        run: shellcheck -s sh install.sh scripts/proxy-update.sh scripts/acme-pebble.sh deploy/demo/check.sh scripts/e2e/deploy.sh scripts/install-test.sh scripts/self-update-restore-test.sh scripts/qalaa-self-update.sh scripts/self-update-test.sh scripts/repo-check.sh scripts/release-notes.sh
+      - name: Pinned actions, no stray Rust files, a changelog for the released version
+        run: |
+          sh scripts/repo-check.sh
+          sh scripts/release-notes.sh 0.1.0-alpha.1 > /dev/null
       - name: Installer keeps an existing sealing key
         run: sh scripts/install-test.sh
       - name: Self-update script against stubbed tools
@@ -175,9 +177,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
+      - name: Rust from rust-toolchain.toml
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -227,19 +228,19 @@ jobs:
   # Builds every fuzz target (fuzz/, its own workspace) and runs each for a minute.
   fuzz:
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-24 # wins over rust-toolchain.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: nightly
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --locked --version 0.13.2
 
       - name: Build every target
         run: cargo fuzz build
