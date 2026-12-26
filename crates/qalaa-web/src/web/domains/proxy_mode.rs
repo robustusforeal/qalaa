@@ -3,6 +3,8 @@
 //! to add to their own proxy. Everything is escaped; only fixed text and the SSH user name
 //! (escaped) reach the page.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy::external::ReverseProxy;
 use uuid::Uuid;
@@ -26,24 +28,24 @@ fn home_of(user: &str) -> String {
     }
 }
 
-pub fn mode_name(l: Locale, m: ReverseProxy) -> String {
+pub fn mode_name(l: Locale, m: ReverseProxy) -> Markup {
     esc(&t(l, mode_key(m)))
 }
 
 /// The form to change the mode, for managers.
-pub fn mode_form(l: Locale, csrf: &str, app: Uuid, mode: ReverseProxy, entrypoint: &str) -> String {
-    let options: String = ReverseProxy::ALL
+pub fn mode_form(l: Locale, csrf: &str, app: Uuid, mode: ReverseProxy, entrypoint: &str) -> Markup {
+    let options: Markup = ReverseProxy::ALL
         .iter()
         .map(|m| {
-            format!(
+            html!(
                 "<option value=\"{}\"{}>{}</option>",
                 m.as_str(),
                 if *m == mode { " selected" } else { "" },
                 mode_name(l, *m)
             )
         })
-        .collect();
-    let inner = format!(
+        .collect::<Markup>();
+    let inner = html!(
         "<p><label>{}<br><select name=\"mode\">{options}</select></label></p>{}{}",
         esc(&t(l, "proxy.mode.label")),
         field(
@@ -55,19 +57,20 @@ pub fn mode_form(l: Locale, csrf: &str, app: Uuid, mode: ReverseProxy, entrypoin
             "maxlength=\"32\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
         ),
         submit(l, "proxy.mode.save"),
+        options = options,
     );
     form(&format!("/apps/{app}/proxy/mode"), csrf, &inner)
 }
 
 /// What the operator of an external proxy has to know and add. Empty for the managed proxy.
-pub fn hint(l: Locale, ssh_user: &str, mode: ReverseProxy, entrypoint: &str) -> String {
+pub fn hint(l: Locale, ssh_user: &str, mode: ReverseProxy, entrypoint: &str) -> Markup {
     let dir = format!("{}/.qalaa/proxy", home_of(ssh_user));
     let (key, block) = match mode {
-        ReverseProxy::Qalaa => return String::new(),
+        ReverseProxy::Qalaa => return Markup::default(),
         ReverseProxy::Caddy => ("proxy.external.caddy", format!("import {dir}/Caddyfile")),
         ReverseProxy::Traefik => ("proxy.external.traefik", traefik_static(&dir, entrypoint)),
     };
-    format!(
+    html!(
         "<p>{}</p><p>{}</p><p>{}</p><pre class=\"mono\" dir=\"ltr\">{}</pre>",
         esc(&t(l, "proxy.external.note")),
         esc(&t(l, "proxy.external.access")),
@@ -93,7 +96,7 @@ mod tests {
     fn the_managed_proxy_has_no_hint() {
         assert_eq!(
             hint(Locale::En, "deploy", ReverseProxy::Qalaa, "websecure"),
-            ""
+            Markup::trusted("")
         );
     }
 

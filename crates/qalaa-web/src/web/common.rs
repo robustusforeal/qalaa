@@ -1,5 +1,7 @@
 //! Helpers shared by the handlers: audit, session gates, navigation, cookies.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use qalaa_core::audit::{self, AuditEvent, Outcome};
@@ -80,16 +82,17 @@ pub fn new_reference() -> String {
 }
 
 /// An error page: one sentence, more HTML after it, and the way home.
-fn dead_end(locale: Locale, status: StatusCode, key: &str, more: &str) -> Response {
+fn dead_end(locale: Locale, status: StatusCode, key: &str, more: &Markup) -> Response {
     page(
         locale,
         status,
         "error.title",
-        "",
-        &format!(
+        &Markup::default(),
+        &html!(
             "<p>{}</p>{more}<p><a href=\"/\">{}</a></p>",
             esc(&t(locale, key)),
-            esc(&t(locale, "error.home"))
+            esc(&t(locale, "error.home")),
+            more = more
         ),
     )
 }
@@ -106,7 +109,7 @@ pub fn internal(locale: Locale, cause: impl std::fmt::Display) -> Response {
         "internal error page: {}",
         qalaa_core::logging::redact(&cause)
     );
-    let more = format!(
+    let more = html!(
         "<p>{}: <code dir=\"ltr\">{}</code></p>",
         esc(&t(locale, "error.reference")),
         esc(&reference)
@@ -120,11 +123,21 @@ pub fn internal(locale: Locale, cause: impl std::fmt::Display) -> Response {
 }
 
 pub fn not_found(locale: Locale) -> Response {
-    dead_end(locale, StatusCode::NOT_FOUND, "error.not_found", "")
+    dead_end(
+        locale,
+        StatusCode::NOT_FOUND,
+        "error.not_found",
+        &Markup::default(),
+    )
 }
 
 pub fn forbidden(locale: Locale) -> Response {
-    dead_end(locale, StatusCode::FORBIDDEN, "error.forbidden", "")
+    dead_end(
+        locale,
+        StatusCode::FORBIDDEN,
+        "error.forbidden",
+        &Markup::default(),
+    )
 }
 
 pub fn with_cookies(mut r: Response, cookies: &[String]) -> Response {
@@ -326,10 +339,10 @@ pub fn clear_session_cookie(st: &AppState) -> String {
 
 /// The sidebar for a full session (logout is a POST form with the CSRF token), or just the
 /// language link before sign-in.
-pub fn nav(cx: &Ctx) -> String {
+pub fn nav(cx: &Ctx) -> Markup {
     let l = cx.locale;
     let Some(a) = cx.session.as_ref().filter(|a| a.info.stage == Stage::Full) else {
-        return format!(
+        return html!(
             "<nav>{}</nav>",
             crate::web::lang_switch::switcher(l, &cx.side.path, &cx.side.query)
         );
@@ -367,10 +380,7 @@ mod nav_tests {
             };
             let h = nav(&cx);
             for o in Locale::ALL {
-                assert!(
-                    h.contains(&format!("<option value=\"{}\"", o.code())),
-                    "{h}"
-                );
+                assert!(h.contains(&*html!("<option value=\"{}\"", o.code())), "{h}");
             }
             assert!(h.contains("name=\"next\" value=\"/apps\""), "{h}");
             assert!(h.contains("action=\"/login\""), "{h}");

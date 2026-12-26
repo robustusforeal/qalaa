@@ -3,6 +3,8 @@
 //! from the monitor's own samples (`qalaa_core::monitor::usage`); a stretch nobody sampled
 //! is drawn as a gap, never as zero.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
 
@@ -44,7 +46,7 @@ fn axis_top(points: &[(i64, f64)]) -> f64 {
 
 /// An inline SVG line chart over `[from, to]`. Each run of points is its own line and a lone
 /// point is a dot, so a missing stretch stays empty. `label` is what a screen reader gets.
-fn chart(points: &[(i64, f64)], range: Range, from: i64, to: i64, label: &str) -> String {
+fn chart(points: &[(i64, f64)], range: Range, from: i64, to: i64, label: &str) -> Markup {
     let top = axis_top(points);
     let span = (to - from).max(1) as f64;
     let (w, h) = (WIDTH - LEFT, HEIGHT - BOTTOM - TOP_PAD);
@@ -53,12 +55,14 @@ fn chart(points: &[(i64, f64)], range: Range, from: i64, to: i64, label: &str) -
         let y = TOP_PAD + h * (1.0 - (v / top).clamp(0.0, 1.0));
         (x, y)
     };
-    let mut body = String::new();
+    let mut body = Markup::default();
     for seg in segments(points, max_gap(range)) {
         if let [only] = seg[..] {
             let (x, y) = xy(only);
-            body.push_str(&format!(
-                "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"2\" fill=\"currentColor\"/>"
+            body.push(html!(
+                "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"2\" fill=\"currentColor\"/>",
+                x = x,
+                y = y
             ));
         } else {
             let pts: Vec<String> = seg
@@ -68,14 +72,14 @@ fn chart(points: &[(i64, f64)], range: Range, from: i64, to: i64, label: &str) -
                     format!("{x:.1},{y:.1}")
                 })
                 .collect();
-            body.push_str(&format!(
+            body.push(html!(
                 "<polyline fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" points=\"{}\"/>",
-                pts.join(" ")
+                esc(&pts.join(" "))
             ));
         }
     }
     let base = TOP_PAD + h;
-    format!(
+    html!(
         "<svg role=\"img\" aria-label=\"{label}\" width=\"100%\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" class=\"chart\"><line x1=\"{LEFT}\" y1=\"{base}\" x2=\"{WIDTH}\" y2=\"{base}\" \
          stroke=\"currentColor\" opacity=\".3\"/><line x1=\"{LEFT}\" y1=\"{TOP_PAD}\" x2=\"{WIDTH}\" \
          y2=\"{TOP_PAD}\" stroke=\"currentColor\" opacity=\".15\"/>\
@@ -85,35 +89,54 @@ fn chart(points: &[(i64, f64)], range: Range, from: i64, to: i64, label: &str) -
         label = esc(label),
         tx = LEFT - 4.0,
         ty = TOP_PAD + 8.0,
+        WIDTH = WIDTH,
+        HEIGHT = HEIGHT,
+        LEFT = LEFT,
+        base = base,
+        TOP_PAD = TOP_PAD,
+        top = top,
+        body = body,
     )
 }
 
-fn range_links(l: Locale, base: &str, current: Range) -> String {
-    let items: Vec<String> = Range::ALL
+fn range_links(l: Locale, base: &str, current: Range) -> Markup {
+    let items: Vec<Markup> = Range::ALL
         .into_iter()
         .map(|r| {
             let name = esc(&t(l, &format!("usage.range.{}", r.as_str())));
             if r == current {
-                format!("<strong aria-current=\"page\">{name}</strong>")
+                html!("<strong aria-current=\"page\">{name}</strong>", name = name)
             } else {
-                format!("<a href=\"{base}?range={}\">{name}</a>", r.as_str())
+                html!(
+                    "<a href=\"{base}?range={}\">{name}</a>",
+                    r.as_str(),
+                    base = esc(base),
+                    name = name
+                )
             }
         })
         .collect();
-    format!("<p>{}</p>", items.join(" | "))
+    html!("<p>{}</p>", Markup::join(&items, " | "))
 }
 
-fn one_chart(l: Locale, name_key: &str, series: &[Point], range: Range, now: i64) -> String {
+fn one_chart(l: Locale, name_key: &str, series: &[Point], range: Range, now: i64) -> Markup {
     let title = esc(&t(l, name_key));
     let points: Vec<(i64, f64)> = series.iter().map(|p| (p.at, p.avg)).collect();
     let Some((avg, max)) = summarize(series) else {
-        return format!("<h2>{title}</h2><p>{}</p>", esc(&t(l, "usage.nodata")));
+        return html!(
+            "<h2>{title}</h2><p>{}</p>",
+            esc(&t(l, "usage.nodata")),
+            title = title
+        );
     };
-    format!(
+    html!(
         "<h2>{title}</h2>{}<p>{}: {avg:.1}% &nbsp; {}: {max:.1}%</p>",
         chart(&points, range, now - range.secs(), now, &t(l, name_key)),
         esc(&t(l, "usage.avg")),
         esc(&t(l, "usage.max")),
+        title = title,
+        avg = avg,
+        max = max,
     )
 }
 
@@ -145,7 +168,7 @@ pub async fn app_get(
             return internal(l, format_args!("usage: series not read: {e}"));
         }
     };
-    let body = format!(
+    let body = html!(
         "<p><a href=\"/apps/{id}\">{}</a> &middot; <a href=\"/monitoring/usage\">{}</a></p>\
          <p>{}</p>{}{}{}",
         esc(&app.name),
@@ -154,6 +177,7 @@ pub async fn app_get(
         range_links(l, &format!("/apps/{id}/usage"), range),
         one_chart(l, "usage.cpu", &cpu, range, now),
         one_chart(l, "usage.mem", &mem, range, now),
+        id = id,
     );
     page(l, StatusCode::OK, "usage.title", &nav(&cx), &body)
 }
@@ -179,12 +203,12 @@ fn rank(mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
-fn pct(v: Option<f64>) -> String {
-    v.map_or_else(|| "-".to_owned(), |v| format!("{v:.1}%"))
+fn pct(v: Option<f64>) -> Markup {
+    v.map_or_else(|| html!("-"), |v| html!("{v:.1}%", v = v))
 }
 
-fn server_table(l: Locale, name: &str, rows: Vec<Row>) -> String {
-    let mut out = format!(
+fn server_table(l: Locale, name: &str, rows: Vec<Row>) -> Markup {
+    let mut out = html!(
         "<section><h2>{}</h2><table><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr>",
         esc(name),
         esc(&t(l, "monitoring.col.name")),
@@ -192,7 +216,7 @@ fn server_table(l: Locale, name: &str, rows: Vec<Row>) -> String {
         esc(&t(l, "usage.mem")),
     );
     for r in rank(rows) {
-        out.push_str(&format!(
+        out.push(html!(
             "<tr><td><a href=\"/apps/{}/usage\">{}</a></td><td>{}</td><td>{}</td></tr>",
             r.id,
             esc(&r.name),
@@ -200,7 +224,7 @@ fn server_table(l: Locale, name: &str, rows: Vec<Row>) -> String {
             pct(r.mem),
         ));
     }
-    out.push_str("</table></section>");
+    out.push("</table></section>");
     out
 }
 
@@ -237,7 +261,7 @@ pub async fn ranking_get(State(st): State<AppState>, Extension(cx): Extension<Ct
         avg.get(&(format!("app:{}", a.id), metric.to_owned()))
             .copied()
     };
-    let mut body = format!("<p>{}</p>", esc(&t(l, "usage.rank_intro")));
+    let mut body = html!("<p>{}</p>", esc(&t(l, "usage.rank_intro")));
     for s in &servers {
         let rows: Vec<Row> = all
             .iter()
@@ -249,10 +273,10 @@ pub async fn ranking_get(State(st): State<AppState>, Extension(cx): Extension<Ct
                 mem: get(a, APP_MEM),
             })
             .collect();
-        body.push_str(&server_table(l, &s.name, rows));
+        body.push(server_table(l, &s.name, rows));
     }
     if servers.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "monitoring.no_servers"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "monitoring.no_servers"))));
     }
     page(l, StatusCode::OK, "usage.ranking", &nav(&cx), &body)
 }

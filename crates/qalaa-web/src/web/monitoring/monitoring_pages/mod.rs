@@ -4,6 +4,8 @@
 mod rules;
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 use rules::*;
 pub use view::utc_text;
 use view::*;
@@ -150,28 +152,28 @@ pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<C
     let mut body = links(l);
     let now = now_secs();
     if st.monitor_age(now).is_some_and(|age| age > STALLED_SECS) {
-        body.push_str(&format!(
+        body.push(html!(
             "<p role=\"alert\" class=\"err\">{}</p>",
             esc(&t(l, "monitoring.stalled"))
         ));
     }
     if firing.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "monitoring.firing.none"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "monitoring.firing.none"))));
     } else {
-        body.push_str(&format!(
+        body.push(html!(
             "<p role=\"alert\" class=\"err\"><a href=\"/monitoring/history\">{}: {}</a></p>",
             esc(&t(l, "monitoring.firing.some")),
             firing.len()
         ));
     }
     if servers.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "monitoring.no_servers"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "monitoring.no_servers"))));
     }
     for s in &servers {
-        body.push_str(&server_section(l, s, &apps, &m, &series));
+        body.push(server_section(l, s, &apps, &m, &series));
     }
     match tokio::try_join!(mutes::list(&st.pool), mutes::in_maintenance(&st.pool)) {
-        Ok((list, held)) => body.push_str(&mutes_section(&cx, &list, &held, &servers, &apps)),
+        Ok((list, held)) => body.push(mutes_section(&cx, &list, &held, &servers, &apps)),
         Err(e) => tracing::error!("mutes not read: {e}"),
     }
     page(l, StatusCode::OK, "monitoring.title", &nav(&cx), &body)
@@ -196,7 +198,7 @@ async fn rules_page(
             return internal(l, format_args!("rules page failed: {e}"));
         }
     };
-    let mut body = format!(
+    let mut body = html!(
         "{}<p>{}</p><table>{}",
         links(l),
         esc(&t(l, "monitoring.rules.intro")),
@@ -219,7 +221,7 @@ async fn rules_page(
             let toggle = form(
                 &format!("/monitoring/rules/{}/toggle", r.id),
                 &cx.csrf,
-                &format!(
+                &html!(
                     "{}{}",
                     hidden("on", if r.enabled { "0" } else { "1" }),
                     submit(
@@ -237,13 +239,13 @@ async fn rules_page(
                 &cx.csrf,
                 &submit_danger(l, "monitoring.rule.delete"),
             );
-            format!("{toggle}{del}")
+            html!("{toggle}{del}", toggle = toggle, del = del)
         } else {
-            String::new()
+            Markup::default()
         };
-        body.push_str(&row(&[
+        body.push(row(&[
             esc(&t(l, &format!("metric.{}", r.metric))),
-            format!(
+            html!(
                 "{} {}",
                 esc(&t(l, &format!("monitoring.op.{}", r.op.as_str()))),
                 r.threshold
@@ -263,9 +265,9 @@ async fn rules_page(
             actions,
         ]));
     }
-    body.push_str("</table>");
+    body.push("</table>");
     if can_manage {
-        body.push_str(&rule_form_html(cx, &servers, &apps, error));
+        body.push(rule_form_html(cx, &servers, &apps, error));
     }
     page(l, status, "monitoring.rules", &nav(cx), &body)
 }
@@ -459,7 +461,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
             return internal(l, format_args!("history failed: {e}"));
         }
     };
-    let mut body = format!(
+    let mut body = html!(
         "{}<table>{}",
         links(l),
         head(
@@ -476,7 +478,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
         )
     );
     if rows.is_empty() {
-        body = format!(
+        body = html!(
             "{}<p>{}</p>",
             links(l),
             esc(&t(l, "monitoring.history.empty"))
@@ -488,21 +490,21 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
             } else {
                 "monitoring.event.resolved"
             };
-            body.push_str(&row(&[
+            body.push(row(&[
                 time(&utc_text(r.at)),
                 esc(&t(l, event)),
                 esc(&t(l, &format!("metric.{}", r.metric))),
-                format!("<code>{}</code>", esc(&r.label)),
+                html!("<code>{}</code>", esc(&r.label)),
                 r.value.map_or_else(
-                    || "-".to_owned(),
-                    |v| format!("{v:.1} / {:.1}", r.threshold),
+                    || html!("-"),
+                    |v| html!("{v:.1} / {:.1}", r.threshold, v = v),
                 ),
                 esc(&t(l, &format!("severity.{}", r.severity))),
                 esc(&delivery_text(l, &r.delivery)),
             ]));
         }
-        body.push_str("</table>");
-        body.push_str(&latest_note(l, rows.len(), HISTORY_ROWS));
+        body.push("</table>");
+        body.push(latest_note(l, rows.len(), HISTORY_ROWS));
     }
     page(l, StatusCode::OK, "monitoring.history", &nav(&cx), &body)
 }
@@ -531,10 +533,10 @@ mod tests {
             age_secs: 900.0,
             ..fresh.clone()
         };
-        assert_eq!(pct(Some(&fresh)), "42%");
-        assert_eq!(pct(Some(&stale)), "-");
-        assert_eq!(pct(None), "-");
-        assert_eq!(num(Some(&fresh), 1), "41.6");
+        assert_eq!(pct(Some(&fresh)), Markup::trusted("42%"));
+        assert_eq!(pct(Some(&stale)), Markup::trusted("-"));
+        assert_eq!(pct(None), Markup::trusted("-"));
+        assert_eq!(num(Some(&fresh), 1), Markup::trusted("41.6"));
     }
 
     #[test]

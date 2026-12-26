@@ -2,6 +2,8 @@
 //! page for every client outside the allowed addresses. Switching it only rewrites the
 //! proxy route file, which the proxy hot-reloads, so open connections are not dropped.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -43,14 +45,18 @@ fn validate(f: &MaintenanceForm) -> Result<MaintenanceRow, &'static str> {
     })
 }
 
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "maintenance.title"));
     let m = match app_ops_store::get_maintenance(&st.pool, app.id).await {
         Ok(Some(m)) => m,
         other => {
             tracing::error!("maintenance of app {} unavailable: {other:?}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let intro = esc(&t(l, "maintenance.intro"));
@@ -63,9 +69,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         },
     ));
     if !can_manage {
-        return format!("<h2>{title}</h2><p>{intro}</p><p>{state}</p>");
+        return html!(
+            "<h2>{title}</h2><p>{intro}</p><p>{state}</p>",
+            title = title,
+            intro = intro,
+            state = state
+        );
     }
-    let inner = format!(
+    let inner = html!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}> {}</label></p>{}{}{}",
         if m.on { " checked" } else { "" },
         esc(&t(l, "maintenance.enabled")),
@@ -85,9 +96,12 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         ),
         submit(l, "maintenance.save"),
     );
-    format!(
+    html!(
         "<h2>{title}</h2><p>{intro}</p><p>{state}</p>{}",
-        form(&format!("/apps/{}/maintenance", app.id), &cx.csrf, &inner)
+        form(&format!("/apps/{}/maintenance", app.id), &cx.csrf, &inner),
+        title = title,
+        intro = intro,
+        state = state
     )
 }
 

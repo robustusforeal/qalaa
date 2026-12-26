@@ -6,9 +6,11 @@ use qalaa_core::appearance::{Appearance, Density, Theme};
 use qalaa_core::digest::csp_hash;
 use qalaa_core::i18n::{Locale, t};
 
+use crate::html;
+use crate::web::markup::{Markup, Safe};
 use crate::web::sidebar::SIDE_MARK;
 
-pub fn esc(s: &str) -> String {
+pub fn esc(s: &str) -> Markup {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -20,7 +22,7 @@ pub fn esc(s: &str) -> String {
             c => o.push(c),
         }
     }
-    o
+    Markup::trusted(o)
 }
 
 /// What the sidebar, terminal and log pages add: one script of ours and its connections.
@@ -41,9 +43,9 @@ pub fn page_csp(html: &str, script: &str, form_action: &str) -> HeaderValue {
 }
 
 /// The search form in the top bar. A plain GET form, so it works without script.
-fn search_box(locale: Locale) -> String {
+fn search_box(locale: Locale) -> Markup {
     let label = esc(&t(locale, "search.label"));
-    format!(
+    html!(
         "<form method=\"get\" action=\"/search\" role=\"search\" class=\"srch\">\
          <input type=\"search\" id=\"q-box\" name=\"q\" maxlength=\"64\" autocomplete=\"off\" \
          aria-label=\"{label}\" data-empty=\"{empty}\" data-count=\"{count}\" data-count-one=\"{one}\" placeholder=\"{ph}\"></form>\
@@ -52,6 +54,7 @@ fn search_box(locale: Locale) -> String {
         empty = esc(&t(locale, "search.empty")),
         count = esc(&t(locale, "search.count")),
         one = esc(&t(locale, "search.count_one")),
+        label = label,
     )
 }
 
@@ -59,28 +62,30 @@ fn search_box(locale: Locale) -> String {
 /// keyboard, so a wide table on a narrow screen stays a real table for a screen reader.
 /// The tables themselves are left as they are. Values inside `html` are already escaped, so
 /// a literal `<table` is always ours.
-pub fn scroll_tables(locale: Locale, html: &str) -> String {
+pub fn scroll_tables(locale: Locale, html: &Markup) -> Markup {
     if !html.contains("<table") {
-        return html.to_owned();
+        return html.clone();
     }
-    let open = format!(
+    let open = html!(
         "<div class=\"scroll\" role=\"region\" tabindex=\"0\" aria-label=\"{}\"><table",
         esc(&t(locale, "table.scroll"))
     );
-    html.replace("<table", &open)
-        .replace("</table>", "</table></div>")
+    Markup::trusted(
+        html.replace("<table", &open)
+            .replace("</table>", "</table></div>"),
+    )
 }
 
 /// Adds the required-field note at the top of every form that has a required field and does
 /// not carry it yet, so no page can forget it. The note goes right after the opening tag.
-pub fn required_notes(locale: Locale, html: &str) -> String {
+pub fn required_notes(locale: Locale, html: &Markup) -> Markup {
     const CLOSE: &str = "</form>";
     if !html.contains("class=\"req\"") {
-        return html.to_owned();
+        return html.clone();
     }
     let note = required_note(locale);
     let mut out = String::with_capacity(html.len() + note.len());
-    let mut rest = html;
+    let mut rest: &str = html;
     while let Some(start) = rest.find("<form") {
         let after = &rest[start..];
         let (Some(tag_end), Some(close)) = (after.find('>'), after.find(CLOSE)) else {
@@ -88,7 +93,7 @@ pub fn required_notes(locale: Locale, html: &str) -> String {
         };
         let (form, tail) = after.split_at(close + CLOSE.len());
         out.push_str(&rest[..start]);
-        if form.contains("class=\"req\"") && !form.contains(&note) {
+        if form.contains("class=\"req\"") && !form.contains(note.as_ref() as &str) {
             out.push_str(&form[..=tag_end]);
             out.push_str(&note);
             out.push_str(&form[tag_end + 1..]);
@@ -98,7 +103,7 @@ pub fn required_notes(locale: Locale, html: &str) -> String {
         rest = tail;
     }
     out.push_str(rest);
-    out
+    Markup::trusted(out)
 }
 
 /// The page text for one appearance. The theme and density become fixed words on `<html>`,
@@ -107,16 +112,16 @@ pub fn page_html(
     ap: &Appearance,
     locale: Locale,
     title_key: &str,
-    nav: &str,
-    body: &str,
-) -> String {
+    nav: &Markup,
+    body: &Markup,
+) -> Markup {
     let theme = match ap.theme {
-        Theme::Auto => String::new(),
-        th => format!(" data-theme=\"{}\"", th.as_str()),
+        Theme::Auto => Markup::default(),
+        th => html!(" data-theme=\"{}\"", th.as_str()),
     };
     let density = match ap.density {
-        Density::Comfortable => String::new(),
-        d => format!(" data-density=\"{}\"", d.as_str()),
+        Density::Comfortable => Markup::default(),
+        d => html!(" data-density=\"{}\"", d.as_str()),
     };
     let app = if ap.name().is_empty() {
         esc(&t(locale, "app.name"))
@@ -126,15 +131,15 @@ pub fn page_html(
     // A sidebar sits beside the page; the small bar before sign-in stays in the header.
     let (side, bar, open, close) = if nav.starts_with(SIDE_MARK) {
         (
-            format!("<script src=\"/sidebar.js\"></script>{nav}"),
+            html!("<script src=\"/sidebar.js\"></script>{nav}", nav = nav),
             search_box(locale),
             "<div class=\"shell\">",
             "</div>",
         )
     } else {
-        (String::new(), nav.to_owned(), "", "")
+        (Markup::default(), nav.clone(), "", "")
     };
-    format!(
+    html!(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"{theme}{density}><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
@@ -146,9 +151,16 @@ pub fn page_html(
         dir = locale.dir(),
         title = esc(&t(locale, title_key)),
         body = scroll_tables(locale, &required_notes(locale, body)),
-        css = crate::style::stylesheet(ap),
+        css = Markup::trusted(crate::style::stylesheet(ap)),
         skip = esc(&t(locale, "a11y.skip")),
         footer = esc(&t(locale, "footer.status")),
+        theme = theme,
+        density = density,
+        app = app,
+        open = open,
+        side = side,
+        bar = bar,
+        close = close,
     )
 }
 
@@ -164,22 +176,23 @@ pub fn page(
     locale: Locale,
     status: StatusCode,
     title_key: &str,
-    nav: &str,
-    body: &str,
+    nav: &Markup,
+    body: &Markup,
 ) -> Response {
     let back = BACK
         .try_with(Clone::clone)
         .ok()
         .filter(|_| title_key == "error.title")
         .map(|to| {
-            format!(
+            html!(
                 "<p><a href=\"{}\">{}</a></p>",
                 esc(&to),
                 esc(&t(locale, "error.back"))
             )
         })
         .unwrap_or_default();
-    let body = format!("{body}{back}");
+    let mut body = body.clone();
+    body.push(&back);
     let html = page_html(
         &LOOK.try_with(Clone::clone).unwrap_or_default(),
         locale,
@@ -193,7 +206,7 @@ pub fn page(
         ""
     };
     let csp = page_csp(&html, script, "'self'");
-    let mut r = (status, html).into_response();
+    let mut r = (status, String::from(html)).into_response();
     r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
     r.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -247,26 +260,26 @@ pub fn app_done(id: uuid::Uuid, what: &str) -> Response {
 }
 
 /// The status line for a `done` query value; nothing for a value not in the list.
-pub fn done_note(locale: Locale, query: &[(String, String)]) -> String {
+pub fn done_note(locale: Locale, query: &[(String, String)]) -> Markup {
     query
         .iter()
         .find(|(k, v)| k == "done" && DONE.contains(&v.as_str()))
         .map(|(_, v)| {
             let text = t(locale, &format!("done.{v}"));
-            format!("<p role=\"status\">{}</p>", esc(&text))
+            html!("<p role=\"status\">{}</p>", esc(&text))
         })
         .unwrap_or_default()
 }
 
-pub fn alert(locale: Locale, key: &str) -> String {
-    format!(
+pub fn alert(locale: Locale, key: &str) -> Markup {
+    html!(
         "<p role=\"alert\" class=\"err\">{}</p>",
         esc(&t(locale, key))
     )
 }
 
-pub fn hidden(name: &str, value: &str) -> String {
-    format!(
+pub fn hidden(name: &str, value: &str) -> Markup {
+    html!(
         "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
         esc(name),
         esc(value)
@@ -274,21 +287,21 @@ pub fn hidden(name: &str, value: &str) -> String {
 }
 
 /// The line under a list that is cut at `limit` rows; empty when the list holds all there is.
-pub fn latest_note(locale: Locale, shown: usize, limit: i64) -> String {
+pub fn latest_note(locale: Locale, shown: usize, limit: i64) -> Markup {
     if i64::try_from(shown).unwrap_or(i64::MAX) < limit {
-        return String::new();
+        return Markup::default();
     }
     let text = t(locale, "list.latest").replace("{n}", &limit.to_string());
-    format!("<p class=\"muted\">{}</p>", esc(&text))
+    html!("<p class=\"muted\">{}</p>", esc(&text))
 }
 
 /// A panel timestamp: UTC, labelled, and kept left to right so an Arabic page does not swap
 /// the date and the time. Takes `YYYY-MM-DD HH:MM...` with a space or a `T`; anything else,
 /// such as the `-` of an empty cell, is only escaped.
-pub fn time(stamp: &str) -> String {
+pub fn time(stamp: &str) -> Markup {
     match stamp.get(..16) {
         Some(s) if s.as_bytes()[4] == b'-' && s.as_bytes()[13] == b':' => {
-            format!("<time dir=\"ltr\">{} UTC</time>", esc(&s.replace('T', " ")))
+            html!("<time dir=\"ltr\">{} UTC</time>", esc(&s.replace('T', " ")))
         }
         _ => esc(stamp),
     }
@@ -296,10 +309,10 @@ pub fn time(stamp: &str) -> String {
 
 /// The label text. A field that carries `required` also gets a star for the eyes (hidden from
 /// assistive tools) and the word for them (visually hidden), so the state is not only an attribute.
-fn label_text(locale: Locale, label_key: &str, extra: &str) -> String {
+fn label_text(locale: Locale, label_key: &str, extra: &str) -> Markup {
     let mut s = esc(&t(locale, label_key));
     if extra.split_whitespace().any(|w| w == "required") {
-        s.push_str(&format!(
+        s.push(html!(
             "<span class=\"req\" aria-hidden=\"true\"> *</span><span class=\"sr\"> {}</span>",
             esc(&t(locale, "form.required"))
         ));
@@ -308,8 +321,8 @@ fn label_text(locale: Locale, label_key: &str, extra: &str) -> String {
 }
 
 /// The one line above a form that has required fields.
-pub fn required_note(locale: Locale) -> String {
-    format!(
+pub fn required_note(locale: Locale) -> Markup {
+    html!(
         "<p class=\"muted\">{}</p>",
         esc(&t(locale, "form.required_note"))
     )
@@ -326,10 +339,10 @@ pub fn field(
     locale: Locale,
     label_key: &str,
     name: &str,
-    kind: &str,
+    kind: &'static str,
     value: &str,
-    extra: &str,
-) -> String {
+    extra: impl Safe,
+) -> Markup {
     field_err(locale, label_key, name, kind, value, extra, None)
 }
 
@@ -339,41 +352,52 @@ pub fn field_err(
     locale: Locale,
     label_key: &str,
     name: &str,
-    kind: &str,
+    kind: &'static str,
     value: &str,
-    extra: &str,
+    extra: impl Safe,
     err_key: Option<&str>,
-) -> String {
+) -> Markup {
+    let extra = Markup::trusted(extra.to_string());
     let attrs = err_key.map(|_| err_attrs(name)).unwrap_or_default();
     let msg = err_key
         .map(|k| err_msg(locale, name, k))
         .unwrap_or_default();
-    format!(
+    html!(
         "<p><label>{label}<br><input type=\"{kind}\" name=\"{name}\" value=\"{value}\" {extra}{attrs}></label>{msg}</p>",
-        label = label_text(locale, label_key, extra),
+        label = label_text(locale, label_key, &extra),
         value = esc(value),
         name = esc(name),
+        kind = kind,
+        extra = extra,
+        attrs = attrs,
+        msg = msg,
     )
 }
 
 /// The attributes that mark a control invalid and point at its message `{name}-err`.
-pub fn err_attrs(name: &str) -> String {
-    format!(
+pub fn err_attrs(name: &str) -> Markup {
+    html!(
         " aria-invalid=\"true\" aria-describedby=\"{}-err\"",
         esc(name)
     )
 }
 
 /// The message beside a control in error, with the id `err_attrs` points at.
-pub fn err_msg(locale: Locale, name: &str, key: &str) -> String {
-    format!(
+pub fn err_msg(locale: Locale, name: &str, key: &str) -> Markup {
+    html!(
         "<span id=\"{}-err\" class=\"err ferr\">{}</span>",
         esc(name),
         esc(&t(locale, key))
     )
 }
 
-pub fn textarea(locale: Locale, label_key: &str, name: &str, value: &str, extra: &str) -> String {
+pub fn textarea(
+    locale: Locale,
+    label_key: &str,
+    name: &str,
+    value: &str,
+    extra: impl Safe,
+) -> Markup {
     textarea_err(locale, label_key, name, value, extra, None)
 }
 
@@ -383,18 +407,22 @@ pub fn textarea_err(
     label_key: &str,
     name: &str,
     value: &str,
-    extra: &str,
+    extra: impl Safe,
     err_key: Option<&str>,
-) -> String {
+) -> Markup {
+    let extra = Markup::trusted(extra.to_string());
     let attrs = err_key.map(|_| err_attrs(name)).unwrap_or_default();
     let msg = err_key
         .map(|k| err_msg(locale, name, k))
         .unwrap_or_default();
-    format!(
+    html!(
         "<p><label>{label}<br><textarea name=\"{name}\" rows=\"6\" cols=\"60\" {extra}{attrs}>{value}</textarea></label>{msg}</p>",
-        label = label_text(locale, label_key, extra),
+        label = label_text(locale, label_key, &extra),
         value = esc(value),
         name = esc(name),
+        extra = extra,
+        attrs = attrs,
+        msg = msg,
     )
 }
 
@@ -406,25 +434,26 @@ pub fn empty_state(
     text_key: &str,
     href: &str,
     action_key: &str,
-) -> String {
+) -> Markup {
     empty_block("h2", locale, title_key, text_key, href, action_key)
 }
 
 /// `tag` is the heading element, a fixed literal.
 fn empty_block(
-    tag: &str,
+    tag: &'static str,
     locale: Locale,
     title_key: &str,
     text_key: &str,
     href: &str,
     action_key: &str,
-) -> String {
-    format!(
+) -> Markup {
+    html!(
         "<section class=\"empty\"><{tag}>{}</{tag}><p>{}</p><p><a href=\"{}\">{}</a></p></section>",
         esc(&t(locale, title_key)),
         esc(&t(locale, text_key)),
         esc(href),
         esc(&t(locale, action_key)),
+        tag = tag,
     )
 }
 
@@ -437,37 +466,37 @@ pub fn empty_section(
     text_key: &str,
     href: &str,
     action_key: &str,
-) -> String {
+) -> Markup {
     if !can_add {
-        return format!("<p>{}</p>", esc(&t(locale, text_key)));
+        return html!("<p>{}</p>", esc(&t(locale, text_key)));
     }
     empty_block("h3", locale, title_key, text_key, href, action_key)
 }
 
 /// Gives a block an `id`, so an empty state can link to the form below it. `id` is a fixed
 /// literal chosen by the caller.
-pub fn anchored(id: &str, inner: &str) -> String {
-    format!("<div id=\"{}\">{inner}</div>", esc(id))
+pub fn anchored(id: &str, inner: &Markup) -> Markup {
+    html!("<div id=\"{}\">{}</div>", esc(id), inner)
 }
 
-pub fn submit(locale: Locale, key: &str) -> String {
-    format!(
+pub fn submit(locale: Locale, key: &str) -> Markup {
+    html!(
         "<p><button type=\"submit\">{}</button></p>",
         esc(&t(locale, key))
     )
 }
 
 /// A button that is not the main action of its page: a row action, or a dismiss.
-pub fn submit_quiet(locale: Locale, key: &str) -> String {
-    format!(
+pub fn submit_quiet(locale: Locale, key: &str) -> Markup {
+    html!(
         "<p><button type=\"submit\" class=\"quiet\">{}</button></p>",
         esc(&t(locale, key))
     )
 }
 
 /// The button of a form that removes or ends something.
-pub fn submit_danger(locale: Locale, key: &str) -> String {
-    format!(
+pub fn submit_danger(locale: Locale, key: &str) -> Markup {
+    html!(
         "<p><button type=\"submit\" class=\"danger\">{}</button></p>",
         esc(&t(locale, key))
     )
@@ -475,16 +504,22 @@ pub fn submit_danger(locale: Locale, key: &str) -> String {
 
 /// Names a row button after its row, such as "Delete API_KEY", so that a list of buttons can
 /// be told apart. The name starts with the visible text.
-pub fn named(button: String, row: &str) -> String {
+pub fn named(button: Markup, row: &str) -> Markup {
     let Some((head, rest)) = button.split_once("\">") else {
         return button;
     };
     let label = rest.split('<').next().unwrap_or_default();
-    format!("{head}\" aria-label=\"{label} {}\">{rest}", esc(row))
+    Markup::trusted(format!(
+        "{head}\" aria-label=\"{label} {}\">{rest}",
+        esc(row),
+        head = head,
+        label = label,
+        rest = rest
+    ))
 }
 
-pub fn form(action: &str, csrf: &str, inner: &str) -> String {
-    format!(
+pub fn form(action: &str, csrf: &str, inner: &Markup) -> Markup {
+    html!(
         "<form method=\"post\" action=\"{}\" autocomplete=\"off\">{}{}</form>",
         esc(action),
         hidden("csrf", csrf),
@@ -494,19 +529,21 @@ pub fn form(action: &str, csrf: &str, inner: &str) -> String {
 
 /// Like `form`, and a form that holds a field with the required marker gets the one line
 /// that explains the star above its fields.
-pub fn form_l(locale: Locale, action: &str, csrf: &str, inner: &str) -> String {
+pub fn form_l(locale: Locale, action: &str, csrf: &str, inner: &Markup) -> Markup {
     if inner.contains("class=\"req\"") {
-        form(action, csrf, &format!("{}{inner}", required_note(locale)))
+        let note = required_note(locale);
+        form(action, csrf, &html!("{note}{}", inner, note = note))
     } else {
         form(action, csrf, inner)
     }
 }
 
 /// A group of fields under a legend. `inner` is built by the caller from escaped parts.
-pub fn fieldset(locale: Locale, legend_key: &str, inner: &str) -> String {
-    format!(
-        "<fieldset><legend>{}</legend>{inner}</fieldset>",
-        esc(&t(locale, legend_key))
+pub fn fieldset(locale: Locale, legend_key: &str, inner: &Markup) -> Markup {
+    html!(
+        "<fieldset><legend>{}</legend>{}</fieldset>",
+        esc(&t(locale, legend_key)),
+        inner
     )
 }
 
@@ -518,20 +555,32 @@ mod tests {
     fn escapes_markup_and_quotes() {
         assert_eq!(
             esc("<a href=\"x\">&'"),
-            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
+            Markup::trusted("&lt;a href=&quot;x&quot;&gt;&amp;&#39;")
         );
     }
 
     #[test]
     fn the_shell_renders_the_chosen_appearance() {
         let ap = Appearance::new("#C2410C", "dark", "compact", "My <b>panel</b>").unwrap();
-        let h = page_html(&ap, Locale::En, "error.title", "", "");
+        let h = page_html(
+            &ap,
+            Locale::En,
+            "error.title",
+            &Markup::default(),
+            &Markup::default(),
+        );
         assert!(h.contains("--accent:#c2410c;"));
         assert!(h.contains("data-theme=\"dark\""));
         assert!(h.contains("data-density=\"compact\""));
         assert!(h.contains("<div class=\"brand\">My &lt;b&gt;panel&lt;/b&gt;</div>"));
         assert!(!h.contains("<b>panel"));
-        let d = page_html(&Appearance::default(), Locale::Ar, "error.title", "", "");
+        let d = page_html(
+            &Appearance::default(),
+            Locale::Ar,
+            "error.title",
+            &Markup::default(),
+            &Markup::default(),
+        );
         assert!(!d.contains(" data-theme=\"") && !d.contains(" data-density=\""));
         assert!(d.contains("dir=\"rtl\"") && d.contains("--accent:#2f6fdb;"));
     }
@@ -540,12 +589,24 @@ mod tests {
     fn a_sidebar_moves_beside_the_page_and_the_small_bar_stays_in_the_header() {
         let ap = Appearance::default();
         let side = format!("{SIDE_MARK} aria-label=\"m\"></nav>");
-        let h = page_html(&ap, Locale::En, "error.title", &side, "");
+        let h = page_html(
+            &ap,
+            Locale::En,
+            "error.title",
+            &Markup::trusted(side),
+            &Markup::default(),
+        );
         assert!(h.contains(
             "<div class=\"shell\"><script src=\"/sidebar.js\"></script><nav class=\"side\""
         ));
         assert!(h.contains("</main></div>") && !h.contains("</div></div><nav"));
-        let bar = page_html(&ap, Locale::En, "error.title", "<nav>x</nav>", "");
+        let bar = page_html(
+            &ap,
+            Locale::En,
+            "error.title",
+            &Markup::trusted("<nav>x</nav>"),
+            &Markup::default(),
+        );
         assert!(bar.contains("</div><nav>x</nav></header>") && !bar.contains("sidebar.js"));
     }
 
@@ -553,7 +614,13 @@ mod tests {
     fn the_page_title_is_the_only_h1_and_a_skip_link_leads_to_main() {
         let ap = Appearance::default();
         for locale in [Locale::En, Locale::Ar] {
-            let h = page_html(&ap, locale, "error.title", "", "<h2>part</h2>");
+            let h = page_html(
+                &ap,
+                locale,
+                "error.title",
+                &Markup::default(),
+                &Markup::trusted("<h2>part</h2>"),
+            );
             assert_eq!(h.matches("<h1").count(), 1, "one h1");
             let title = esc(&t(locale, "error.title"));
             assert!(h.contains(&format!("<h1>{title}</h1>")));
@@ -660,26 +727,35 @@ mod tests {
 
     #[test]
     fn every_table_sits_in_a_labelled_box_that_scrolls_by_keyboard() {
-        let one = scroll_tables(Locale::En, "<h2>x</h2><table><tr><td>a</td></tr></table>");
+        let one = scroll_tables(
+            Locale::En,
+            &Markup::trusted("<h2>x</h2><table><tr><td>a</td></tr></table>"),
+        );
         let label = esc(&t(Locale::En, "table.scroll"));
         assert_eq!(
             one,
-            format!(
+            Markup::trusted(format!(
                 "<h2>x</h2><div class=\"scroll\" role=\"region\" tabindex=\"0\" \
                  aria-label=\"{label}\"><table><tr><td>a</td></tr></table></div>"
-            )
+            ))
         );
-        let two = scroll_tables(Locale::Ar, "<table></table><p>m</p><table></table>");
+        let two = scroll_tables(
+            Locale::Ar,
+            &Markup::trusted("<table></table><p>m</p><table></table>"),
+        );
         assert_eq!(two.matches("class=\"scroll\"").count(), 2);
         assert_eq!(two.matches("</table></div>").count(), 2);
-        assert_eq!(scroll_tables(Locale::En, "<p>none</p>"), "<p>none</p>");
+        assert_eq!(
+            scroll_tables(Locale::En, &Markup::trusted("<p>none</p>")),
+            Markup::trusted("<p>none</p>")
+        );
         // The page applies it to the whole body, and the table element keeps its markup.
         let h = page_html(
             &Appearance::default(),
             Locale::En,
             "error.title",
-            "",
-            "<table><thead><tr><th scope=\"col\">a</th></tr></thead></table>",
+            &Markup::default(),
+            &Markup::trusted("<table><thead><tr><th scope=\"col\">a</th></tr></thead></table>"),
         );
         assert!(
             h.contains("<table><thead><tr><th scope=\"col\">a</th></tr></thead></table></div>")
@@ -716,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_fieldset_has_a_legend() {
-        let h = fieldset(Locale::En, "login.username", "<p>x</p>");
+        let h = fieldset(Locale::En, "login.username", &Markup::trusted("<p>x</p>"));
         assert!(h.starts_with("<fieldset><legend>"));
         assert!(h.ends_with("</legend><p>x</p></fieldset>"));
     }
@@ -730,12 +806,15 @@ mod tests {
             "<form>{}<span class=\"req\"></span></form>",
             required_note(Locale::En)
         );
-        let out = required_notes(Locale::En, &format!("{one}{plain}{done}"));
+        let out = required_notes(Locale::En, &Markup::trusted(format!("{one}{plain}{done}")));
         let note = required_note(Locale::En);
-        assert_eq!(out.matches(&note).count(), 2);
+        assert_eq!(out.matches(&*note).count(), 2);
         assert!(out.starts_with(&format!("<form method=\"post\">{note}<p>")));
         assert!(out.contains(plain));
-        assert_eq!(required_notes(Locale::En, plain), plain);
+        assert_eq!(
+            required_notes(Locale::En, &Markup::trusted(plain)),
+            Markup::trusted(plain)
+        );
     }
 
     #[test]
@@ -758,10 +837,10 @@ mod tests {
             "#add-x",
             "servers.add",
         );
-        assert_eq!(without, "<p>No servers yet</p>");
+        assert_eq!(without, Markup::trusted("<p>No servers yet</p>"));
         assert_eq!(
-            anchored("add-x", "<form></form>"),
-            "<div id=\"add-x\"><form></form></div>"
+            anchored("add-x", &Markup::trusted("<form></form>")),
+            Markup::trusted("<div id=\"add-x\"><form></form></div>")
         );
     }
 
@@ -772,7 +851,7 @@ mod tests {
 
     #[test]
     fn a_cut_list_says_how_many_it_shows() {
-        assert_eq!(latest_note(Locale::En, 9, 10), "");
+        assert_eq!(latest_note(Locale::En, 9, 10), Markup::trusted(""));
         assert!(latest_note(Locale::En, 10, 10).contains("latest 10"));
     }
 
@@ -785,10 +864,10 @@ mod tests {
             "2026-12-09 14:03 UTC",
             "2026-12-09T14:03:59Z",
         ] {
-            assert_eq!(time(stamp), want);
+            assert_eq!(time(stamp), Markup::trusted(want));
         }
-        assert_eq!(time("-"), "-");
-        assert_eq!(time("<b>"), "&lt;b&gt;");
+        assert_eq!(time("-"), Markup::trusted("-"));
+        assert_eq!(time("<b>"), Markup::trusted("&lt;b&gt;"));
     }
 }
 
@@ -816,7 +895,7 @@ mod done_tests {
             }
         }
         for bad in ["<script>", "Your password was changed", "title", ""] {
-            assert_eq!(done_note(Locale::En, &q(bad)), "", "{bad}");
+            assert_eq!(done_note(Locale::En, &q(bad)), Markup::trusted(""), "{bad}");
         }
     }
 }
@@ -824,6 +903,7 @@ mod done_tests {
 #[cfg(test)]
 mod csp_tests {
     use super::*;
+    use crate::web::markup::Markup;
     use crate::web::sidebar::SIDE_MARK;
 
     fn csp(r: &Response) -> &str {
@@ -836,10 +916,16 @@ mod csp_tests {
     async fn a_page_allows_exactly_its_own_stylesheet() {
         let side = format!("{SIDE_MARK} aria-label=\"m\"></nav>");
         for (nav, title, scripted) in [
-            ("", "error.title", false),
-            (side.as_str(), "logs.title", true),
+            (String::new(), "error.title", false),
+            (side.clone(), "logs.title", true),
         ] {
-            let r = page(Locale::En, StatusCode::OK, title, nav, "");
+            let r = page(
+                Locale::En,
+                StatusCode::OK,
+                title,
+                &Markup::trusted(nav),
+                &Markup::default(),
+            );
             let policy = csp(&r).to_owned();
             assert!(!policy.contains("unsafe-"), "{policy}");
             assert_eq!(

@@ -3,6 +3,8 @@
 //! every deploy and every rollback mounts the same volumes, so the data outlives the
 //! container. Deleting the app keeps the data unless the operator asks for it to go.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -64,9 +66,9 @@ fn rows_html(
     sizes: Option<&HashMap<String, String>>,
     can_manage: bool,
     csrf: &str,
-) -> String {
+) -> Markup {
     let unknown = esc(&t(l, "volumes.size.unknown"));
-    let body: String = rows
+    let body: Markup = rows
         .iter()
         .map(|v| {
             let size = sizes
@@ -79,31 +81,32 @@ fn rows_html(
                     &(hidden("name", &v.name) + &submit(l, "volumes.remove")),
                 )
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td class=\"mono\" dir=\"ltr\">{}</td>\
                  <td class=\"mono\" dir=\"ltr\">{}</td><td class=\"mono\" dir=\"ltr\">{size}</td><td>{action}</td></tr>",
                 esc(&v.name),
                 esc(&v.path),
-                esc(&v.volume),
+                esc(&v.volume), size = size, action = action,
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>\
          <th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "volumes.col.name")),
         esc(&t(l, "volumes.col.path")),
         esc(&t(l, "volumes.col.volume")),
         esc(&t(l, "volumes.col.size")),
+        body = body,
     )
 }
 
-fn add_form(l: Locale, app: Uuid, csrf: &str, v: &AddForm, error: Option<&str>) -> String {
+fn add_form(l: Locale, app: Uuid, csrf: &str, v: &AddForm, error: Option<&str>) -> Markup {
     let path_err = error.filter(|k| k.contains("path") || k.ends_with("taken"));
     let name_err = error.filter(|k| k.ends_with("name") || k.ends_with("taken"));
-    let inner = format!(
+    let inner = html!(
         "{}{}{}",
         field_err(
             l,
@@ -132,7 +135,7 @@ fn add_form(l: Locale, app: Uuid, csrf: &str, v: &AddForm, error: Option<&str>) 
 fn refused_add(cx: &Ctx, status: StatusCode, app: Uuid, v: &AddForm, key: &str) -> Response {
     let l = cx.locale;
     let form = add_form(l, app, &cx.csrf, v, Some(key));
-    let body = format!("{}{form}", alert(l, key));
+    let body = html!("{}{form}", alert(l, key), form = form);
     page(l, status, "error.title", &nav(cx), &body)
 }
 
@@ -159,35 +162,42 @@ async fn sizes_of(st: &AppState, app: &AppRecord) -> Option<HashMap<String, Stri
     }
 }
 
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "volumes.title"));
     let rows = match volumes_store::list(&st.pool, app.id).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!("volumes of app {} unavailable: {e}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let table = if rows.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "volumes.none")))
+        html!("<p>{}</p>", esc(&t(l, "volumes.none")))
     } else {
         let sizes = sizes_of(st, app).await;
         rows_html(l, app, &rows, sizes.as_ref(), can_manage, &cx.csrf)
     };
     let manage = if can_manage {
-        format!(
+        html!(
             "{}<p><a href=\"/apps/{}/delete\">{}</a></p>",
             add_form(l, app.id, &cx.csrf, &AddForm::default(), None),
             app.id,
             esc(&t(l, "volumes.delete_link")),
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<h2>{title}</h2><p>{}</p>{table}{manage}",
         esc(&t(l, "volumes.intro")),
+        title = title,
+        table = table,
+        manage = manage,
     )
 }
 
@@ -283,13 +293,13 @@ fn delete_page(
     cx: &Ctx,
     app: &AppRecord,
     rows: &[VolumeRow],
-    lost: &str,
+    lost: &Markup,
     status: StatusCode,
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p>",
         esc(&t(l, "volumes.delete.title")),
         esc(&app.name),
@@ -304,25 +314,26 @@ fn delete_page(
         "required maxlength=\"40\" autocomplete=\"off\" dir=\"ltr\"",
     );
     if rows.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "volumes.delete.no_data"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "volumes.delete.no_data"))));
     } else {
-        let list: String = rows
+        let list: Markup = rows
             .iter()
-            .map(|v| format!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(&v.volume)))
-            .collect();
-        body.push_str(&format!(
+            .map(|v| html!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(&v.volume)))
+            .collect::<Markup>();
+        body.push(html!(
             "<p>{}</p><ul>{list}</ul>",
-            esc(&t(l, "volumes.delete.keep"))
+            esc(&t(l, "volumes.delete.keep")),
+            list = list
         ));
-        inner.push_str(&format!(
+        inner.push(html!(
             "<p><label><input type=\"checkbox\" name=\"delete_data\" value=\"yes\"> {}</label></p>",
             esc(&t(l, "volumes.delete.remove_data"))
         ));
     }
-    inner.push_str(lost);
-    inner.push_str(&submit_danger(l, "volumes.delete.submit"));
-    body.push_str(&form(&format!("/apps/{}/delete", app.id), &cx.csrf, &inner));
-    body.push_str(&format!("<p><a href=\"/apps/{}\">&larr;</a></p>", app.id));
+    inner.push(lost);
+    inner.push(submit_danger(l, "volumes.delete.submit"));
+    body.push(form(&format!("/apps/{}/delete", app.id), &cx.csrf, &inner));
+    body.push(html!("<p><a href=\"/apps/{}\">&larr;</a></p>", app.id));
     page(l, status, "apps.title", &nav(cx), &body)
 }
 
@@ -598,7 +609,7 @@ mod tests {
         assert!(html.contains("/apps/00000000-0000-0000-0000-000000000000/volumes/remove"));
         let viewer = rows_html(Locale::En, &app(), &[row("data")], None, false, "tok");
         assert!(!viewer.contains("<form"));
-        assert!(viewer.contains(&esc(&t(Locale::En, "volumes.size.unknown"))));
+        assert!(viewer.contains(&*esc(&t(Locale::En, "volumes.size.unknown"))));
     }
 
     #[test]
@@ -610,7 +621,14 @@ mod tests {
     }
 
     async fn delete_html(rows: &[VolumeRow]) -> String {
-        let r = delete_page(&cx(), &app(), rows, "", StatusCode::OK, None);
+        let r = delete_page(
+            &cx(),
+            &app(),
+            rows,
+            &Markup::trusted(""),
+            StatusCode::OK,
+            None,
+        );
         let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
         String::from_utf8(b.to_vec()).unwrap()
     }

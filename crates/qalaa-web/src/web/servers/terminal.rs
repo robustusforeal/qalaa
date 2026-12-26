@@ -7,6 +7,8 @@
 //! here can review, so it was not chosen. The cost is that programs that redraw the whole
 //! screen do not display properly. Shells, log tails and one-off commands do.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 use std::time::{Duration, Instant};
 
@@ -78,11 +80,11 @@ pub(in crate::web) fn reauth_page(
     status: StatusCode,
 ) -> Response {
     let l = cx.locale;
-    let mut inner = format!("<p>{}</p>", esc(&t(l, "terminal.reauth.intro")));
+    let mut inner = html!("<p>{}</p>", esc(&t(l, "terminal.reauth.intro")));
     if let Some(k) = error {
-        inner.push_str(&alert(l, k));
+        inner.push(alert(l, k));
     }
-    inner.push_str(&field(
+    inner.push(field(
         l,
         "terminal.reauth.code",
         "code",
@@ -90,8 +92,8 @@ pub(in crate::web) fn reauth_page(
         "",
         "autocomplete=\"one-time-code\" inputmode=\"numeric\"",
     ));
-    inner.push_str(&format!("<p>{}</p>", esc(&t(l, "terminal.reauth.or"))));
-    inner.push_str(&field(
+    inner.push(html!("<p>{}</p>", esc(&t(l, "terminal.reauth.or"))));
+    inner.push(field(
         l,
         "login.password",
         "password",
@@ -99,8 +101,8 @@ pub(in crate::web) fn reauth_page(
         "",
         "autocomplete=\"current-password\"",
     ));
-    inner.push_str(&hidden("next", safe_next(next)));
-    inner.push_str(&submit(l, "terminal.reauth.submit"));
+    inner.push(hidden("next", safe_next(next)));
+    inner.push(submit(l, "terminal.reauth.submit"));
     page(
         l,
         status,
@@ -265,19 +267,19 @@ pub async fn servers_get(State(st): State<AppState>, Extension(cx): Extension<Ct
             return internal(l, format_args!("terminal server list failed: {e}"));
         }
     };
-    let mut body = format!(
+    let mut body = html!(
         "<p class=\"banner\" role=\"status\">{}</p><p><a href=\"/terminal-sessions\">{}</a></p><ul>",
         esc(&t(l, "terminal.banner")),
         esc(&t(l, "terminal.sessions")),
     );
     for s in &servers {
-        body.push_str(&format!(
+        body.push(html!(
             "<li><a href=\"/terminal/{}\">{}</a></li>",
             s.id,
             esc(&s.name)
         ));
     }
-    body.push_str("</ul>");
+    body.push("</ul>");
     page(l, StatusCode::OK, "terminal.title", &nav(&cx), &body)
 }
 
@@ -298,21 +300,24 @@ pub async fn containers_get(
     let names = tokio::time::timeout(LIST_LIMIT, st.docker(&server).running_containers()).await;
     let body = match names {
         Ok(Ok(names)) if names.is_empty() => {
-            format!("<p>{}</p>", esc(&t(l, "terminal.no_containers")))
+            html!("<p>{}</p>", esc(&t(l, "terminal.no_containers")))
         }
         Ok(Ok(names)) => {
-            let items: String = names
+            let items: Markup = names
                 .iter()
                 .map(|n| {
-                    format!(
+                    html!(
                         "<li><a href=\"/terminal/{sid}/{n}\"><code>{}</code></a></li>",
-                        esc(n)
+                        esc(n),
+                        sid = sid,
+                        n = esc(n)
                     )
                 })
-                .collect();
-            format!(
+                .collect::<Markup>();
+            html!(
                 "<p class=\"banner\" role=\"status\">{}</p><ul>{items}</ul>",
-                esc(&t(l, "terminal.banner"))
+                esc(&t(l, "terminal.banner")),
+                items = items
             )
         }
         Ok(Err(e)) => {
@@ -342,7 +347,7 @@ pub async fn terminal_get(
         Ok(None) => return not_found(l),
         Err(()) => return internal(l, "terminal: server not read"),
     }
-    let body = format!(
+    let body = html!(
         "<p class=\"banner\" role=\"status\">{banner}</p>\
          <pre id=\"term\" tabindex=\"0\" aria-label=\"{label}\" aria-describedby=\"term-help\" data-ws=\"/terminal/{sid}/{name}/ws\" \
          data-csrf=\"{csrf}\" data-closed=\"{closed}\"></pre>\
@@ -360,6 +365,7 @@ pub async fn terminal_get(
         name = esc(&name),
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "terminal.closed")),
+        sid = sid,
     );
     page(l, StatusCode::OK, "terminal.title", &nav(&cx), &body)
 }
@@ -753,11 +759,11 @@ pub async fn sessions_get(
             return internal(l, format_args!("terminal sessions not listed: {e}"));
         }
     };
-    let mut body = String::new();
+    let mut body = Markup::default();
     if rows.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "terminal.sessions.empty"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "terminal.sessions.empty"))));
     } else {
-        let heads: String = [
+        let heads: Markup = [
             "monitoring.col.time",
             "terminal.col.user",
             "terminal.col.server",
@@ -768,9 +774,9 @@ pub async fn sessions_get(
             "monitoring.col.actions",
         ]
         .iter()
-        .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
-        .collect();
-        body.push_str(&format!("<table><tr>{heads}</tr>"));
+        .map(|k| html!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
+        .collect::<Markup>();
+        body.push(html!("<table><tr>{heads}</tr>", heads = heads));
         for r in &rows {
             let replay = if r.has_recording {
                 // A recording that is still being written cannot be deleted yet.
@@ -781,19 +787,20 @@ pub async fn sessions_get(
                         &submit(l, "terminal.recording.delete"),
                     )
                 } else {
-                    String::new()
+                    Markup::default()
                 };
-                format!(
+                html!(
                     "<a href=\"/terminal-sessions/{}\">{}</a>{delete}",
                     r.id,
-                    esc(&t(l, "terminal.replay"))
+                    esc(&t(l, "terminal.replay")),
+                    delete = delete
                 )
             } else if r.recording_deleted {
                 esc(&t(l, "terminal.recording.deleted"))
             } else {
-                "-".to_owned()
+                html!("-")
             };
-            body.push_str(&format!(
+            body.push(html!(
                 "<tr><td><span dir=\"ltr\">{}</span></td><td>{}</td><td>{}</td><td><code>{}</code></td>\
                  <td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{replay}</td></tr>",
                 time(&utc_text(r.started_at)),
@@ -802,14 +809,14 @@ pub async fn sessions_get(
                 esc(&r.container),
                 esc(&r.ip),
                 esc(&duration_text(r.started_at, r.ended_at)),
-                esc(&r.end_reason.as_deref().map_or_else(|| "-".to_owned(), |c| reason_text(l, c))),
+                esc(&r.end_reason.as_deref().map_or_else(|| "-".to_owned(), |c| reason_text(l, c))), replay = replay,
             ));
         }
-        body.push_str("</table>");
+        body.push("</table>");
         if let Some(last) = rows.last()
             && i64::try_from(rows.len()).is_ok_and(|n| n == SESSIONS_PAGE)
         {
-            body.push_str(&format!(
+            body.push(html!(
                 "<p><a href=\"/terminal-sessions?before={}\">{}</a></p>",
                 last.id,
                 esc(&t(l, "list.older"))
@@ -836,11 +843,11 @@ pub async fn replay_get(
         }
     };
     let truncated = if row.truncated {
-        format!("<p>{}</p>", esc(&t(l, "terminal.truncated")))
+        html!("<p>{}</p>", esc(&t(l, "terminal.truncated")))
     } else {
-        String::new()
+        Markup::default()
     };
-    let body = format!(
+    let body = html!(
         "<p>{} <code>{}</code> / {}, {}</p>{truncated}\
          <p><a href=\"/terminal-sessions/{id}/cast\" download=\"session-{id}.cast\">{}</a></p>\
          <pre id=\"term\" aria-label=\"{label}\" data-cast=\"/terminal-sessions/{id}/cast\" \
@@ -855,6 +862,8 @@ pub async fn replay_get(
         closed = esc(&t(l, "terminal.replay.end")),
         failed = esc(&t(l, "terminal.replay.failed")),
         noscript = esc(&t(l, "terminal.noscript")),
+        truncated = truncated,
+        id = id,
     );
     page(l, StatusCode::OK, "terminal.replay", &nav(&cx), &body)
 }

@@ -4,6 +4,7 @@
 //! entered: it travels in the confirm form, sealed to this user and session, so the old one
 //! keeps working until then.
 
+use crate::html;
 use qalaa_core::clock::now_secs;
 
 use axum::Form;
@@ -76,13 +77,14 @@ async fn settings_page(
                 return internal(l, format_args!("recovery code count failed: {e}"));
             }
         };
-        let button = |value: &str, key: &str| {
-            format!(
+        let button = |value: &'static str, key: &str| {
+            html!(
                 "<button type=\"submit\" name=\"action\" value=\"{value}\">{}</button> ",
-                esc(&t(l, key))
+                esc(&t(l, key)),
+                value = value
             )
         };
-        let inner = format!(
+        let inner = html!(
             "{}{}{}{}",
             field(
                 l,
@@ -103,15 +105,16 @@ async fn settings_page(
             button("codes", "two_factor.new_codes"),
             button("replace", "two_factor.replace"),
         );
-        format!(
+        html!(
             "<p>{}</p><p>{}: <strong>{left}</strong></p>{}{}",
             esc(&t(l, "two_factor.intro")),
             esc(&t(l, "two_factor.left")),
             error_key.map(|k| alert(l, k)).unwrap_or_default(),
             form("/settings/2fa", &cx.csrf, &inner),
+            left = left,
         )
     } else {
-        format!("<p>{}</p>", esc(&t(l, "two_factor.none")))
+        html!("<p>{}</p>", esc(&t(l, "two_factor.none")))
     };
     page(l, status, "two_factor.title", &nav(cx), &body)
 }
@@ -211,7 +214,7 @@ fn confirm_page(
         Ok(v) => v,
         Err(e) => return internal(cx.locale, format_args!("otpauth_url failed: {e}")),
     };
-    let hidden = format!(
+    let hidden = html!(
         "<input type=\"hidden\" name=\"pending\" value=\"{}\">",
         esc(pending)
     );

@@ -5,6 +5,8 @@
 mod rules;
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 use rules::*;
 pub use view::section;
 use view::*;
@@ -199,7 +201,7 @@ pub async fn mode_post(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "error.title",
                     &nav(&cx),
-                    &format!(
+                    &html!(
                         "<p role=\"alert\" class=\"err\">{} <span class=\"mono\" dir=\"ltr\">{}</span></p>",
                         esc(&t(cx.locale, "proxy.mode.has_rules")),
                         esc(&host)
@@ -297,13 +299,13 @@ async fn add_form(
     offer_record: bool,
     v: &AddForm,
     error: Option<&str>,
-) -> String {
+) -> Markup {
     let l = cx.locale;
     let stack_fields = match stack_store::get(&st.pool, app).await {
         Ok(Some(row)) => crate::web::apps::stacks::route_fields(l, &row, &v.service, &v.port),
-        _ => String::new(),
+        _ => Markup::default(),
     };
-    let inner = format!(
+    let inner = html!(
         "{}{stack_fields}{}{}",
         field_err(
             l,
@@ -317,9 +319,10 @@ async fn add_form(
         if offer_record {
             checkbox(l, "create_record", "dns.checkbox")
         } else {
-            String::new()
+            Markup::default()
         },
         submit(l, "domains.add"),
+        stack_fields = stack_fields,
     );
     form_l(l, &format!("/apps/{app}/domains"), &cx.csrf, &inner)
 }
@@ -336,7 +339,7 @@ async fn refused_add(
     let l = cx.locale;
     let (offer_record, _) = dns_offers(st, cx, app).await;
     let form = add_form(st, cx, app, offer_record, v, Some(key)).await;
-    let body = format!("{}{form}", alert(l, key));
+    let body = html!("{}{form}", alert(l, key), form = form);
     page(l, status, "error.title", &nav(cx), &body)
 }
 

@@ -3,6 +3,8 @@
 //! are never shown: the preview shows counts, and the plan reaches the apply step as a
 //! sealed field bound to the user. Needs the same permission as creating an app.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 
 use axum::Form;
@@ -59,11 +61,11 @@ fn input_form(
             "import.error.too_many",
         ],
     );
-    let options: String = servers
+    let options: Markup = servers
         .iter()
-        .map(|s| format!("<option value=\"{}\">{}</option>", s.id, esc(&s.name)))
-        .collect();
-    let inner = format!(
+        .map(|s| html!("<option value=\"{}\">{}</option>", s.id, esc(&s.name)))
+        .collect::<Markup>();
+    let inner = html!(
         "<p>{}</p>{}<p><label>{}<br><select name=\"server\" required{server_attrs}>{options}</select></label>{server_msg}</p>{}{}",
         esc(&t(l, "import.intro")),
         error.map(|k| alert(l, k)).unwrap_or_default(),
@@ -77,6 +79,9 @@ fn input_form(
             json_err
         ),
         submit(l, "import.preview"),
+        server_attrs = server_attrs,
+        options = options,
+        server_msg = server_msg,
     );
     page(
         l,
@@ -114,25 +119,26 @@ pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> R
     }
 }
 
-fn skipped_table(l: Locale, skipped: &[Skipped]) -> String {
+fn skipped_table(l: Locale, skipped: &[Skipped]) -> Markup {
     if skipped.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let rows: String = skipped
+    let rows: Markup = skipped
         .iter()
         .map(|s| {
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td></tr>",
                 esc(&s.label),
                 esc(&t(l, s.reason))
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "import.skipped")),
         esc(&t(l, "import.col.name")),
         esc(&t(l, "import.col.reason")),
+        rows = rows,
     )
 }
 
@@ -165,11 +171,11 @@ pub async fn preview_post(
         Ok(p) => p,
         Err(key) => return input_form(&cx, StatusCode::UNPROCESSABLE_ENTITY, &servers, Some(key)),
     };
-    let rows: String = plan
+    let rows: Markup = plan
         .apps
         .iter()
         .map(|p| {
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\" dir=\"ltr\">{}:{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&p.name),
                 esc(&p.repo),
@@ -178,31 +184,31 @@ pub async fn preview_post(
                 p.env.len(),
             )
         })
-        .collect();
-    let mut body = String::new();
+        .collect::<Markup>();
+    let mut body = Markup::default();
     if plan.apps.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "import.nothing"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "import.nothing"))));
     } else {
-        body.push_str(&format!(
+        body.push(html!(
             "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "import.will_create")),
             esc(&t(l, "import.col.name")),
             esc(&t(l, "import.col.image")),
             esc(&t(l, "import.col.port")),
-            esc(&t(l, "import.col.env")),
+            esc(&t(l, "import.col.env")), rows = rows,
         ));
         if plan.apps.iter().any(|p| p.digest == UNPINNED_DIGEST) {
-            body.push_str(&format!("<p>{}</p>", esc(&t(l, "import.unpinned"))));
+            body.push(html!("<p>{}</p>", esc(&t(l, "import.unpinned"))));
         }
     }
     if plan.dropped_env > 0 {
-        body.push_str(&format!(
+        body.push(html!(
             "<p>{} {}</p>",
             esc(&t(l, "import.dropped_env")),
             plan.dropped_env
         ));
     }
-    body.push_str(&skipped_table(l, &plan.skipped));
+    body.push(skipped_table(l, &plan.skipped));
     if !plan.apps.is_empty() {
         let Some(sealed) = import::seal_plan(
             &st.vault,
@@ -213,8 +219,8 @@ pub async fn preview_post(
         ) else {
             return internal(l, format_args!("sealing an import plan failed"));
         };
-        let inner = format!("{}{}", hidden("plan", &sealed), submit(l, "import.apply"));
-        body.push_str(&form("/apps/import/apply", &cx.csrf, &inner));
+        let inner = html!("{}{}", hidden("plan", &sealed), submit(l, "import.apply"));
+        body.push(form("/apps/import/apply", &cx.csrf, &inner));
     }
     page(l, StatusCode::OK, "import.preview.title", &nav(&cx), &body)
 }
@@ -286,20 +292,21 @@ pub async fn apply_post(
 
 fn result_page(cx: &Ctx, done: &Applied) -> Response {
     let l = cx.locale;
-    let list: String = done
+    let list: Markup = done
         .created
         .iter()
-        .map(|(id, name)| format!("<li><a href=\"/apps/{id}\">{}</a></li>", esc(name)))
-        .collect();
+        .map(|(id, name)| html!("<li><a href=\"/apps/{id}\">{}</a></li>", esc(name), id = id))
+        .collect::<Markup>();
     let created = if !done.created.is_empty() {
-        format!(
+        html!(
             "<h2>{}</h2><ul>{list}</ul>",
-            esc(&t(l, "import.done.created"))
+            esc(&t(l, "import.done.created")),
+            list = list
         )
     } else if done.stopped.is_none() {
-        format!("<p>{}</p>", esc(&t(l, "import.done.none")))
+        html!("<p>{}</p>", esc(&t(l, "import.done.none")))
     } else {
-        String::new()
+        Markup::default()
     };
     let (status, stopped) = if done.stopped.is_some() {
         (
@@ -307,9 +314,14 @@ fn result_page(cx: &Ctx, done: &Applied) -> Response {
             alert(l, "import.done.stopped"),
         )
     } else {
-        (StatusCode::OK, String::new())
+        (StatusCode::OK, Markup::default())
     };
-    let body = format!("{stopped}{created}{}", skipped_table(l, &done.skipped));
+    let body = html!(
+        "{stopped}{created}{}",
+        skipped_table(l, &done.skipped),
+        stopped = stopped,
+        created = created
+    );
     page(l, status, "import.done.title", &nav(cx), &body)
 }
 

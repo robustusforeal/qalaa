@@ -1,5 +1,7 @@
 //! The activity page over the audit log, and its CSV export.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::body::Body;
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -53,9 +55,9 @@ fn outcome_key(outcome: &str) -> &'static str {
 }
 
 /// The username or token name, linking to that actor's rows; the raw id when there is none.
-fn actor_cell(r: &ActivityRow) -> String {
+fn actor_cell(r: &ActivityRow) -> Markup {
     match &r.actor_name {
-        Some(name) => format!(
+        Some(name) => html!(
             "<a href=\"/activity?actor={id}\" title=\"{id}\">{}</a>",
             esc(name),
             id = esc(&r.actor_id),
@@ -65,11 +67,11 @@ fn actor_cell(r: &ActivityRow) -> String {
 }
 
 /// The action, with its `detail` folded under it for those allowed to read it.
-fn action_cell(l: Locale, r: &ActivityRow, with_detail: bool) -> String {
+fn action_cell(l: Locale, r: &ActivityRow, with_detail: bool) -> Markup {
     if !with_detail || r.detail == "{}" {
         return esc(&r.action);
     }
-    format!(
+    html!(
         "{}<details><summary>{}</summary><code dir=\"ltr\">{}</code></details>",
         esc(&r.action),
         esc(&t(l, "activity.detail")),
@@ -78,20 +80,26 @@ fn action_cell(l: Locale, r: &ActivityRow, with_detail: bool) -> String {
 }
 
 /// `with_detail` is for the Owner: the detail can hold addresses of people and clients.
-fn render(l: Locale, rows: &[ActivityRow], f: &Filter, with_detail: bool) -> String {
-    let mut links = format!("<a href=\"/activity\">{}</a>", esc(&t(l, "activity.all")));
+fn render(l: Locale, rows: &[ActivityRow], f: &Filter, with_detail: bool) -> Markup {
+    let mut links = html!("<a href=\"/activity\">{}</a>", esc(&t(l, "activity.all")));
     for o in activity::OUTCOMES {
-        links.push_str(&format!(
+        links.push(html!(
             " <a href=\"/activity?outcome={o}\">{}</a>",
-            esc(&t(l, outcome_key(o)))
+            esc(&t(l, outcome_key(o))),
+            o = o
         ));
     }
     let val = |v: &Option<String>| v.as_deref().map(esc).unwrap_or_default();
     let outcome = f
         .outcome
-        .map(|o| format!("<input type=\"hidden\" name=\"outcome\" value=\"{o}\">"))
+        .map(|o| {
+            html!(
+                "<input type=\"hidden\" name=\"outcome\" value=\"{o}\">",
+                o = o
+            )
+        })
         .unwrap_or_default();
-    let range = format!(
+    let range = html!(
         "<form method=\"get\" action=\"/activity\">{outcome}<label>{} <input type=\"date\" name=\"from\" value=\"{}\"></label> <label>{} <input type=\"date\" name=\"to\" value=\"{}\"></label> <label>{} <input type=\"text\" name=\"action\" value=\"{}\" maxlength=\"64\" dir=\"ltr\" autocomplete=\"off\"></label> <label>{} <input type=\"text\" name=\"actor\" value=\"{}\" maxlength=\"64\" dir=\"ltr\" autocomplete=\"off\"></label> <button type=\"submit\">{}</button></form>",
         esc(&t(l, "activity.from")),
         val(&f.from),
@@ -102,11 +110,15 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter, with_detail: bool) -> Str
         esc(&t(l, "activity.filter.actor")),
         val(&f.actor),
         esc(&t(l, "activity.filter")),
+        outcome = outcome,
     );
-    let head = format!(
+    let head = html!(
         "<p>{links}</p>{range}<p><a href=\"/activity.csv{}\">{}</a></p>",
-        f.query(None),
-        esc(&t(l, "activity.export"))
+        // Only letters, digits and `_ . - :` reach the query.
+        Markup::trusted(f.query(None)),
+        esc(&t(l, "activity.export")),
+        links = links,
+        range = range
     );
     if rows.is_empty() {
         let none = empty_state(
@@ -116,12 +128,12 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter, with_detail: bool) -> Str
             "/activity",
             "activity.empty_action",
         );
-        return format!("{head}{none}");
+        return html!("{head}{none}", head = head, none = none);
     }
-    let body: String = rows
+    let body: Markup = rows
         .iter()
         .map(|r| {
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
                 time(&r.at),
                 actor_cell(r),
@@ -130,22 +142,25 @@ fn render(l: Locale, rows: &[ActivityRow], f: &Filter, with_detail: bool) -> Str
                 esc(&t(l, outcome_key(&r.outcome))),
             )
         })
-        .collect();
+        .collect::<Markup>();
     let more = match rows.last() {
-        Some(last) if rows.len() as i64 == PAGE_ROWS => format!(
+        Some(last) if rows.len() as i64 == PAGE_ROWS => html!(
             "<p><a href=\"/activity{}\">{}</a></p>",
-            f.query(Some(last.id)),
+            Markup::trusted(f.query(Some(last.id))),
             esc(&t(l, "activity.older"))
         ),
-        _ => String::new(),
+        _ => Markup::default(),
     };
-    format!(
+    html!(
         "{head}<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{body}</tbody></table>{more}",
         esc(&t(l, "activity.col.time")),
         esc(&t(l, "activity.col.actor")),
         esc(&t(l, "activity.col.action")),
         esc(&t(l, "activity.col.resource")),
         esc(&t(l, "activity.col.outcome")),
+        head = head,
+        body = body,
+        more = more,
     )
 }
 

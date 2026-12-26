@@ -2,6 +2,8 @@
 //! The rule lives on the server. Hidden buttons are a courtesy, not the guarantee.
 //! See docs/demo.md.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
@@ -46,7 +48,7 @@ fn refusal(locale: Locale, path: &str) -> Response {
         let body = crate::web::api::error_json("demo_disabled", "Disabled in the demo.");
         return (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
     }
-    let body = format!(
+    let body = html!(
         "<p role=\"alert\" class=\"err\">{}</p><p><a href=\"/\">{}</a></p>",
         esc(&t(locale, "demo.disabled")),
         esc(&t(locale, "demo.back")),
@@ -55,16 +57,17 @@ fn refusal(locale: Locale, path: &str) -> Response {
         locale,
         StatusCode::FORBIDDEN,
         "demo.disabled.title",
-        "",
+        &Markup::default(),
         &body,
     )
 }
 
-fn banner(locale: Locale) -> String {
-    format!(
+fn banner(locale: Locale) -> Markup {
+    html!(
         "<div role=\"note\" class=\"banner demo-banner\">{} <a href=\"{INSTALL_DOCS}\">{}</a></div>",
         esc(&t(locale, "demo.banner")),
         esc(&t(locale, "demo.banner.link")),
+        INSTALL_DOCS = INSTALL_DOCS,
     )
 }
 

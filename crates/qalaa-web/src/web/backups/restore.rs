@@ -3,6 +3,8 @@
 //! backup of the current data that must succeed first. The restore runs in the background
 //! and the status page refreshes itself with the `Refresh` header, so no script is needed.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -104,11 +106,11 @@ fn confirm_page(
     status: StatusCode,
 ) -> Response {
     let l = cx.locale;
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{}</p><p role=\"alert\" class=\"err\">{}</p><p role=\"alert\" class=\"err\">{}</p>",
         esc(&t(l, "restore.intro")),
         esc(&t(l, "restore.warning")),
@@ -122,7 +124,7 @@ fn confirm_page(
         )),
     ));
     if target.kind == Kind::Mysql {
-        body.push_str(&alert(l, "restore.warning_mysql"));
+        body.push(alert(l, "restore.warning_mysql"));
     }
     let (what_key, what) = if target.kind == Kind::Volume {
         ("restore.volume", target.volume.clone())
@@ -139,7 +141,7 @@ fn confirm_page(
         ),
     ];
     for (key, value) in facts {
-        body.push_str(&format!(
+        body.push(html!(
             "<p>{}: <strong class=\"mono\">{}</strong></p>",
             esc(&t(l, key)),
             value
@@ -153,12 +155,12 @@ fn confirm_page(
         "",
         "required maxlength=\"100\" autocomplete=\"off\" dir=\"ltr\"",
     ) + &submit(l, "restore.submit");
-    body.push_str(&form(
+    body.push(form(
         &format!("/backups/files/{}/restore", row.id),
         &cx.csrf,
         &inner,
     ));
-    body.push_str("<p><a href=\"/backups\">&larr;</a></p>");
+    body.push("<p><a href=\"/backups\">&larr;</a></p>");
     page(l, status, "restore.title", &nav(cx), &body)
 }
 
@@ -418,21 +420,21 @@ pub async fn status_get(
         }
     };
     let running = r.status == "running";
-    let mut body = format!(
+    let mut body = html!(
         "<p>{}: <strong>{}</strong></p>",
         esc(&t(l, "restore.status")),
         esc(&t(l, &format!("restore.status.{}", r.status))),
     );
     if let Some(c) = &r.error_code {
-        body.push_str(&format!(
+        body.push(html!(
             "<p role=\"alert\" class=\"err\">{}</p>",
             esc(&t(l, &format!("backups.code.{c}")))
         ));
     }
     if running {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "restore.running_hint"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "restore.running_hint"))));
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{}: {} / {}</p><p>{}: {}</p><p>{}: {}</p>",
         esc(&t(l, "backups.col.target")),
         esc(&r.app_name),
@@ -442,10 +444,11 @@ pub async fn status_get(
         esc(&t(l, "restore.finished")),
         esc(&when_opt(r.finished_at)),
     ));
-    body.push_str(&format!(
+    body.push(html!(
         "<p><a href=\"/backups/restores/{id}\">{}</a> | <a href=\"/backups\">{}</a></p>",
         esc(&t(l, "restore.refresh")),
         esc(&t(l, "backups.title")),
+        id = id,
     ));
     let mut resp = page(l, StatusCode::OK, "restore.title", &nav(&cx), &body);
     if running {
@@ -532,7 +535,7 @@ mod tests {
                 .block_on(axum::body::to_bytes(resp.into_body(), usize::MAX))
                 .unwrap();
             let html = String::from_utf8(bytes.to_vec()).unwrap();
-            assert!(html.contains(&esc(&t(locale, "restore.warning_live"))));
+            assert!(html.contains(&*esc(&t(locale, "restore.warning_live"))));
         }
     }
 }

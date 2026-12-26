@@ -20,6 +20,8 @@ Dependencies point one way: `qalaa-web` uses `qalaa-core` and `qalaa-ssh`; `qala
 
 `crates/qalaa-web/src/web` has one folder per feature (`apps`, `deploys`, `domains`, `servers`, `backups`, `monitoring`, `auth`, `settings`, `home`). Each folder's `mod.rs` registers that feature's routes and `web/mod.rs` only merges them. Files beside `mod.rs` at the top are what every feature shares (state, the request context, HTML helpers). A new page goes in its feature's folder, with its route in that folder's `mod.rs`.
 
+Pages are built with the `html!` macro in [`web/markup.rs`](../crates/qalaa-web/src/web/markup.rs). It takes numbers, ids, fixed text and `Markup`, and nothing else, so a name or any other `String` does not compile until it goes through `esc`. `Markup::trusted` skips that check; each use is counted in `tests/style_guards.rs`. It is a small type of our own rather than a template crate: the compiler does the enforcing, and it adds no dependency.
+
 ## Inside core
 
 `crates/qalaa-core/src` groups code by topic. A topic folder's `mod.rs` holds its rules and types, which need no database, and `store.rs` beside it holds the SQL, behind the `db` feature. New code goes in its topic's folder. A new topic starts as one file and becomes a folder when it gets a second one.

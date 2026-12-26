@@ -3,7 +3,7 @@
 use super::*;
 
 /// The service names of a stored file, or the alert to show when it no longer passes.
-pub(super) fn services_of(l: Locale, row: &StackRow) -> Result<Vec<String>, String> {
+pub(super) fn services_of(l: Locale, row: &StackRow) -> Result<Vec<String>, Markup> {
     stack::check(&row.compose, &row.name)
         .map(|c| c.services)
         .map_err(|r| refusal_alert(l, &r))

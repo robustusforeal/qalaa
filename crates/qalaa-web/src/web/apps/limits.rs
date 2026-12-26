@@ -1,6 +1,8 @@
 //! CPU and memory limits of an app. Owner and Admin edit them; everyone with access to
 //! the app sees them next to the current use. A change applies from the next deploy.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -46,7 +48,7 @@ fn value_of(latest: &[Latest], target: &str, metric: &str) -> Option<f64> {
 
 /// The usage lines. Docker reports memory as a percent of the limit when one is set, and
 /// of the server memory otherwise; CPU is a percent of one core.
-fn usage_rows(l: Locale, limits: &Limits, mem: Option<f64>, cpu: Option<f64>) -> String {
+fn usage_rows(l: Locale, limits: &Limits, mem: Option<f64>, cpu: Option<f64>) -> Markup {
     let none = esc(&t(l, "limits.usage.none"));
     let mem_text = mem.map_or_else(
         || none.clone(),
@@ -62,21 +64,27 @@ fn usage_rows(l: Locale, limits: &Limits, mem: Option<f64>, cpu: Option<f64>) ->
     let cpu_text = cpu.map_or(none, |v| {
         esc(&t(l, "limits.usage.cpu_value").replace("{pct}", &format!("{v:.1}")))
     });
-    format!(
+    html!(
         "<tr><th scope=\"row\">{}</th><td>{mem_text}</td></tr><tr><th scope=\"row\">{}</th><td>{cpu_text}</td></tr>",
         esc(&t(l, "limits.usage.memory")),
         esc(&t(l, "limits.usage.cpu")),
+        mem_text = mem_text,
+        cpu_text = cpu_text,
     )
 }
 
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "limits.title"));
     let limits = match app_ops_store::get_limits(&st.pool, app.id).await {
         Ok(Some(v)) => v,
         other => {
             tracing::error!("limits of app {} unavailable: {other:?}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let (mem, cpu) = match (&app.current_container, mstore::latest(&st.pool).await) {
@@ -100,7 +108,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             esc(v)
         }
     };
-    let rows = format!(
+    let rows = html!(
         "<table><tr><th scope=\"row\">{}</th><td class=\"mono\" dir=\"ltr\">{}</td></tr>\
          <tr><th scope=\"row\">{}</th><td class=\"mono\" dir=\"ltr\">{}</td></tr>{}</table>",
         esc(&t(l, "limits.memory")),
@@ -111,7 +119,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
     );
     let intro = esc(&t(l, "limits.intro"));
     let edit = if can_manage {
-        let inner = format!(
+        let inner = html!(
             "{}{}{}",
             field(
                 l,
@@ -133,9 +141,15 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         );
         form(&format!("/apps/{}/limits", app.id), &cx.csrf, &inner)
     } else {
-        String::new()
+        Markup::default()
     };
-    format!("<h2>{title}</h2><p>{intro}</p>{rows}{edit}")
+    html!(
+        "<h2>{title}</h2><p>{intro}</p>{rows}{edit}",
+        title = title,
+        intro = intro,
+        rows = rows,
+        edit = edit
+    )
 }
 
 pub async fn set_post(

@@ -1,6 +1,8 @@
 //! The Owner's page for sign-in with an OpenID Connect provider. The client secret is
 //! sealed when saved and never written back into a page.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -92,15 +94,17 @@ impl OidcForm {
     }
 }
 
-fn role_select(l: Locale, chosen: &str) -> String {
-    let opt = |r: &str| {
+fn role_select(l: Locale, chosen: &str) -> Markup {
+    let opt = |r: &'static str| {
         let sel = if r == chosen { " selected" } else { "" };
-        format!(
+        html!(
             "<option value=\"{r}\"{sel}>{}</option>",
-            esc(&t(l, &format!("role.{r}")))
+            esc(&t(l, &format!("role.{r}"))),
+            r = r,
+            sel = sel
         )
     };
-    format!(
+    html!(
         "<p><label>{}<br><select name=\"default_role\">{}{}</select></label></p>",
         esc(&t(l, "oidc.default_role")),
         opt("admin"),
@@ -127,7 +131,7 @@ fn render(
     cx: &Ctx,
     headers: &HeaderMap,
     status: StatusCode,
-    notes: &str,
+    notes: &Markup,
     v: &OidcForm,
     secret_stored: bool,
 ) -> Response {
@@ -137,7 +141,7 @@ fn render(
     } else {
         t(l, "oidc.client_secret.none")
     };
-    let inner = format!(
+    let inner = html!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> {}</label></p>{}{}{}<p>{}</p>{}{}{}<p>{}</p>{}<p>{}</p>{}<p><label><input type=\"checkbox\" name=\"sync_roles\" value=\"1\"{}> {}</label></p>",
         if v.enabled == "1" { " checked" } else { "" },
         esc(&t(l, "oidc.enabled")),
@@ -202,7 +206,7 @@ fn render(
         if v.sync_roles == "1" { " checked" } else { "" },
         esc(&t(l, "oidc.sync_roles")),
     );
-    let body = format!(
+    let body = html!(
         "<p>{}</p><p>{}: <code dir=\"ltr\">{}</code></p>{notes}{}",
         esc(&t(l, "oidc.intro")),
         esc(&t(l, "oidc.redirect_uri")),
@@ -210,8 +214,9 @@ fn render(
         form(
             "/settings/oidc",
             &cx.csrf,
-            &format!("{inner}{}", submit(l, "oidc.save"))
+            &html!("{inner}{}", submit(l, "oidc.save"), inner = inner)
         ),
+        notes = notes,
     );
     page(l, status, "oidc.title", &nav(cx), &body)
 }
@@ -232,9 +237,9 @@ pub async fn get(
         }
     };
     let notes = if q.contains_key("saved") {
-        format!("<p>{}</p>", esc(&t(cx.locale, "oidc.saved")))
+        html!("<p>{}</p>", esc(&t(cx.locale, "oidc.saved")))
     } else {
-        String::new()
+        Markup::default()
     };
     let v = OidcForm::from_stored(stored.as_ref());
     render(

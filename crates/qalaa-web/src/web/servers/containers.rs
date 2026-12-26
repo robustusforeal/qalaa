@@ -3,6 +3,8 @@
 //! stopped, restarted, renamed, relabelled or read for its env. Only the container name
 //! is posted. Image, digest and ports are read from the server again, never from the form.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::time::Duration;
 
 use axum::Form;
@@ -33,26 +35,30 @@ fn adopt_path(server: Uuid) -> String {
     format!("/servers/{server}/containers/adopt")
 }
 
-fn render(l: Locale, server: Uuid, csrf: &str, can_adopt: bool, found: &[Discovered]) -> String {
-    let intro = format!("<p>{}</p>", esc(&t(l, "containers.intro")));
+fn render(l: Locale, server: Uuid, csrf: &str, can_adopt: bool, found: &[Discovered]) -> Markup {
+    let intro = html!("<p>{}</p>", esc(&t(l, "containers.intro")));
     if found.is_empty() {
-        return format!("{intro}<p>{}</p>", esc(&t(l, "containers.empty")));
+        return html!(
+            "{intro}<p>{}</p>",
+            esc(&t(l, "containers.empty")),
+            intro = intro
+        );
     }
     let action = |d: &Discovered| {
         if !can_adopt {
-            return String::new();
+            return Markup::default();
         }
-        let inner = format!(
+        let inner = html!(
             "{}{}",
             hidden("container", &d.name),
             submit(l, "containers.adopt")
         );
-        format!("<td>{}</td>", form(&adopt_path(server), csrf, &inner))
+        html!("<td>{}</td>", form(&adopt_path(server), csrf, &inner))
     };
-    let rows: String = found
+    let rows: Markup = found
         .iter()
         .map(|d| {
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td>\
                  <td class=\"mono\">{}</td><td>{}</td>{}</tr>",
                 esc(&d.name),
@@ -62,21 +68,24 @@ fn render(l: Locale, server: Uuid, csrf: &str, can_adopt: bool, found: &[Discove
                 action(d),
             )
         })
-        .collect();
+        .collect::<Markup>();
     let action_head = if can_adopt {
-        format!(
+        html!(
             "<th scope=\"col\">{}</th>",
             esc(&t(l, "containers.col.action"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "{intro}<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>{action_head}</tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "containers.col.name")),
         esc(&t(l, "containers.col.image")),
         esc(&t(l, "containers.col.ports")),
         esc(&t(l, "containers.col.status")),
+        intro = intro,
+        action_head = action_head,
+        rows = rows,
     )
 }
 
@@ -152,9 +161,10 @@ fn notice(cx: &Ctx, status: StatusCode, server: Uuid, key: &str) -> Response {
         status,
         "containers.title",
         &nav(cx),
-        &format!(
+        &html!(
             "{}<p><a href=\"/servers/{server}/containers\">&larr;</a></p>",
-            alert(cx.locale, key)
+            alert(cx.locale, key),
+            server = server
         ),
     )
 }
@@ -176,19 +186,19 @@ fn confirm_form(
         StatusCode::OK
     };
     let mut inner = error_key.map(|k| alert(l, k)).unwrap_or_default();
-    inner.push_str(&hidden("container", container));
+    inner.push(hidden("container", container));
     if seen.single_port().is_none() {
         let seen_note = if seen.ports.is_empty() {
-            String::new()
+            Markup::default()
         } else {
             let list: Vec<String> = seen.ports.iter().map(u16::to_string).collect();
-            format!(
+            html!(
                 "<p>{} <span class=\"mono\">{}</span></p>",
                 esc(&t(l, "containers.adopt.ports_seen")),
                 esc(&list.join(", "))
             )
         };
-        inner.push_str(&format!(
+        inner.push(html!(
             "<p>{}</p>{seen_note}{}{}",
             esc(&t(l, "containers.adopt.need_port")),
             field_err(
@@ -213,22 +223,24 @@ fn confirm_form(
                 "maxlength=\"200\" dir=\"ltr\"",
                 err_if(error_key, &["apps.invalid.health"])
             ),
+            seen_note = seen_note,
         ));
     }
     if !seen.mounts.is_empty() {
-        let items: String = seen
+        let items: Markup = seen
             .mounts
             .iter()
-            .map(|m| format!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(m)))
-            .collect();
-        inner.push_str(&format!(
+            .map(|m| html!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(m)))
+            .collect::<Markup>();
+        inner.push(html!(
             "<p>{}</p><ul>{items}</ul><p><label><input type=\"checkbox\" name=\"mounts_ack\" \
              value=\"yes\" required> {}</label></p>",
             esc(&t(l, "containers.adopt.mounts")),
             esc(&t(l, "containers.adopt.mounts_ack")),
+            items = items,
         ));
     }
-    inner.push_str(&submit(l, "containers.adopt"));
+    inner.push(submit(l, "containers.adopt"));
     page(
         l,
         status,

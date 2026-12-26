@@ -1,6 +1,8 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
 pub(super) fn refused(cx: &Ctx, status: StatusCode, key: &str) -> Response {
     page(
@@ -20,17 +22,21 @@ pub(super) fn edge_form(
     app: Uuid,
     d: &DomainRow,
     all: &[DomainRow],
-) -> String {
+) -> Markup {
     let age = |n: u32, sel: Option<u32>| {
-        format!(
+        html!(
             "<option value=\"{n}\"{}>{}</option>",
             if sel == Some(n) { " selected" } else { "" },
-            esc(&t(l, hsts_age_key(n)))
+            esc(&t(l, hsts_age_key(n))),
+            n = n
         )
     };
-    let ages: String = HSTS_CHOICES.iter().map(|n| age(*n, d.hsts)).collect();
+    let ages: Markup = HSTS_CHOICES
+        .iter()
+        .map(|n| age(*n, d.hsts))
+        .collect::<Markup>();
     let is_target = all.iter().any(|o| o.redirect_to == Some(d.id));
-    let targets: String = all
+    let targets: Markup = all
         .iter()
         .filter(|o| {
             o.id != d.id
@@ -38,7 +44,7 @@ pub(super) fn edge_form(
                 && ((o.verified && o.redirect_to.is_none()) || d.redirect_to == Some(o.id))
         })
         .map(|o| {
-            format!(
+            html!(
                 "<option value=\"{}\"{}>{}</option>",
                 o.id,
                 if d.redirect_to == Some(o.id) {
@@ -49,8 +55,8 @@ pub(super) fn edge_form(
                 esc(&o.hostname)
             )
         })
-        .collect();
-    let inner = format!(
+        .collect::<Markup>();
+    let inner = html!(
         "<p><label>{}<br><select name=\"hsts\"><option value=\"\">{}</option>{ages}</select></label></p>\
          <p><small>{}</small></p>\
          <p><label>{}<br><select name=\"redirect_to\" dir=\"ltr\"><option value=\"\">{}</option>{targets}</select></label></p>{}",
@@ -60,6 +66,8 @@ pub(super) fn edge_form(
         esc(&t(l, "redirect.target")),
         esc(&t(l, "redirect.none")),
         submit(l, "redirect.save"),
+        ages = ages,
+        targets = targets,
     );
     form(
         &format!("/apps/{app}/domains/{}/edge", d.id),
@@ -76,7 +84,7 @@ pub(super) fn access_cell(
     can_manage: bool,
     d: &DomainRow,
     all: &[DomainRow],
-) -> String {
+) -> Markup {
     let mut parts = Vec::new();
     if d.hsts.is_some() {
         parts.push(esc(&t(l, "hsts.on")));
@@ -99,12 +107,12 @@ pub(super) fn access_cell(
     let summary = if parts.is_empty() {
         esc(&t(l, "access.open"))
     } else {
-        parts.join(", ")
+        Markup::join(&parts, ", ")
     };
     if !can_manage {
         return summary;
     }
-    let inner = format!(
+    let inner = html!(
         "{}{}{}<p><label><input type=\"checkbox\" name=\"remove_auth\" value=\"on\"> {}</label></p>{}",
         textarea(
             l,
@@ -119,7 +127,10 @@ pub(super) fn access_cell(
             "user",
             "text",
             d.basic_auth_user.as_deref().unwrap_or(""),
-            &format!("maxlength=\"{MAX_USER_CHARS}\" dir=\"ltr\" autocomplete=\"off\"")
+            html!(
+                "maxlength=\"{MAX_USER_CHARS}\" dir=\"ltr\" autocomplete=\"off\"",
+                MAX_USER_CHARS = MAX_USER_CHARS
+            )
         ),
         field(
             l,
@@ -135,7 +146,7 @@ pub(super) fn access_cell(
     let (rps, burst) = d
         .rate
         .map_or_else(Default::default, |(r, b)| (r.to_string(), b.to_string()));
-    let limits_inner = format!(
+    let limits_inner = html!(
         "{}{}{}{}",
         field(
             l,
@@ -162,7 +173,7 @@ pub(super) fn access_cell(
         ),
         submit(l, "ratelimit.save"),
     );
-    format!(
+    html!(
         "{summary}<details><summary>{}</summary>{}</details>\
          <details><summary>{}</summary>{}</details>\
          <details><summary>{}</summary>{}</details>",
@@ -180,6 +191,7 @@ pub(super) fn access_cell(
         ),
         esc(&t(l, "redirect.title")),
         edge_form(l, cx, app, d, all),
+        summary = summary,
     )
 }
 
@@ -191,9 +203,9 @@ pub(super) fn domain_rows(
     status: Option<&ProxyStatus>,
     show_cert: bool,
     with_record: &HashSet<Uuid>,
-) -> String {
+) -> Markup {
     let l = cx.locale;
-    let rows: String = domains
+    let rows: Markup = domains
         .iter()
         .map(|d| {
             let cert = status
@@ -201,19 +213,19 @@ pub(super) fn domain_rows(
                 .and_then(|s| s.certs.iter().find(|c| c.host == d.hostname));
             let mut cert_cell = esc(&t(l, cert_key(cert.map(|c| c.state))));
             if let Some(err) = cert.filter(|_| can_manage).and_then(|c| c.error.as_deref()) {
-                cert_cell.push_str(&format!(" <small class=\"mono\" dir=\"ltr\">{}</small>", esc(err)));
+                cert_cell.push(html!(" <small class=\"mono\" dir=\"ltr\">{}</small>", esc(err)));
             }
             // An external proxy owns its certificates: there is no status to show.
             let cert_cell = if show_cert {
-                format!("<td>{cert_cell}</td>")
+                html!("<td>{cert_cell}</td>", cert_cell = cert_cell)
             } else {
-                String::new()
+                Markup::default()
             };
             let access = access_cell(l, cx, app, can_manage, d, domains);
             let verified = if d.verified { "domains.verified.yes" } else { "domains.verified.no" };
             let actions = if can_manage {
                 let check = if d.verified {
-                    String::new()
+                    Markup::default()
                 } else {
                     form(
                         &format!("/apps/{app}/domains/{}/verify", d.id),
@@ -224,52 +236,81 @@ pub(super) fn domain_rows(
                 let remove = form(
                     &format!("/apps/{app}/domains/{}/remove", d.id),
                     &cx.csrf,
-                    &format!(
+                    &html!(
                         "{}{}",
                         if with_record.contains(&d.id) {
                             checkbox(l, "delete_record", "dns.delete_checkbox")
                         } else {
-                            String::new()
+                            Markup::default()
                         },
                         submit_danger(l, "domains.remove")
                     ),
                 );
-                format!("{check}{remove}")
+                html!("{check}{remove}", check = check, remove = remove)
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td>{}</td>{cert_cell}<td>{access}</td><td>{actions}</td></tr>",
                 esc(&d.hostname),
-                esc(&t(l, verified)),
+                esc(&t(l, verified)), cert_cell = cert_cell, access = access, actions = actions,
             )
         })
-        .collect();
+        .collect::<Markup>();
     let cert_head = if show_cert {
-        format!("<th scope=\"col\">{}</th>", esc(&t(l, "domains.col.cert")))
+        html!("<th scope=\"col\">{}</th>", esc(&t(l, "domains.col.cert")))
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th>{cert_head}<th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "domains.col.host")),
         esc(&t(l, "domains.col.verified")),
         esc(&t(l, "access.summary")),
+        cert_head = cert_head,
+        rows = rows,
     )
 }
 
 /// An unticked box.
-pub(super) fn checkbox(l: Locale, name: &str, key: &str) -> String {
-    format!(
+pub(super) fn checkbox(l: Locale, name: &'static str, key: &str) -> Markup {
+    html!(
         "<p><label><input type=\"checkbox\" name=\"{name}\" value=\"on\"> {}</label></p>",
-        esc(&t(l, key))
+        esc(&t(l, key)),
+        name = name
+    )
+}
+
+/// The reverse proxy's mode, the config it was sent and the one it runs.
+fn proxy_table(l: Locale, mode: ReverseProxy, view: &ProxyView) -> Markup {
+    let row = |k: &str, v: Markup| {
+        html!(
+            "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
+            esc(&t(l, k)),
+            v = v
+        )
+    };
+    let applied = view
+        .applied
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |a| a.version.to_string());
+    let running = view
+        .status
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |s| s.config_version.to_string());
+    html!(
+        "<table>{}{}{}{}</table>",
+        row("proxy.mode.title", proxy_mode::mode_name(l, mode)),
+        row("proxy.version", esc(&applied)),
+        row("proxy.running", esc(&running)),
+        row("proxy.state", esc(&t(l, state_key(view.state)))),
     )
 }
 
 /// The Domains and Proxy blocks of the app detail page. A failure to load either is
 /// shown as a message, so the rest of the page still works.
 #[expect(clippy::cognitive_complexity, reason = "one page, built top to bottom")]
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let domains = match proxy_store::list_domains(&st.pool, app.id).await {
         Ok(d) => d,
@@ -328,22 +369,8 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             &add_form(st, cx, app.id, offer_record, &typed, None).await,
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    let row = |k: &str, v: String| {
-        format!(
-            "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
-            esc(&t(l, k))
-        )
-    };
-    let applied = view
-        .applied
-        .as_ref()
-        .map_or_else(|| "-".to_owned(), |a| a.version.to_string());
-    let running = view
-        .status
-        .as_ref()
-        .map_or_else(|| "-".to_owned(), |s| s.config_version.to_string());
     let apply = if can_manage {
         form(
             &format!("/apps/{}/proxy/apply", app.id),
@@ -351,21 +378,22 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             &submit(l, "proxy.apply"),
         )
     } else {
-        String::new()
+        Markup::default()
     };
     let mode_form = if can_manage {
         proxy_mode::mode_form(l, &cx.csrf, app.id, mode, &entrypoint)
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
-        "<h2>{}</h2>{table}{add}<h2>{}</h2><table>{}{}{}{}</table>{}{apply}{mode_form}",
+    html!(
+        "<h2>{}</h2>{table}{add}<h2>{}</h2>{}{}{apply}{mode_form}",
         esc(&t(l, "domains.title")),
         esc(&t(l, "proxy.title")),
-        row("proxy.mode.title", proxy_mode::mode_name(l, mode)),
-        row("proxy.version", esc(&applied)),
-        row("proxy.running", esc(&running)),
-        row("proxy.state", esc(&t(l, state_key(view.state)))),
+        proxy_table(l, mode, &view),
         proxy_mode::hint(l, &server.ssh_user, mode, &entrypoint),
+        table = table,
+        add = add,
+        apply = apply,
+        mode_form = mode_form,
     )
 }

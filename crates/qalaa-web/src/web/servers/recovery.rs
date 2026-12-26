@@ -4,6 +4,8 @@
 //! will start empty), then confirm by typing the lost server's name. Nothing runs before
 //! the last step; the run itself is `recovery_worker`. The panel does not change DNS.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::time::Duration;
 
 use axum::Form;
@@ -35,8 +37,8 @@ use qalaa_core::clock::now_secs;
 const REACH_TIMEOUT: Duration = Duration::from_secs(10);
 const PAST_SHOWN: i64 = 5;
 
-fn path_of(from: Uuid) -> String {
-    format!("/servers/{from}/recover")
+fn path_of(from: Uuid) -> Markup {
+    html!("/servers/{from}/recover", from = from)
 }
 
 async fn gate<'a>(st: &AppState, cx: &'a Ctx, from: Uuid) -> Result<&'a Authed, Response> {
@@ -71,14 +73,14 @@ fn code_text(l: Locale, code: &str) -> String {
 
 // ---- step 1: the form ---------------------------------------------------------------
 
-fn past_list(l: Locale, past: &[Recovery]) -> String {
+fn past_list(l: Locale, past: &[Recovery]) -> Markup {
     if past.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let items: String = past
+    let items: Markup = past
         .iter()
         .map(|r| {
-            format!(
+            html!(
                 "<li><a href=\"/recoveries/{}\">{}</a> ({} {})</li>",
                 r.id,
                 time(&utc_text(r.created_at)),
@@ -86,8 +88,12 @@ fn past_list(l: Locale, past: &[Recovery]) -> String {
                 esc(&r.to_server_name),
             )
         })
-        .collect();
-    format!("<h2>{}</h2><ul>{items}</ul>", esc(&t(l, "recover.past")))
+        .collect::<Markup>();
+    html!(
+        "<h2>{}</h2><ul>{items}</ul>",
+        esc(&t(l, "recover.past")),
+        items = items
+    )
 }
 
 fn form_page(
@@ -99,29 +105,29 @@ fn form_page(
     status: StatusCode,
 ) -> Response {
     let l = cx.locale;
-    let mut body = format!(
+    let mut body = html!(
         "<p>{}</p><p>{}: <strong class=\"mono\">{}</strong></p>",
         esc(&t(l, "recover.intro")),
         esc(&t(l, "recover.from")),
         esc(&from.name),
     );
     if let Some(k) = error {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
     if others.is_empty() {
-        body.push_str(&alert(l, "recover.no_other_servers"));
+        body.push(alert(l, "recover.no_other_servers"));
     } else {
-        let options: String = others
+        let options: Markup = others
             .iter()
             .map(|s| {
-                format!(
+                html!(
                     "<option value=\"{}\">{}</option>",
                     s.id,
                     esc(&format!("{} ({})", s.name, s.host))
                 )
             })
-            .collect();
-        let inner = format!(
+            .collect::<Markup>();
+        let inner = html!(
             "<p><label>{}<br><select name=\"to\">{options}</select></label></p>{}{}",
             esc(&t(l, "recover.to")),
             field(
@@ -133,15 +139,16 @@ fn form_page(
                 "maxlength=\"16\" placeholder=\"2026-12-01 08:30\" dir=\"ltr\" autocomplete=\"off\"",
             ),
             submit(l, "recover.plan_button"),
+            options = options,
         );
-        body.push_str(&form(
+        body.push(form(
             &format!("{}/plan", path_of(from.id)),
             &cx.csrf,
             &inner,
         ));
     }
-    body.push_str(&past_list(l, past));
-    body.push_str("<p><a href=\"/\">&larr;</a></p>");
+    body.push(past_list(l, past));
+    body.push("<p><a href=\"/\">&larr;</a></p>");
     page(l, status, "recover.title", &nav(cx), &body)
 }
 
@@ -239,16 +246,16 @@ fn kind_text(l: Locale, k: Kind) -> String {
     t(l, &format!("backups.kind.{}", k.as_str()))
 }
 
-fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
-    let mut rows = String::new();
+fn plan_table(l: Locale, plan: &[PlanApp]) -> Markup {
+    let mut rows = Markup::default();
     for a in plan {
         let tag = if a.is_database {
-            format!(" ({})", t(l, "recover.plan.database"))
+            html!(" ({})", esc(&t(l, "recover.plan.database")))
         } else {
-            String::new()
+            Markup::default()
         };
         if a.data.is_empty() && a.volumes.is_empty() {
-            rows.push_str(&format!(
+            rows.push(html!(
                 "<tr><td>{}{}</td><td></td><td>{}</td></tr>",
                 esc(&a.name),
                 esc(&tag),
@@ -256,7 +263,7 @@ fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
             ));
         }
         for d in &a.data {
-            rows.push_str(&format!(
+            rows.push(html!(
                 "<tr><td>{}{}</td><td class=\"mono\">{}: {}</td><td>{}</td></tr>",
                 esc(&a.name),
                 esc(&tag),
@@ -266,7 +273,7 @@ fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
             ));
         }
         for v in &a.volumes {
-            rows.push_str(&format!(
+            rows.push(html!(
                 "<tr><td>{}{}</td><td class=\"mono\">{}: {}</td><td>{}</td></tr>",
                 esc(&a.name),
                 esc(&tag),
@@ -276,20 +283,21 @@ fn plan_table(l: Locale, plan: &[PlanApp]) -> String {
             ));
         }
     }
-    format!(
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "recover.col.app")),
         esc(&t(l, "recover.col.data")),
         esc(&t(l, "recover.col.what")),
+        rows = rows,
     )
 }
 
 /// The box the owner ticks when some data will not be on the new server. Nothing otherwise.
-pub(in crate::web) fn ack_box(l: Locale, needed: bool) -> String {
+pub(in crate::web) fn ack_box(l: Locale, needed: bool) -> Markup {
     if !needed {
-        return String::new();
+        return Markup::default();
     }
-    format!(
+    html!(
         "<p><label><input type=\"checkbox\" name=\"ack\" value=\"1\" required> {}</label></p>",
         esc(&t(l, "recover.ack"))
     )
@@ -303,7 +311,7 @@ fn plan_page(
     plan: &[PlanApp],
 ) -> Response {
     let l = cx.locale;
-    let mut body = format!(
+    let mut body = html!(
         "<p>{}: <strong class=\"mono\">{}</strong> &rarr; {}: <strong class=\"mono\">{}</strong></p>\
          <p>{}: <strong>{}</strong></p>",
         esc(&t(l, "recover.from")),
@@ -314,21 +322,18 @@ fn plan_page(
         time(&utc_text(point)),
     );
     if plan.is_empty() {
-        body.push_str(&alert(l, "recover.no_apps"));
-        body.push_str(&format!(
-            "<p><a href=\"{}\">&larr;</a></p>",
-            path_of(from.id)
-        ));
+        body.push(alert(l, "recover.no_apps"));
+        body.push(html!("<p><a href=\"{}\">&larr;</a></p>", path_of(from.id)));
         return page(l, StatusCode::OK, "recover.plan.title", &nav(cx), &body);
     }
-    body.push_str(&plan_table(l, plan));
+    body.push(plan_table(l, plan));
     for k in ["recover.warning", "recover.warning_domains"] {
-        body.push_str(&format!(
+        body.push(html!(
             "<p role=\"alert\" class=\"err\">{}</p>",
             esc(&t(l, k))
         ));
     }
-    let inner = format!(
+    let inner = html!(
         "{}{}{}{}{}{}",
         hidden("to", &to.id.to_string()),
         hidden("point", &point.to_string()),
@@ -344,11 +349,8 @@ fn plan_page(
         ack_box(l, plan.iter().any(PlanApp::recovery_leaves_data)),
         submit(l, "recover.submit"),
     );
-    body.push_str(&form(&path_of(from.id), &cx.csrf, &inner));
-    body.push_str(&format!(
-        "<p><a href=\"{}\">&larr;</a></p>",
-        path_of(from.id)
-    ));
+    body.push(form(&path_of(from.id), &cx.csrf, &inner));
+    body.push(html!("<p><a href=\"{}\">&larr;</a></p>", path_of(from.id)));
     page(l, StatusCode::OK, "recover.plan.title", &nav(cx), &body)
 }
 
@@ -513,16 +515,16 @@ pub async fn confirm_post(
 
 // ---- the checklist -------------------------------------------------------------------
 
-fn step_rows(l: Locale, steps: &[Step]) -> String {
-    let mut out = String::new();
+fn step_rows(l: Locale, steps: &[Step]) -> Markup {
+    let mut out = Markup::default();
     let mut app = None;
     for s in steps {
         if app != Some(s.app_id) {
             if app.is_some() {
-                out.push_str("</tbody></table>");
+                out.push("</tbody></table>");
             }
             app = Some(s.app_id);
-            out.push_str(&format!(
+            out.push(html!(
                 "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>",
                 esc(&s.app_name),
                 esc(&t(l, "recover.col.step")),
@@ -531,22 +533,24 @@ fn step_rows(l: Locale, steps: &[Step]) -> String {
             ));
         }
         let label = if s.label.is_empty() {
-            String::new()
+            Markup::default()
         } else {
-            format!(" <span class=\"mono\">{}</span>", esc(&s.label))
+            html!(" <span class=\"mono\">{}</span>", esc(&s.label))
         };
         let code = s
             .error_code
             .as_deref()
-            .map_or_else(String::new, |c| esc(&code_text(l, c)));
-        out.push_str(&format!(
+            .map_or_else(Markup::default, |c| esc(&code_text(l, c)));
+        out.push(html!(
             "<tr><td>{}{label}</td><td>{}</td><td>{code}</td></tr>",
             esc(&t(l, &format!("recover.step.{}", s.kind.as_str()))),
             esc(&t(l, &format!("recover.step_status.{}", s.status))),
+            label = label,
+            code = code,
         ));
     }
     if app.is_some() {
-        out.push_str("</tbody></table>");
+        out.push("</tbody></table>");
     }
     out
 }
@@ -572,7 +576,7 @@ pub async fn status_get(
     };
     let running = rec.status == "running";
     let failed = steps.iter().filter(|s| s.status == "failed").count();
-    let mut body = format!(
+    let mut body = html!(
         "<p>{}: <strong class=\"mono\">{}</strong> &rarr; {}: <strong class=\"mono\">{}</strong></p>\
          <p>{}: {}</p><p>{}: {}</p><p>{}: {}</p><p>{}: <strong>{}</strong></p>",
         esc(&t(l, "recover.from")),
@@ -589,11 +593,11 @@ pub async fn status_get(
         esc(&t(l, &format!("recover.state.{}", rec.status))),
     );
     if running {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "recover.running_hint"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "recover.running_hint"))));
     } else if failed > 0 {
-        body.push_str(&alert(l, "recover.some_failed"));
+        body.push(alert(l, "recover.some_failed"));
     }
-    body.push_str(&step_rows(l, &steps));
+    body.push(step_rows(l, &steps));
     let held = match recovery_store::held_targets(&st.pool, id).await {
         Ok(h) => h,
         Err(e) => {
@@ -601,28 +605,30 @@ pub async fn status_get(
         }
     };
     if !held.is_empty() {
-        let items: String = held
+        let items: Markup = held
             .iter()
             .map(|(app, data)| {
-                format!(
+                html!(
                     "<li>{}: <span class=\"mono\">{}</span></li>",
                     esc(app),
                     esc(data)
                 )
             })
-            .collect();
-        body.push_str(&format!(
+            .collect::<Markup>();
+        body.push(html!(
             "<p role=\"alert\" class=\"err\">{}</p><ul>{items}</ul>",
-            esc(&t(l, "recover.backups_off"))
+            esc(&t(l, "recover.backups_off")),
+            items = items
         ));
     }
     if !running {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "recover.dns_note"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "recover.dns_note"))));
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<p><a href=\"/recoveries/{id}\">{}</a> | <a href=\"/\">{}</a></p>",
         esc(&t(l, "restore.refresh")),
         esc(&t(l, "servers.title")),
+        id = id,
     ));
     let mut resp = page(
         l,

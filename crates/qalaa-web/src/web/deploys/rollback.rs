@@ -3,6 +3,8 @@
 //! exclusion, the same idempotency key, and the same pull, start, health check, proxy
 //! switch and stop of the old container. Nothing is rebuilt and git is never touched.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -34,36 +36,43 @@ pub struct RollbackForm {
 }
 
 /// The list of earlier successful deployments, with the button for people who may use it.
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "rollback.title"));
     let targets = match apps::list_rollback_targets(&st.pool, app.id, TARGETS).await {
         Ok(v) => v,
         Err(e) => {
             tracing::error!("list rollback targets failed: {e}");
-            return format!(
+            return html!(
                 "<h2>{title}</h2>{}",
-                crate::web::html::alert(l, "rollback.error")
+                crate::web::html::alert(l, "rollback.error"),
+                title = title
             );
         }
     };
     if targets.is_empty() {
-        return format!("<h2>{title}</h2><p>{}</p>", esc(&t(l, "rollback.empty")));
+        return html!(
+            "<h2>{title}</h2><p>{}</p>",
+            esc(&t(l, "rollback.empty")),
+            title = title
+        );
     }
-    let rows: String = targets
+    let rows: Markup = targets
         .iter()
         .map(|d| row(cx, app, d, can_manage))
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<h2>{title}</h2><p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "rollback.intro")),
         esc(&t(l, "apps.col.time")),
         esc(&t(l, "apps.col.digest")),
+        title = title,
+        rows = rows,
     )
 }
 
-fn row(cx: &Ctx, app: &AppRecord, d: &DeploymentRow, can_manage: bool) -> String {
+fn row(cx: &Ctx, app: &AppRecord, d: &DeploymentRow, can_manage: bool) -> Markup {
     let l = cx.locale;
     let action = if can_manage {
         // A fresh key per row and page view: a double click replays it, a new view is new.
@@ -71,7 +80,7 @@ fn row(cx: &Ctx, app: &AppRecord, d: &DeploymentRow, can_manage: bool) -> String
         form(
             &format!("/apps/{}/rollback", app.id),
             &cx.csrf,
-            &format!(
+            &html!(
                 "{}{}{}",
                 hidden("deployment", &d.id.to_string()),
                 hidden("key", &key),
@@ -79,12 +88,13 @@ fn row(cx: &Ctx, app: &AppRecord, d: &DeploymentRow, can_manage: bool) -> String
             ),
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<tr><td>{}</td><td class=\"mono\">{}</td><td>{action}</td></tr>",
         time(&d.created_at),
         esc(short(&d.digest)),
+        action = action,
     )
 }
 

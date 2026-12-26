@@ -3,6 +3,8 @@
 //! the role rules are tested without a server. Works without JavaScript; only collapsing to
 //! icons needs `assets/sidebar.js`.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use qalaa_core::auth::policy::{self, Action};
@@ -265,11 +267,13 @@ const ICON_HELP: &str =
 const ICON_OUT: &str = "M9 4H5v16h4M16 8l4 4-4 4M20 12H9";
 const ICON_FOLD: &str = "M15 6l-6 6 6 6";
 
-fn icon(path: &str, class: &str) -> String {
-    format!(
+fn icon(path: &'static str, class: &'static str) -> Markup {
+    html!(
         "<svg class=\"{class}\" viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" \
          stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
-         aria-hidden=\"true\" focusable=\"false\"><path d=\"{path}\"/></svg>"
+         aria-hidden=\"true\" focusable=\"false\"><path d=\"{path}\"/></svg>",
+        class = class,
+        path = path
     )
 }
 
@@ -305,17 +309,19 @@ fn current<'a>(path: &str, links: impl Iterator<Item = &'a Link>) -> Option<&'a 
         .map(|(_, h)| h)
 }
 
-fn link_html(l: &Link, locale: Locale, now: Option<&str>) -> String {
+fn link_html(l: &Link, locale: Locale, now: Option<&str>) -> Markup {
     let label = esc(&t(locale, l.key));
     let cur = if now == Some(l.href) {
         " aria-current=\"page\""
     } else {
         ""
     };
-    format!(
+    html!(
         "<li><a href=\"{}\"{cur} title=\"{label}\">{}<span class=\"lbl\">{label}</span></a></li>",
         l.href,
         icon(l.icon, "ic"),
+        cur = cur,
+        label = label,
     )
 }
 
@@ -328,38 +334,40 @@ pub fn render_with(
     query: &[(String, String)],
     setup_left: usize,
     csrf: &str,
-) -> String {
+) -> Markup {
     let now = current(path, all_links().filter(|l| visible(l, role)));
-    let mut groups = String::new();
+    let mut groups = Markup::default();
     for g in &GROUPS {
-        let items: String = g
+        let items: Markup = g
             .links
             .iter()
             .filter(|l| visible(l, role))
             .map(|l| link_html(l, locale, now))
-            .collect();
+            .collect::<Markup>();
         if items.is_empty() {
             continue;
         }
-        groups.push_str(&format!(
+        groups.push(html!(
             "<div class=\"grp\" role=\"group\" aria-labelledby=\"g-{id}\">\
              <p class=\"gh\" id=\"g-{id}\"><span class=\"lbl\">{}</span></p><ul>{items}</ul></div>",
             esc(&t(locale, g.key)),
             id = g.id,
+            items = items,
         ));
     }
     let badge = if setup_left > 0 {
-        format!(
+        html!(
             "<span class=\"badge\">{setup_left}<span class=\"sr\"> {}</span></span>",
-            esc(&t(locale, "side.steps_left"))
+            esc(&t(locale, "side.steps_left")),
+            setup_left = setup_left
         )
     } else {
-        String::new()
+        Markup::default()
     };
     let setup = esc(&t(locale, "home.setup"));
     let help = esc(&t(locale, "side.help"));
     let lang = crate::web::lang_switch::switcher(locale, path, query);
-    format!(
+    html!(
         "{SIDE_MARK} aria-label=\"{label}\">\
          <button type=\"button\" id=\"side-toggle\" class=\"fold\" hidden aria-expanded=\"true\" aria-controls=\"side-body\">\
          {fold}<span class=\"lbl\">{toggle}</span></button>\
@@ -380,6 +388,13 @@ pub fn render_with(
         i_out = icon(ICON_OUT, "ic"),
         csrf = esc(csrf),
         out = esc(&t(locale, "nav.logout")),
+        SIDE_MARK = SIDE_MARK,
+        groups = groups,
+        setup = setup,
+        badge = badge,
+        HELP_URL = HELP_URL,
+        help = help,
+        lang = lang,
     )
 }
 
@@ -406,7 +421,7 @@ pub async fn script_get() -> Response {
 mod tests {
     use super::*;
 
-    fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &str) -> String {
+    fn render(locale: Locale, role: Role, path: &str, setup_left: usize, csrf: &str) -> Markup {
         render_with(locale, role, path, &[], setup_left, csrf)
     }
     use std::collections::HashSet;

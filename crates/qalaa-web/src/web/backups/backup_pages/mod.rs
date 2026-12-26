@@ -6,6 +6,8 @@
 mod rules;
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 use rules::*;
 pub(in crate::web) use view::drill_fields;
 pub(in crate::web) use view::human_size;
@@ -86,33 +88,33 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             return internal(l, format_args!("backups page: {e}"));
         }
     };
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!("<p>{}</p>", esc(&t(l, "backups.intro"))));
-    body.push_str(&match &storage {
-        Some(s) => format!(
+    body.push(html!("<p>{}</p>", esc(&t(l, "backups.intro"))));
+    body.push(&match &storage {
+        Some(s) => html!(
             "<p>{}: <span class=\"mono\">{} / {}</span> <a href=\"/backups/storage\">{}</a></p>",
             esc(&t(l, "backups.storage.title")),
             esc(&s.endpoint),
             esc(&s.bucket),
             esc(&t(l, "backups.storage.edit")),
         ),
-        None => format!(
+        None => html!(
             "{} <a href=\"/backups/storage\">{}</a>",
             alert(l, "backups.storage.missing"),
             esc(&t(l, "backups.storage.edit")),
         ),
     });
-    body.push_str(&format!(
+    body.push(html!(
         "<p><a href=\"/backups/audit\">{}</a></p>",
         esc(&t(l, "backups.audit.title"))
     ));
 
-    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.targets"))));
+    body.push(html!("<h2>{}</h2>", esc(&t(l, "backups.targets"))));
     if targets.is_empty() {
-        body.push_str(&empty_section(
+        body.push(empty_section(
             l,
             v.can_manage,
             "backups.targets.empty_title",
@@ -121,19 +123,19 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             "backups.add",
         ));
     } else {
-        let rows: String = targets
+        let rows: Markup = targets
             .iter()
             .map(|tg| {
                 let times = last.get(&tg.id).copied().unwrap_or((None, None));
                 let actions = if v.can_manage {
                     let row = format!("{} {}", tg.app_name, tg.name);
-                    let one = |path: &str, button: String| {
+                    let one = |path: &str, button: Markup| {
                         form(&format!("/backups/targets/{}/{path}", tg.id), &cx.csrf, &button)
                     };
-                    format!(
+                    html!(
                         "{}{}{}{}{}",
                         named(
-                            format!(
+                            html!(
                                 "<a href=\"/backups/targets/{}/edit\">{}</a>",
                                 tg.id,
                                 esc(&t(l, "backups.edit"))
@@ -150,9 +152,9 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                         one("remove", named(submit_danger(l, "backups.remove"), &row)),
                     )
                 } else {
-                    String::new()
+                    Markup::default()
                 };
-                format!(
+                html!(
                     "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{actions}</td></tr>",
                     esc(&tg.app_name),
                     esc(&tg.name),
@@ -164,11 +166,11 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
                     }),
                     tg.retention,
                     esc(&when_opt(times.0)),
-                    esc(&when_opt(times.1)),
+                    esc(&when_opt(times.1)), actions = actions,
                 )
             })
-            .collect();
-        body.push_str(&format!(
+            .collect::<Markup>();
+        body.push(html!(
             "<table id=\"backup-targets\"><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "backups.col.app")),
             esc(&t(l, "backups.col.name")),
@@ -176,21 +178,21 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
             esc(&t(l, "backups.col.schedule")),
             esc(&t(l, "backups.col.retention")),
             esc(&t(l, "backups.col.last_backup")),
-            esc(&t(l, "backups.col.last_drill")),
+            esc(&t(l, "backups.col.last_drill")), rows = rows,
         ));
     }
     if v.can_manage {
-        body.push_str(&target_form(l, &cx.csrf, &apps, &servers, v.kind));
+        body.push(target_form(l, &cx.csrf, &apps, &servers, v.kind));
     }
 
-    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.list"))));
+    body.push(html!("<h2>{}</h2>", esc(&t(l, "backups.list"))));
     let restorable: Vec<Uuid> = targets.iter().map(|tg| tg.id).collect();
     let to_targets = v.can_manage && !targets.is_empty();
-    body.push_str(&backups_table(v, &recent, &restorable, to_targets));
+    body.push(backups_table(v, &recent, &restorable, to_targets));
     if let Some(last) = recent.last()
         && i64::try_from(recent.len()).is_ok_and(|n| n == LIST_BACKUPS)
     {
-        body.push_str(&format!(
+        body.push(html!(
             "<p><a href=\"/backups?before={}\">{}</a></p>",
             last.id,
             esc(&t(l, "list.older"))
@@ -198,15 +200,15 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     }
     if v.can_download {
         match backups::list_kept(&st.pool).await {
-            Ok(kept) => body.push_str(&kept_table(l, &kept)),
+            Ok(kept) => body.push(kept_table(l, &kept)),
             Err(e) => {
                 return internal(l, format_args!("backups page: {e}"));
             }
         }
     }
-    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
-    body.push_str(&drills_table(l, &drills, to_targets));
-    body.push_str(&latest_note(l, drills.len(), LIST_DRILLS));
+    body.push(html!("<h2>{}</h2>", esc(&t(l, "backups.drills"))));
+    body.push(drills_table(l, &drills, to_targets));
+    body.push(latest_note(l, drills.len(), LIST_DRILLS));
     page(l, status, "backups.title", &nav(cx), &body)
 }
 
@@ -527,11 +529,11 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
             return internal(l, format_args!("storage page: {e}"));
         }
     };
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{}</p><p>{}</p>",
         esc(&t(l, "backups.storage.intro")),
         esc(&t(l, "backups.storage.lock_hint"))
@@ -564,7 +566,7 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "endpoint",
                 "text",
                 &ep,
-                &format!("required maxlength=\"260\" {ltr}")
+                html!("required maxlength=\"260\" {ltr}", ltr = ltr)
             ),
             field(
                 l,
@@ -572,7 +574,7 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "region",
                 "text",
                 &region,
-                &format!("required maxlength=\"32\" {ltr}")
+                html!("required maxlength=\"32\" {ltr}", ltr = ltr)
             ),
             field(
                 l,
@@ -580,9 +582,9 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "bucket",
                 "text",
                 &bucket,
-                &format!("required maxlength=\"63\" {ltr}")
+                html!("required maxlength=\"63\" {ltr}", ltr = ltr)
             ),
-            format!(
+            html!(
                 "<p><label><input type=\"checkbox\" name=\"path_style\" value=\"1\"{}> {}</label></p>",
                 if path { " checked" } else { "" },
                 esc(&t(l, "backups.storage.path_style"))
@@ -601,7 +603,7 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "access_key",
                 "text",
                 "",
-                &format!("maxlength=\"256\" autocomplete=\"off\" {ltr}")
+                html!("maxlength=\"256\" autocomplete=\"off\" {ltr}", ltr = ltr)
             ),
             field(
                 l,
@@ -609,25 +611,26 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
                 "secret_key",
                 "password",
                 "",
-                &format!("maxlength=\"256\" autocomplete=\"new-password\" {ltr}")
+                html!("maxlength=\"256\" autocomplete=\"new-password\" {ltr}", ltr = ltr)
             ),
             move_warning(l, stored),
             submit(l, "backups.storage.save"),
         ]
-        .concat();
-        body.push_str(&format!(
+        .into_iter()
+        .collect::<Markup>();
+        body.push(html!(
             "<p>{}</p>{}",
             esc(&t(l, "backups.storage.keys_hint")),
             form("/backups/storage", &cx.csrf, &inner)
         ));
     } else if let Some(s) = &s {
-        body.push_str(&format!(
+        body.push(html!(
             "<p class=\"mono\">{} / {}</p>",
             esc(&s.endpoint),
             esc(&s.bucket)
         ));
     }
-    body.push_str("<p><a href=\"/backups\">&larr;</a></p>");
+    body.push("<p><a href=\"/backups\">&larr;</a></p>");
     page(l, status, "backups.storage.title", &nav(cx), &body)
 }
 
@@ -841,28 +844,28 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             return internal(l, format_args!("audit export page: {e}"));
         }
     };
-    let mut body = format!(
+    let mut body = html!(
         "<p>{}</p><p>{}</p>",
         esc(&t(l, "backups.audit.intro")),
         esc(&t(l, "backups.audit.immutable"))
     );
     match &storage {
-        None => body.push_str(&alert(l, "backups.storage.missing")),
+        None => body.push(alert(l, "backups.storage.missing")),
         Some(s) => {
-            body.push_str(&format!(
+            body.push(html!(
                 "<p>{}: {}</p>",
                 esc(&t(l, "backups.audit.next")),
                 time(&when(s.audit_next_at))
             ));
             if let Some(code) = &s.audit_last_error {
-                body.push_str(&format!(
+                body.push(html!(
                     "<p role=\"alert\" class=\"err\">{}: {}</p>",
                     esc(&t(l, "backups.audit.last_error")),
                     esc(&t(l, &format!("backups.code.{code}")))
                 ));
             }
             if v.can_manage {
-                body.push_str(&form(
+                body.push(form(
                     "/backups/audit/run",
                     &cx.csrf,
                     &submit(l, "backups.audit.run_now"),
@@ -871,12 +874,12 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         }
     }
     if exports.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "backups.audit.empty"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "backups.audit.empty"))));
     } else {
-        let rows: String = exports
+        let rows: Markup = exports
             .iter()
             .map(|e| {
-                format!(
+                html!(
                     "<tr><td>{}</td><td class=\"mono\">{}-{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     time(&when(e.created_at)),
                     e.first_id,
@@ -887,18 +890,18 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                     esc(&e.file_sha256[..16]),
                 )
             })
-            .collect();
-        body.push_str(&format!(
+            .collect::<Markup>();
+        body.push(html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "backups.col.time")),
             esc(&t(l, "backups.audit.col.ids")),
             esc(&t(l, "backups.audit.col.rows")),
             esc(&t(l, "backups.audit.col.verified")),
             esc(&t(l, "backups.audit.col.pruned")),
-            esc(&t(l, "backups.col.sha256")),
+            esc(&t(l, "backups.col.sha256")), rows = rows,
         ));
     }
-    body.push_str("<p><a href=\"/backups\">&larr;</a></p>");
+    body.push("<p><a href=\"/backups\">&larr;</a></p>");
     page(l, StatusCode::OK, "backups.audit.title", &nav(&cx), &body)
 }
 
@@ -925,7 +928,7 @@ pub async fn audit_run_post(State(st): State<AppState>, Extension(cx): Extension
 
 /// The line and the choice a delete form shows when the app has finished backups. A failed
 /// count shows the generic error rather than hiding the warning.
-pub(in crate::web) async fn lost_backups(pool: &sqlx::PgPool, l: Locale, app: Uuid) -> String {
+pub(in crate::web) async fn lost_backups(pool: &sqlx::PgPool, l: Locale, app: Uuid) -> Markup {
     match qalaa_core::backup::records::backup_count(pool, app).await {
         Ok(n) => lost_backups_line(l, n),
         Err(e) => {
@@ -939,7 +942,7 @@ pub(in crate::web) async fn lost_backups(pool: &sqlx::PgPool, l: Locale, app: Uu
 mod tests {
     use super::*;
 
-    fn form_for(kind: &str) -> String {
+    fn form_for(kind: &str) -> Markup {
         target_form(Locale::En, "tok", &[], &[], kind)
     }
 

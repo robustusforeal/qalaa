@@ -3,6 +3,8 @@
 //! the whole run (`apps::begin_restart`), is refused while a deploy, a rollback or a
 //! recovery of the app is running, and every deploy entry point is refused while it runs.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::time::Duration;
 
 use axum::Form;
@@ -37,21 +39,21 @@ pub struct RestartForm {
 
 /// The restart form for the app page, for people who may use it and an app that has a
 /// container to restart.
-pub fn section(cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub fn section(cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let has_container = app
         .current_container
         .as_deref()
         .is_some_and(valid_container);
     if !can_manage || !has_container {
-        return String::new();
+        return Markup::default();
     }
-    let inner = format!(
+    let inner = html!(
         "<p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {}</label></p>{}",
         esc(&t(l, "restart.confirm")),
         submit(l, "restart.button"),
     );
-    format!(
+    html!(
         "<h2>{}</h2><p>{}</p>{}",
         esc(&t(l, "restart.title")),
         esc(&t(l, "restart.intro")),
@@ -174,12 +176,13 @@ async fn restart_admitted(
         }),
     )
     .await;
-    let back = format!(
+    let back = html!(
         "<p><a href=\"/apps/{id}\">{}</a></p>",
-        esc(&t(l, "restart.back"))
+        esc(&t(l, "restart.back")),
+        id = id
     );
     let body = match outcome {
-        Ok(()) => format!(
+        Ok(()) => html!(
             "<p role=\"status\">{}</p>{back}",
             esc(&t(
                 l,
@@ -188,7 +191,8 @@ async fn restart_admitted(
                 } else {
                     "restart.done_unchecked"
                 }
-            ))
+            )),
+            back = back
         ),
         Err(f) => {
             tracing::warn!(
@@ -196,11 +200,12 @@ async fn restart_admitted(
                 server.name,
                 f.code()
             );
-            format!(
+            html!(
                 "{}<p>{} <span class=\"mono\" dir=\"ltr\">{}</span></p>{back}",
                 alert(l, &format!("deploy.code.{}", f.code())),
                 esc(&t(l, "restart.reason")),
                 esc(&f.detail()),
+                back = back,
             )
         }
     };

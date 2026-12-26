@@ -3,6 +3,8 @@
 //! the server: the fix text tells the person what to do themselves. The checks also run
 //! every few hours in `ops_worker`, which alerts when a check turns from pass to warn.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -23,27 +25,28 @@ use crate::web::monitoring::monitoring_pages::utc_text;
 use crate::web::servers::ops_worker::check_security;
 use crate::web::state::AppState;
 
-fn status_text(l: Locale, s: Status) -> String {
+fn status_text(l: Locale, s: Status) -> Markup {
     esc(&t(l, &format!("security.status.{}", s.as_str())))
 }
 
 /// One row per check, in the fixed order. A check with no stored result shows as unknown.
-fn rows(l: Locale, stored: &[Stored]) -> String {
+fn rows(l: Locale, stored: &[Stored]) -> Markup {
     IDS.iter()
         .map(|id| {
             let found = stored.iter().find(|s| s.id == *id);
             let status = found.map_or(Status::Unknown, |s| s.status);
             let detail = found.map_or("", |s| s.detail.as_str());
             let fix = match status {
-                Status::Pass => String::new(),
+                Status::Pass => Markup::default(),
                 Status::Warn => esc(&t(l, &format!("security.fix.{id}"))),
                 Status::Unknown => esc(&t(l, &format!("security.unknown.{id}"))),
             };
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{fix}</td></tr>",
                 esc(&t(l, &format!("security.check.{id}"))),
                 status_text(l, status),
                 esc(detail),
+                fix = fix,
             )
         })
         .collect()
@@ -81,9 +84,9 @@ pub async fn get(
             &submit(l, "security.run"),
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    let body = format!(
+    let body = html!(
         "<h2>{}: {}</h2><p>{}</p><p>{}: {when}</p>{run}\
          <table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{}</tbody></table>\
          <p>{}</p>",
@@ -97,6 +100,8 @@ pub async fn get(
         esc(&t(l, "security.col.fix")),
         rows(l, &stored),
         esc(&t(l, "security.note")),
+        when = when,
+        run = run,
     );
     page(l, StatusCode::OK, "security.title", &nav(&cx), &body)
 }
@@ -167,13 +172,13 @@ mod tests {
         );
         assert_eq!(h.matches("<tr>").count(), IDS.len());
         assert!(h.contains("3 / 12"));
-        assert!(h.contains(&esc(&t(Locale::En, "security.fix.updates"))));
+        assert!(h.contains(&*esc(&t(Locale::En, "security.fix.updates"))));
         assert!(
-            !h.contains(&esc(&t(Locale::En, "security.fix.firewall"))),
+            !h.contains(&*esc(&t(Locale::En, "security.fix.firewall"))),
             "a passing check shows no fix"
         );
         // never run: unknown, with the reason it could not be read, not a pass
-        assert!(h.contains(&esc(&t(Locale::En, "security.unknown.docker"))));
+        assert!(h.contains(&*esc(&t(Locale::En, "security.unknown.docker"))));
         for prefix in ["fix", "unknown"] {
             assert!(
                 !h.contains(&format!("{}.{prefix}.", "security")),

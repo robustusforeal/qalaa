@@ -3,6 +3,8 @@
 //! no value is ever rendered, logged or written to the audit log. A change does not
 //! redeploy by itself; it is read at the next deploy.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -37,15 +39,51 @@ pub struct DeleteForm {
     name: String,
 }
 
+/// The form that adds one value, and the one that pastes many.
+fn add_forms(l: Locale, csrf: &str, app: Uuid) -> Markup {
+    let inner = html!(
+        "{}{}{}",
+        field(
+            l,
+            "secrets.field.name",
+            "name",
+            "text",
+            "",
+            "required maxlength=\"128\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
+        ),
+        field(
+            l,
+            "secrets.field.value",
+            "value",
+            "password",
+            "",
+            "maxlength=\"4096\" dir=\"ltr\" autocomplete=\"new-password\" spellcheck=\"false\""
+        ),
+        submit(l, "secrets.save"),
+    );
+    html!(
+        "{}{}",
+        anchored(
+            "add-secret",
+            &form_l(l, &format!("/apps/{}/secrets", app), csrf, &inner)
+        ),
+        paste_form(l, csrf, app),
+    )
+}
+
 /// The names the app has, with when each was last changed. Values stay sealed.
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "secrets.title"));
     let names: Vec<String> = match apps::open_env(&st.vault, app.id, &app.env_enc) {
         Ok(env) => env.into_iter().map(|(k, _)| k).collect(),
         Err(e) => {
             tracing::error!("cannot open the env of app {}: {e}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "secrets.error"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "secrets.error"),
+                title = title
+            );
         }
     };
     let changed = app_env::changed_at(&st.pool, app.id)
@@ -54,30 +92,31 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             tracing::error!("env change times of app {} unavailable: {e}", app.id);
             Default::default()
         });
-    let rows: String = names
+    let rows: Markup = names
         .iter()
         .map(|n| {
             let del = if can_manage {
                 form(
                     &format!("/apps/{}/secrets/delete", app.id),
                     &cx.csrf,
-                    &format!(
+                    &html!(
                         "{}{}",
                         hidden("name", n),
                         named(submit_danger(l, "secrets.delete"), n)
                     ),
                 )
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{del}</td></tr>",
                 esc(n),
                 esc(&t(l, "secrets.set")),
                 time(changed.get(n).map_or("-", String::as_str)),
+                del = del,
             )
         })
-        .collect();
+        .collect::<Markup>();
     let list = if names.is_empty() {
         empty_section(
             l,
@@ -88,50 +127,27 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             "secrets.add_action",
         )
     } else {
-        format!(
+        html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
              <tbody>{rows}</tbody></table>",
             esc(&t(l, "secrets.col.name")),
             esc(&t(l, "secrets.col.state")),
             esc(&t(l, "secrets.col.changed")),
+            rows = rows,
         )
     };
     let add = if can_manage {
-        let inner = format!(
-            "{}{}{}",
-            field(
-                l,
-                "secrets.field.name",
-                "name",
-                "text",
-                "",
-                "required maxlength=\"128\" dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
-            ),
-            field(
-                l,
-                "secrets.field.value",
-                "value",
-                "password",
-                "",
-                "maxlength=\"4096\" dir=\"ltr\" autocomplete=\"new-password\" spellcheck=\"false\""
-            ),
-            submit(l, "secrets.save"),
-        );
-        format!(
-            "{}{}",
-            anchored(
-                "add-secret",
-                &form_l(l, &format!("/apps/{}/secrets", app.id), &cx.csrf, &inner)
-            ),
-            paste_form(l, &cx.csrf, app.id),
-        )
+        add_forms(l, &cx.csrf, app.id)
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<h2>{title}</h2><p>{} {}</p>{list}{add}",
         esc(&t(l, "secrets.intro")),
         esc(&t(l, "secrets.next_deploy")),
+        title = title,
+        list = list,
+        add = add,
     )
 }
 
@@ -187,8 +203,8 @@ pub struct PasteForm {
 }
 
 /// The paste form, shown to the roles that may change secrets.
-fn paste_form(l: Locale, csrf: &str, app: Uuid) -> String {
-    let inner = format!(
+fn paste_form(l: Locale, csrf: &str, app: Uuid) -> Markup {
+    let inner = html!(
         "{}{}",
         textarea(
             l,
@@ -199,7 +215,7 @@ fn paste_form(l: Locale, csrf: &str, app: Uuid) -> String {
         ),
         submit(l, "secrets.paste.preview"),
     );
-    format!(
+    html!(
         "<h3>{}</h3><p>{}</p>{}",
         esc(&t(l, "secrets.paste.title")),
         esc(&t(l, "secrets.paste.intro")),
@@ -217,12 +233,13 @@ fn paste_refusal(cx: &Ctx, e: &PasteError) -> Response {
         PasteError::Line(_) => (StatusCode::UNPROCESSABLE_ENTITY, "secrets.paste.bad_line"),
     };
     let number = match e {
-        PasteError::Line(n) => format!(" <span dir=\"ltr\">{n}</span>"),
-        _ => String::new(),
+        PasteError::Line(n) => html!(" <span dir=\"ltr\">{n}</span>", n = n),
+        _ => Markup::default(),
     };
-    let body = format!(
+    let body = html!(
         "<p role=\"alert\" class=\"err\">{}{number}</p>",
-        esc(&t(l, key))
+        esc(&t(l, key)),
+        number = number
     );
     page(l, status, "error.title", &nav(cx), &body)
 }
@@ -275,9 +292,9 @@ fn preview_body(
     env: &[(String, String)],
     pasted: &[(String, String)],
     text: &str,
-) -> String {
+) -> Markup {
     let l = cx.locale;
-    let rows: String = pasted
+    let rows: Markup = pasted
         .iter()
         .map(|(k, _)| {
             let key = if env.iter().any(|(e, _)| e == k) {
@@ -285,20 +302,20 @@ fn preview_body(
             } else {
                 "secrets.paste.new"
             };
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td>{}</td></tr>",
                 esc(k),
                 esc(&t(l, key))
             )
         })
-        .collect();
+        .collect::<Markup>();
     // The text rides in a hidden field of this form and nowhere else: not in a URL, not in a log.
-    let inner = format!(
+    let inner = html!(
         "<textarea name=\"text\" hidden readonly>{}</textarea>{}",
         esc(text),
         submit(l, "secrets.paste.confirm"),
     );
-    format!(
+    html!(
         "<h2>{}</h2><p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
          <tbody>{rows}</tbody></table>{}<p><a href=\"/apps/{id}\">{}</a></p>",
         esc(&t(l, "secrets.paste.title")),
@@ -311,6 +328,8 @@ fn preview_body(
             &inner
         ),
         esc(&t(l, "secrets.paste.cancel")),
+        rows = rows,
+        id = id,
     )
 }
 

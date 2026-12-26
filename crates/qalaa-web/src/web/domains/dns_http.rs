@@ -21,7 +21,7 @@ pub async fn send(req: &Request, token: &Secret) -> Result<(u16, Vec<u8>), ApiEr
 
 async fn attempt(req: &Request, token: &Secret) -> Result<(u16, Vec<u8>), ApiError> {
     qalaa_core::egress::check().map_err(|_| ApiError::Blocked)?;
-    let url = format!("{API_BASE}{}", req.path);
+    let url = format!("{API_BASE}{}", req.path, API_BASE = API_BASE);
     let (parsed, addrs) = webhook::check(&url, &SystemResolver)
         .await
         .map_err(|_| ApiError::Blocked)?;

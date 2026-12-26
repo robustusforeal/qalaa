@@ -1,6 +1,8 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
 pub(in crate::web) fn ip_key(cx: &Ctx) -> String {
     format!("ip:{}", cx.ip)
@@ -29,16 +31,16 @@ pub(super) fn digest_label(normalized: &str) -> String {
 }
 
 /// The sign-in button of the public demo. Empty outside demo mode.
-pub(super) fn demo_entry(st: &AppState, cx: &Ctx) -> String {
+pub(super) fn demo_entry(st: &AppState, cx: &Ctx) -> Markup {
     if !st.cfg.demo {
-        return String::new();
+        return Markup::default();
     }
     form("/demo/enter", &cx.csrf, &submit(cx.locale, "demo.enter"))
 }
 
 pub(super) fn setup_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}{}{}{}{}",
         esc(&t(l, "setup.intro")),
         required_note(l),
@@ -92,7 +94,7 @@ pub(super) fn setup_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) 
 
 pub(super) fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}{}",
         esc(&t(l, "account_recover.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
@@ -126,7 +128,7 @@ pub(super) fn recover_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>
 
 pub(super) fn verify_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}",
         esc(&t(l, "verify.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
@@ -161,21 +163,21 @@ pub(super) fn qr_svg(url: &str) -> String {
 pub(in crate::web) fn enrol_page(
     cx: &Ctx,
     action: &str,
-    hidden: &str,
+    hidden: &Markup,
     status: StatusCode,
     secret_b32: &str,
     url: &str,
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "{hidden}<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><div dir=\"ltr\" class=\"qr\">{qr}</div><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
         intro = esc(&t(l, "enrol.intro")),
         sl = esc(&t(l, "enrol.secret")),
         secret = esc(secret_b32),
         ul = esc(&t(l, "enrol.url")),
         url = esc(url),
-        qr = qr_svg(url),
+        qr = Markup::trusted(qr_svg(url)),
         err = error_key.map(|k| alert(l, k)).unwrap_or_default(),
         code = field_err(
             l,
@@ -187,6 +189,7 @@ pub(in crate::web) fn enrol_page(
             err_if(error_key, &["login.error"])
         ),
         btn = submit(l, "enrol.submit"),
+        hidden = hidden,
     );
     page(
         l,
@@ -198,14 +201,21 @@ pub(in crate::web) fn enrol_page(
 }
 
 pub(in crate::web) fn recovery_page(l: Locale, codes: &[String]) -> Response {
-    let items: String = codes
+    let items: Markup = codes
         .iter()
-        .map(|c| format!("<li><code dir=\"ltr\">{}</code></li>", esc(c)))
-        .collect();
-    let body = format!(
+        .map(|c| html!("<li><code dir=\"ltr\">{}</code></li>", esc(c)))
+        .collect::<Markup>();
+    let body = html!(
         "<p>{}</p><ul>{items}</ul><p><a href=\"/\">{}</a></p>",
         esc(&t(l, "recovery.intro")),
         esc(&t(l, "recovery.continue")),
+        items = items,
     );
-    page(l, StatusCode::OK, "recovery.title", "", &body)
+    page(
+        l,
+        StatusCode::OK,
+        "recovery.title",
+        &Markup::default(),
+        &body,
+    )
 }

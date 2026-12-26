@@ -3,6 +3,8 @@
 mod rules;
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 use rules::*;
 use view::*;
 
@@ -52,27 +54,27 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             return internal(l, format_args!("list users failed: {e}"));
         }
     };
-    let rows: String = users
+    let rows: Markup = users
         .iter()
         .map(|u| {
             let change = if u.role == Role::Owner {
-                "-".to_owned()
+                html!("-")
             } else {
                 let (switch_path, switch_label) = if u.disabled {
                     ("enable", "users.enable")
                 } else {
                     ("disable", "users.disable")
                 };
-                format!(
+                html!(
                     "{}{}{}{}",
                     form(
                         &format!("/users/{}/role", u.id),
                         &cx.csrf,
-                        &format!(
+                        &html!(
                             "{}{}",
                             role_select(l, "role", Some(u.role), Some(&u.username)),
                             named(
-                                format!(
+                                html!(
                                     "<button type=\"submit\">{}</button>",
                                     esc(&t(l, "users.change_role"))
                                 ),
@@ -102,7 +104,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             } else {
                 "users.status_active"
             };
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&u.username),
                 email_cell(&cx, u),
@@ -120,7 +122,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
                 change
             )
         })
-        .collect();
+        .collect::<Markup>();
     let pending = match store::list_pending_invites(&st.pool).await {
         Ok(v) => pending_invites(&cx, &v),
         Err(e) => {
@@ -129,25 +131,26 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     };
     // Only offered when the panel can send mail. Without SMTP settings the form is as before.
     let mail_field = if st.alerts.enabled() {
-        format!(
+        html!(
             "<p><label>{}<br><input type=\"email\" id=\"invite-email\" name=\"email\" maxlength=\"254\" dir=\"ltr\" \
              autocomplete=\"off\"></label></p>",
             esc(&t(l, "users.invite_email"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
     let invite = form(
         "/users/invite",
         &cx.csrf,
-        &format!(
+        &html!(
             "{mail_field}<p><label>{}<br>{}</label></p><button type=\"submit\">{}</button>",
             esc(&t(l, "users.col.role")),
             role_select(l, "role", None, None),
-            esc(&t(l, "users.invite"))
+            esc(&t(l, "users.invite")),
+            mail_field = mail_field
         ),
     );
-    let body = format!(
+    let body = html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table><p>{}</p>\
          <h2>{}</h2><p>{}</p>{invite}{pending}",
         esc(&t(l, "login.username")),
@@ -159,6 +162,9 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         esc(&t(l, "users.email_help")),
         esc(&t(l, "users.invite_title")),
         esc(&t(l, "users.invite_help")),
+        rows = rows,
+        invite = invite,
+        pending = pending,
     );
     page(l, StatusCode::OK, "users.title", &nav(&cx), &body)
 }
@@ -280,7 +286,7 @@ pub async fn apps_get(
     let Some(user) = users.iter().find(|u| u.id == id && u.role != Role::Owner) else {
         return not_found(l);
     };
-    let boxes: String = all
+    let boxes: Markup = all
         .iter()
         .map(|a| {
             let on = if user.scope.allows(a.id) {
@@ -288,26 +294,29 @@ pub async fn apps_get(
             } else {
                 ""
             };
-            format!(
+            html!(
                 "<p><label><input type=\"checkbox\" name=\"app\" value=\"{}\"{on}> {}</label></p>",
                 a.id,
-                esc(&a.name)
+                esc(&a.name),
+                on = on
             )
         })
-        .collect();
+        .collect::<Markup>();
     let on = if user.scope.is_limited() {
         " checked"
     } else {
         ""
     };
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p><p><label><input type=\"checkbox\" name=\"limit\" value=\"1\"{on}> {}</label></p>{boxes}\
          <button type=\"submit\">{}</button>",
         esc(&t(l, "users.apps_help")),
         esc(&t(l, "users.apps_limit_label")),
         esc(&t(l, "users.apps_save")),
+        on = on,
+        boxes = boxes,
     );
-    let body = format!(
+    let body = html!(
         "<h2>{}: {}</h2>{}",
         esc(&t(l, "users.apps_title")),
         esc(&user.username),
@@ -399,7 +408,7 @@ async fn send_invite_mail(
     role: Role,
     to: &Mailbox,
     link: &str,
-) -> String {
+) -> Markup {
     let mail = compose_invite(link, &expiry_text(st.cfg.invite_ttl));
     let address = to.email.to_string();
     match st.alerts.send_to(to, &mail).await {
@@ -413,7 +422,7 @@ async fn send_invite_mail(
                 serde_json::json!({ "role": role.as_str(), "to": address }),
             )
             .await;
-            format!("<p>{}</p>", esc(&t(l, "invite.mail_sent")))
+            html!("<p>{}</p>", esc(&t(l, "invite.mail_sent")))
         }
         Err((kind, e)) => {
             let reference: String = Uuid::new_v4()
@@ -439,7 +448,7 @@ async fn send_invite_mail(
                 }),
             )
             .await;
-            format!(
+            html!(
                 "<p role=\"alert\" class=\"err\">{} {} {} <code>{}</code></p>",
                 esc(&t(l, "invite.mail_failed")),
                 esc(&t(l, kind.key())),
@@ -514,14 +523,15 @@ pub async fn invite_post(
     let link = format!("{scheme}://{host}/invite/{token}");
     let mail_line = match &recipient {
         Some(to) => send_invite_mail(&st, l, a, role, to, &link).await,
-        None => String::new(),
+        None => Markup::default(),
     };
-    let body = format!(
+    let body = html!(
         "<p>{}</p><p><code dir=\"ltr\">{}</code></p>{mail_line}<p>{}</p><p><a href=\"/users\">{}</a></p>",
         esc(&t(l, "invite.created")),
         esc(&link),
         esc(&t(l, "invite.once")),
         esc(&t(l, "nav.users")),
+        mail_line = mail_line,
     );
     page(l, StatusCode::OK, "users.invite_title", &nav(&cx), &body)
 }
@@ -691,7 +701,7 @@ pub async fn reset_2fa_post(
     match done {
         // The token itself is never written to the audit log.
         Ok(Some(_)) => {
-            let body = format!(
+            let body = html!(
                 "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/users\">{}</a></p>",
                 esc(&t(l, "users.reset_done")),
                 esc(&token),
@@ -762,7 +772,7 @@ pub async fn reset_password_post(
     .await;
     match done {
         Ok(Some(_)) => {
-            let body = format!(
+            let body = html!(
                 "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/users\">{}</a></p>",
                 esc(&t(l, "users.password_done")),
                 esc(&token),

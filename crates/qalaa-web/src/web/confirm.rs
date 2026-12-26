@@ -1,6 +1,7 @@
 //! The confirm step of a destructive POST. It works without JavaScript: the first post answers
 //! with a page that names the object, and its form sends the same post again with `confirm=yes`.
 
+use crate::html;
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::i18n::t;
@@ -26,10 +27,10 @@ pub fn ask(
     let l = cx.locale;
     let mut inner = hidden("confirm", "yes");
     for (k, v) in fields {
-        inner.push_str(&hidden(k, v));
+        inner.push(hidden(k, v));
     }
-    inner.push_str(&submit_danger(l, action));
-    let body = format!(
+    inner.push(submit_danger(l, action));
+    let body = html!(
         "<p><strong>{}: <bdi>{}</bdi></strong></p><p>{}</p>{}<p><a href=\"{}\">{}</a></p>",
         esc(&t(l, action)),
         esc(name),

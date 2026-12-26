@@ -5,6 +5,8 @@
 //! and old build cache. Volumes are listed and never removed. The disk alert is the
 //! existing `disk_pct` monitoring rule.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::time::Duration;
 
 use axum::Form;
@@ -42,12 +44,12 @@ fn bytes(n: u64) -> String {
     human_size(i64::try_from(n).unwrap_or(i64::MAX))
 }
 
-fn df_table(l: Locale, inv: &Inventory) -> String {
-    let rows: String = inv
+fn df_table(l: Locale, inv: &Inventory) -> Markup {
+    let rows: Markup = inv
         .df
         .iter()
         .map(|r| {
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&r.kind),
                 r.total,
@@ -56,8 +58,8 @@ fn df_table(l: Locale, inv: &Inventory) -> String {
                 esc(&bytes(r.reclaimable)),
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "cleanup.col.kind")),
@@ -65,20 +67,21 @@ fn df_table(l: Locale, inv: &Inventory) -> String {
         esc(&t(l, "cleanup.col.active")),
         esc(&t(l, "cleanup.col.size")),
         esc(&t(l, "cleanup.col.reclaimable")),
+        rows = rows,
     )
 }
 
-fn plan_text(l: Locale, inv: &Inventory, plan: &Analysis) -> String {
+fn plan_text(l: Locale, inv: &Inventory, plan: &Analysis) -> Markup {
     let cache = cleanup::df_row(&inv.df, "Build Cache").map_or(0, |r| r.reclaimable);
     let volumes = if inv.volumes.is_empty() {
         esc(&t(l, "cleanup.volumes.none"))
     } else {
-        format!(
+        html!(
             "<span class=\"mono\">{}</span>",
             esc(&inv.volumes.join(", "))
         )
     };
-    format!(
+    html!(
         "<h2>{}</h2><ul><li>{}: {} ({})</li><li>{}: {}</li><li>{}: {}</li></ul>\
          <p>{}</p><p>{} {volumes}</p>",
         esc(&t(l, "cleanup.plan.title")),
@@ -91,11 +94,12 @@ fn plan_text(l: Locale, inv: &Inventory, plan: &Analysis) -> String {
         esc(&bytes(cache)),
         esc(&t(l, "cleanup.plan.keeps")),
         esc(&t(l, "cleanup.volumes.title")),
+        volumes = volumes,
     )
 }
 
 /// `can_run` says whether the page has a "Clean now" button the empty state may point at.
-fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> String {
+fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> Markup {
     if runs.is_empty() {
         return empty_section(
             l,
@@ -106,7 +110,7 @@ fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> String {
             "cleanup.run",
         );
     }
-    let rows: String = runs
+    let rows: Markup = runs
         .iter()
         .map(|r| {
             let freed = r
@@ -117,23 +121,23 @@ fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> String {
                 _ => "-".to_owned(),
             };
             let status = match &r.error_code {
-                Some(c) => format!(
+                Some(c) => html!(
                     "{} ({})",
                     esc(&t(l, "jobs.status.failed")),
                     esc(&t(l, &format!("cleanup.code.{c}")))
                 ),
                 None => esc(&t(l, &format!("jobs.status.{}", r.status))),
             };
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td>{status}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
                 time(&utc_text(r.started_at)),
                 esc(&t(l, &format!("jobs.trigger.{}", r.trigger))),
                 esc(&freed),
-                esc(&counts),
+                esc(&counts), status = status,
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "apps.col.time")),
@@ -141,21 +145,23 @@ fn run_rows(l: Locale, can_run: bool, runs: &[RunRow]) -> String {
         esc(&t(l, "apps.col.status")),
         esc(&t(l, "cleanup.col.freed")),
         esc(&t(l, "cleanup.col.removed")),
+        rows = rows,
     )
 }
 
-fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
+fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> Markup {
     let l = cx.locale;
     let current = s.map_or("off", |s| s.every.as_str());
-    let opt = |v: &str| {
-        format!(
+    let opt = |v: &'static str| {
+        html!(
             "<option value=\"{v}\"{}>{}</option>",
             if v == current { " selected" } else { "" },
-            esc(&t(l, &format!("cleanup.schedule.{v}")))
+            esc(&t(l, &format!("cleanup.schedule.{v}"))),
+            v = v
         )
     };
     let hour = s.map_or(3, |s| s.at_hour);
-    let inner = format!(
+    let inner = html!(
         "<p><label>{}<br><select name=\"schedule\">{}{}{}</select></label></p>{}{}",
         esc(&t(l, "cleanup.schedule.label")),
         opt("off"),
@@ -171,14 +177,14 @@ fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
         ),
         submit(l, "cleanup.schedule.save"),
     );
-    let next = s.map_or_else(String::new, |s| {
-        format!(
+    let next = s.map_or_else(Markup::default, |s| {
+        html!(
             "<p>{}: {}</p>",
             esc(&t(l, "cleanup.schedule.next")),
             time(&utc_text(s.next_run_at))
         )
     });
-    format!(
+    html!(
         "<h2>{}</h2><p>{}</p>{next}{}",
         esc(&t(l, "cleanup.schedule.title")),
         esc(&t(l, "cleanup.schedule.intro")),
@@ -187,7 +193,8 @@ fn schedule_form(cx: &Ctx, server: Uuid, s: Option<&Settings>) -> String {
             &format!("/servers/{server}/cleanup/schedule"),
             &cx.csrf,
             &inner
-        )
+        ),
+        next = next
     )
 }
 
@@ -212,10 +219,10 @@ fn disk_thresholds(rules: &[qalaa_core::monitor::rules::Rule], server: Uuid) -> 
 }
 
 /// The line about disk use and the alert that watches it.
-async fn disk_line(st: &AppState, l: Locale, server: Uuid, inv: &Inventory) -> String {
+async fn disk_line(st: &AppState, l: Locale, server: Uuid, inv: &Inventory) -> Markup {
     let used = inv.disk_used_pct.map_or_else(
         || esc(&t(l, "cleanup.disk.unknown")),
-        |p| format!("{p:.0}%"),
+        |p| html!("{p:.0}%", p = p),
     );
     let alert_text = match mstore::list_rules(&st.pool).await {
         Ok(rules) => {
@@ -224,7 +231,7 @@ async fn disk_line(st: &AppState, l: Locale, server: Uuid, inv: &Inventory) -> S
                 esc(&t(l, "cleanup.disk.no_alert"))
             } else {
                 let list: Vec<String> = th.iter().map(|x| format!("{x:.0}%")).collect();
-                format!(
+                html!(
                     "{} {}",
                     esc(&t(l, "cleanup.disk.alert_at")),
                     esc(&list.join(", "))
@@ -236,10 +243,12 @@ async fn disk_line(st: &AppState, l: Locale, server: Uuid, inv: &Inventory) -> S
             esc(&t(l, "cleanup.error.unavailable"))
         }
     };
-    format!(
+    html!(
         "<p>{}: <strong>{used}</strong>. {alert_text} <a href=\"/monitoring/rules\">{}</a></p>",
         esc(&t(l, "cleanup.disk.used")),
         esc(&t(l, "cleanup.disk.rules")),
+        used = used,
+        alert_text = alert_text,
     )
 }
 
@@ -274,7 +283,7 @@ pub async fn get(
         }
         Err(_) => None,
     };
-    let mut body = format!(
+    let mut body = html!(
         "<h2>{}: {}</h2><p>{}</p>",
         esc(&t(l, "cleanup.title")),
         esc(&server.name),
@@ -282,8 +291,8 @@ pub async fn get(
     );
     match &inv {
         Some(inv) => {
-            body.push_str(&disk_line(&st, l, id, inv).await);
-            body.push_str(&df_table(l, inv));
+            body.push(&disk_line(&st, l, id, inv).await);
+            body.push(df_table(l, inv));
             // Without the keep set nothing can be said about what would be removed, and
             // an empty one would claim everything is removable.
             match (
@@ -292,25 +301,25 @@ pub async fn get(
             ) {
                 (true, Ok(keep)) => {
                     let plan = cleanup::analyze(inv, &keep, now_secs());
-                    body.push_str(&plan_text(l, inv, &plan));
+                    body.push(plan_text(l, inv, &plan));
                 }
-                (false, _) => body.push_str(&alert(l, "cleanup.error.incomplete")),
+                (false, _) => body.push(alert(l, "cleanup.error.incomplete")),
                 (_, Err(e)) => {
                     tracing::error!("keep set unavailable: {e}");
-                    body.push_str(&alert(l, "cleanup.error.unavailable"));
+                    body.push(alert(l, "cleanup.error.unavailable"));
                 }
             }
         }
-        None => body.push_str(&alert(l, "cleanup.error.inventory")),
+        None => body.push(alert(l, "cleanup.error.inventory")),
     }
     let can_run = can_manage && inv.as_ref().is_some_and(cleanup::consistent);
     if can_run {
-        body.push_str(&anchored(
+        body.push(anchored(
             "cleanup-run",
             &form(
                 &format!("/servers/{id}/cleanup/run"),
                 &cx.csrf,
-                &format!(
+                &html!(
                     "<p>{}</p>{}",
                     esc(&t(l, "cleanup.run.confirm")),
                     submit(l, "cleanup.run")
@@ -321,10 +330,10 @@ pub async fn get(
     if can_manage {
         // A failed read must not show "Off": saving that form would delete the schedule.
         match cleanup_store::get_settings(&st.pool, id).await {
-            Ok(settings) => body.push_str(&schedule_form(&cx, id, settings.as_ref())),
+            Ok(settings) => body.push(schedule_form(&cx, id, settings.as_ref())),
             Err(e) => {
                 tracing::error!("cleanup settings unavailable: {e}");
-                body.push_str(&alert(l, "cleanup.error.unavailable"));
+                body.push(alert(l, "cleanup.error.unavailable"));
             }
         }
     }
@@ -335,9 +344,10 @@ pub async fn get(
             alert(l, "cleanup.error.unavailable")
         }
     };
-    body.push_str(&format!(
+    body.push(html!(
         "<h2>{}</h2>{runs}",
-        esc(&t(l, "cleanup.runs.title"))
+        esc(&t(l, "cleanup.runs.title")),
+        runs = runs
     ));
     page(l, StatusCode::OK, "cleanup.title", &nav(&cx), &body)
 }
@@ -533,13 +543,13 @@ mod tests {
         ];
         let h = run_rows(Locale::En, false, &runs);
         assert!(h.contains("3 / 1"));
-        assert!(h.contains(&esc(&t(Locale::En, "cleanup.code.ssh_failed"))));
+        assert!(h.contains(&*esc(&t(Locale::En, "cleanup.code.ssh_failed"))));
         assert!(
             !h.contains(&format!("{}.code.", "cleanup")),
             "the key must be translated"
         );
         assert!(
-            run_rows(Locale::En, false, &[]).contains(&esc(&t(Locale::En, "cleanup.runs.empty")))
+            run_rows(Locale::En, false, &[]).contains(&*esc(&t(Locale::En, "cleanup.runs.empty")))
         );
     }
 }

@@ -1,8 +1,10 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
-pub(super) fn status_label(l: Locale, s: Status) -> String {
+pub(super) fn status_label(l: Locale, s: Status) -> Markup {
     let key = match s {
         Status::Created => "stacks.status.created",
         Status::Deploying => "stacks.status.deploying",
@@ -19,7 +21,7 @@ pub(super) fn error_page(cx: &Ctx, status: StatusCode, key: &str) -> Response {
         status,
         "stacks.title",
         &nav(cx),
-        &format!(
+        &html!(
             "{}<p><a href=\"/stacks\">&larr;</a></p>",
             alert(cx.locale, key)
         ),
@@ -27,11 +29,11 @@ pub(super) fn error_page(cx: &Ctx, status: StatusCode, key: &str) -> Response {
 }
 
 /// The message of a refusal and what it is about, for the page.
-pub(super) fn refusal_alert(l: Locale, r: &Refusal) -> String {
+pub(super) fn refusal_alert(l: Locale, r: &Refusal) -> Markup {
     if r.detail.is_empty() {
         return alert(l, r.key);
     }
-    format!(
+    html!(
         "<p role=\"alert\" class=\"err\">{} <span class=\"mono\" dir=\"ltr\">{}</span></p>",
         esc(&t(l, r.key)),
         esc(&r.detail)
@@ -39,18 +41,22 @@ pub(super) fn refusal_alert(l: Locale, r: &Refusal) -> String {
 }
 
 /// The two extra fields of the add-domain form for a stack: which service, and its port.
-pub(in crate::web) fn route_fields(l: Locale, row: &StackRow, service: &str, port: &str) -> String {
+pub(in crate::web) fn route_fields(l: Locale, row: &StackRow, service: &str, port: &str) -> Markup {
     let port = if port.is_empty() { "80" } else { port };
-    let options: String = stack::check(&row.compose, &row.name)
+    let options: Markup = stack::check(&row.compose, &row.name)
         .map(|c| c.services)
         .unwrap_or_default()
         .iter()
         .map(|s| {
             let chosen = if s == service { " selected" } else { "" };
-            format!("<option value=\"{0}\"{chosen}>{0}</option>", esc(s))
+            html!(
+                "<option value=\"{0}\"{chosen}>{0}</option>",
+                esc(s),
+                chosen = chosen
+            )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<p><label>{}<br><select name=\"service\" required>{options}</select></label></p>{}",
         esc(&t(l, "stacks.field.service")),
         field(
@@ -61,6 +67,7 @@ pub(in crate::web) fn route_fields(l: Locale, row: &StackRow, service: &str, por
             port,
             "required min=\"1\" max=\"65535\""
         ),
+        options = options,
     )
 }
 
@@ -73,7 +80,7 @@ pub(super) fn new_form(
 ) -> Response {
     let l = cx.locale;
     let chosen = v.map_or("", |f| f.server.as_str());
-    let options: String = servers
+    let options: Markup = servers
         .iter()
         .map(|s| {
             let sel = if s.id.to_string() == chosen {
@@ -81,15 +88,20 @@ pub(super) fn new_form(
             } else {
                 ""
             };
-            format!("<option value=\"{}\"{sel}>{}</option>", s.id, esc(&s.name))
+            html!(
+                "<option value=\"{}\"{sel}>{}</option>",
+                s.id,
+                esc(&s.name),
+                sel = sel
+            )
         })
-        .collect();
+        .collect::<Markup>();
     let shown = match problem {
         Some(Problem::Key(k)) => alert(l, k),
         Some(Problem::Refused(r)) => refusal_alert(l, r),
-        None => String::new(),
+        None => Markup::default(),
     };
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{shown}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}{}",
         esc(&t(l, "stacks.add_intro")),
         esc(&t(l, "apps.field.server")),
@@ -109,13 +121,15 @@ pub(super) fn new_form(
             "required rows=\"18\" dir=\"ltr\" spellcheck=\"false\" autocomplete=\"off\""
         ),
         submit(l, "stacks.create"),
+        shown = shown,
+        options = options,
     );
     page(
         l,
         status,
         "stacks.add",
         &nav(cx),
-        &format!(
+        &html!(
             "{}{}",
             form_l(l, "/stacks/new", &cx.csrf, &inner),
             rules_note(l)
@@ -124,11 +138,11 @@ pub(super) fn new_form(
 }
 
 /// What a file may and may not hold, under every form that takes one.
-pub(super) fn rules_note(l: Locale) -> String {
-    format!("<p>{}</p>", esc(&t(l, "stacks.compose_hint")))
+pub(super) fn rules_note(l: Locale) -> Markup {
+    html!("<p>{}</p>", esc(&t(l, "stacks.compose_hint")))
 }
 
-pub(super) fn action_form(cx: &Ctx, id: Uuid, verb: &str, key: &str, danger: bool) -> String {
+pub(super) fn action_form(cx: &Ctx, id: Uuid, verb: &str, key: &str, danger: bool) -> Markup {
     let l = cx.locale;
     let button = if danger {
         submit_danger(l, key)
@@ -144,37 +158,41 @@ pub(super) fn services_table(
     names: &[String],
     live: Option<&[ServiceState]>,
     can_logs: bool,
-) -> String {
+) -> Markup {
     let l = cx.locale;
-    let rows: String = names
+    let rows: Markup = names
         .iter()
         .map(|n| {
             let s = live.and_then(|v| v.iter().find(|s| &s.service == n));
             let (state, text) = s.map_or_else(
-                || ("-".to_owned(), String::new()),
+                || (html!("-"), Markup::default()),
                 |s| (esc(&s.state), esc(&s.status)),
             );
             let logs = if can_logs {
-                format!(
+                html!(
                     "<a href=\"/stacks/{}/logs/{}\">{}</a>",
                     row.id,
                     esc(n),
                     esc(&t(l, "stacks.logs.link"))
                 )
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td>{state}</td><td>{text}</td><td>{logs}</td></tr>",
-                esc(n)
+                esc(n),
+                state = state,
+                text = text,
+                logs = logs
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "stacks.col.service")),
         esc(&t(l, "stacks.col.state")),
         esc(&t(l, "apps.col.status")),
+        rows = rows,
     )
 }
 
@@ -186,7 +204,7 @@ pub(super) fn edit_page(
     refusal: Option<&Refusal>,
 ) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "{}{}{}",
         refusal.map(|r| refusal_alert(l, r)).unwrap_or_default(),
         textarea(
@@ -198,7 +216,7 @@ pub(super) fn edit_page(
         ),
         submit(l, "stacks.save"),
     );
-    let body = format!(
+    let body = html!(
         "<h2>{}</h2>{}{}<p><a href=\"/stacks/{}\">&larr;</a></p>",
         esc(&row.name),
         form_l(l, &format!("/stacks/{}/edit", row.id), &cx.csrf, &inner),

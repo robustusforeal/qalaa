@@ -2,6 +2,8 @@
 //! keeps the rest, until it is promoted (all requests, old one removed) or aborted (all
 //! requests back to the old one, new one removed). The deploy job starts it.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -142,23 +144,25 @@ pub(in crate::web) async fn start<R: Runtime>(
     }
 }
 
-fn select(l: Locale, first: Option<&str>) -> String {
+fn select(l: Locale, first: Option<&str>) -> Markup {
     let none = first
-        .map(|key| format!("<option value=\"\">{}</option>", esc(&t(l, key))))
+        .map(|key| html!("<option value=\"\">{}</option>", esc(&t(l, key))))
         .unwrap_or_default();
-    let options: String = SHARES
+    let options: Markup = SHARES
         .iter()
-        .map(|p| format!("<option value=\"{p}\">{p}%</option>"))
-        .collect();
-    format!(
+        .map(|p| html!("<option value=\"{p}\">{p}%</option>", p = p))
+        .collect::<Markup>();
+    html!(
         "<p><label>{}<br><select name=\"share\">{none}{options}</select></label></p>",
-        esc(&t(l, "rollout.share"))
+        esc(&t(l, "rollout.share")),
+        none = none,
+        options = options
     )
 }
 
 /// The optional fields of the deploy form.
-pub(in crate::web) fn deploy_fields(l: Locale) -> String {
-    format!(
+pub(in crate::web) fn deploy_fields(l: Locale) -> Markup {
+    html!(
         "{}<p><label><input type=\"checkbox\" name=\"sticky\" value=\"yes\"> {}</label></p><p>{}</p>",
         select(l, Some("rollout.all_at_once")),
         esc(&t(l, "rollout.sticky")),
@@ -172,21 +176,22 @@ pub(in crate::web) async fn section(
     cx: &Ctx,
     app: &AppRecord,
     can_manage: bool,
-) -> String {
+) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "rollout.title"));
     let r = match rollout_store::get(&st.pool, app.id).await {
         Ok(Some(r)) => r,
-        Ok(None) => return String::new(),
+        Ok(None) => return Markup::default(),
         Err(e) => {
             tracing::error!("rollout of app {} unreadable: {e}", app.id);
-            return format!(
+            return html!(
                 "<h2>{title}</h2>{}",
-                crate::web::html::alert(l, "rollout.error")
+                crate::web::html::alert(l, "rollout.error"),
+                title = title
             );
         }
     };
-    let now = format!(
+    let now = html!(
         "<p>{}: <strong>{}%</strong> <span class=\"mono\" dir=\"ltr\">{}</span></p>",
         esc(&t(l, "rollout.now")),
         r.percent,
@@ -194,20 +199,25 @@ pub(in crate::web) async fn section(
     );
     let actions = if can_manage {
         let at = |what: &str| format!("/apps/{}/rollout/{what}", app.id);
-        format!(
+        html!(
             "{}{}{}",
             form(
                 &at("share"),
                 &cx.csrf,
-                &format!("{}{}", select(l, None), submit(l, "rollout.change")),
+                &html!("{}{}", select(l, None), submit(l, "rollout.change")),
             ),
             form(&at("promote"), &cx.csrf, &submit(l, "rollout.promote")),
             form(&at("abort"), &cx.csrf, &submit_danger(l, "rollout.abort")),
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    format!("<h2>{title}</h2>{now}{actions}")
+    html!(
+        "<h2>{title}</h2>{now}{actions}",
+        title = title,
+        now = now,
+        actions = actions
+    )
 }
 
 async fn admit<'a>(

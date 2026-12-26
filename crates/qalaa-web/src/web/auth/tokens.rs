@@ -1,6 +1,8 @@
 //! The API tokens page: create (shown once), list and revoke. The Owner sees every token,
 //! an Admin only their own. A token never has a higher role than the person creating it.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -53,19 +55,19 @@ fn parse_expiry(raw: &str) -> Option<Option<i32>> {
         .map(Some)
 }
 
-fn create_form(cx: &Ctx, creator: Role) -> String {
+fn create_form(cx: &Ctx, creator: Role) -> Markup {
     let l = cx.locale;
-    let roles: String = grantable(creator)
+    let roles: Markup = grantable(creator)
         .iter()
         .map(|r| {
-            format!(
+            html!(
                 "<option value=\"{}\">{}</option>",
                 r.as_str(),
                 esc(&t(l, &format!("role.{}", r.as_str())))
             )
         })
-        .collect();
-    let expiry = format!(
+        .collect::<Markup>();
+    let expiry = html!(
         "<option value=\"never\">{}</option><option value=\"30\">{}</option>\
          <option value=\"90\">{}</option><option value=\"365\">{}</option>",
         esc(&t(l, "tokens.expiry.never")),
@@ -73,7 +75,7 @@ fn create_form(cx: &Ctx, creator: Role) -> String {
         esc(&t(l, "tokens.expiry.quarter")),
         esc(&t(l, "tokens.expiry.year")),
     );
-    let inner = format!(
+    let inner = html!(
         "{}<p><label>{}<br><select name=\"role\">{roles}</select></label></p>\
          <p><label>{}<br><select name=\"expires\">{expiry}</select></label></p>{}",
         field(
@@ -82,15 +84,20 @@ fn create_form(cx: &Ctx, creator: Role) -> String {
             "name",
             "text",
             "",
-            &format!("required maxlength=\"{NAME_MAX_CHARS}\" autocomplete=\"off\"")
+            html!(
+                "required maxlength=\"{NAME_MAX_CHARS}\" autocomplete=\"off\"",
+                NAME_MAX_CHARS = NAME_MAX_CHARS
+            )
         ),
         esc(&t(l, "tokens.role")),
         esc(&t(l, "tokens.expiry")),
         submit(l, "tokens.create"),
+        roles = roles,
+        expiry = expiry,
     );
     anchored(
         "create-token",
-        &format!(
+        &html!(
             "<h2>{}</h2>{}",
             esc(&t(l, "tokens.create.title")),
             form_l(l, "/settings/tokens", &cx.csrf, &inner)
@@ -98,13 +105,13 @@ fn create_form(cx: &Ctx, creator: Role) -> String {
     )
 }
 
-fn row(l: Locale, cx: &Ctx, item: &TokenItem) -> String {
+fn row(l: Locale, cx: &Ctx, item: &TokenItem) -> Markup {
     let revoke = form(
         &format!("/settings/tokens/{}/revoke", item.id),
         &cx.csrf,
         &submit_danger(l, "tokens.revoke"),
     );
-    format!(
+    html!(
         "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}&hellip;{}</td><td>{}</td><td>{}</td><td>{}</td><td>{revoke}</td></tr>",
         esc(&item.name),
         esc(&item.username),
@@ -118,10 +125,11 @@ fn row(l: Locale, cx: &Ctx, item: &TokenItem) -> String {
         item.last_used_at
             .as_deref()
             .map_or_else(|| esc(&t(l, "tokens.unused")), time),
+        revoke = revoke,
     )
 }
 
-fn table(cx: &Ctx, items: &[TokenItem]) -> String {
+fn table(cx: &Ctx, items: &[TokenItem]) -> Markup {
     let l = cx.locale;
     if items.is_empty() {
         return empty_state(
@@ -132,9 +140,9 @@ fn table(cx: &Ctx, items: &[TokenItem]) -> String {
             "tokens.create",
         );
     }
-    let rows: String = items.iter().map(|i| row(l, cx, i)).collect();
-    let th = |k: &str| format!("<th scope=\"col\">{}</th>", esc(&t(l, k)));
-    format!(
+    let rows: Markup = items.iter().map(|i| row(l, cx, i)).collect::<Markup>();
+    let th = |k: &str| html!("<th scope=\"col\">{}</th>", esc(&t(l, k)));
+    html!(
         "<table><thead><tr>{}{}{}{}{}{}{}<th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
         th("tokens.col.name"),
         th("tokens.col.owner"),
@@ -143,6 +151,7 @@ fn table(cx: &Ctx, items: &[TokenItem]) -> String {
         th("tokens.col.created"),
         th("tokens.col.expires"),
         th("tokens.col.used"),
+        rows = rows,
     )
 }
 
@@ -151,7 +160,7 @@ async fn render(
     st: &AppState,
     cx: &Ctx,
     status: StatusCode,
-    notes: &str,
+    notes: &Markup,
     user: Uuid,
     role: Role,
 ) -> Response {
@@ -163,11 +172,12 @@ async fn render(
             return internal(l, format_args!("list api tokens failed: {e}"));
         }
     };
-    let body = format!(
+    let body = html!(
         "<p>{}</p>{notes}{}{}",
         esc(&t(l, "tokens.intro")),
         table(cx, &items),
         create_form(cx, role),
+        notes = notes,
     );
     page(l, status, "tokens.title", &nav(cx), &body)
 }
@@ -182,9 +192,9 @@ pub async fn get(
         Err(r) => return r,
     };
     let notes = if q.contains_key("revoked") {
-        format!("<p>{}</p>", esc(&t(cx.locale, "tokens.revoked")))
+        html!("<p>{}</p>", esc(&t(cx.locale, "tokens.revoked")))
     } else {
-        String::new()
+        Markup::default()
     };
     render(
         &st,
@@ -274,7 +284,7 @@ pub async fn create_post(
     )
     .await;
     // The secret exists only in this response. It is not stored and cannot be shown again.
-    let notes = format!(
+    let notes = html!(
         "<h2>{}</h2><p>{}</p><p><code class=\"mono\">{}</code></p>",
         esc(&t(l, "tokens.created_title")),
         esc(&t(l, "tokens.created_hint")),

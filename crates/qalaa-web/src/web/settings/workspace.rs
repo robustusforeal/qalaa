@@ -3,6 +3,8 @@
 //! the plan is no longer the one that was shown. The file holds no secret values (see
 //! `qalaa_core::workspace`), so it travels in the form as plain text and nothing is sealed.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
@@ -32,29 +34,30 @@ pub struct ApplyForm {
     digest: String,
 }
 
-fn issue_list(l: Locale, issues: &[Issue]) -> String {
+fn issue_list(l: Locale, issues: &[Issue]) -> Markup {
     if issues.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let items: String = issues
+    let items: Markup = issues
         .iter()
         .map(|i| {
-            format!(
+            html!(
                 "<li><span class=\"mono\" dir=\"ltr\">{}</span>: {}</li>",
                 esc(&i.at),
                 esc(&t(l, i.key))
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<div role=\"alert\"><p>{}</p><ul>{items}</ul></div>",
-        esc(&t(l, "workspace.issues"))
+        esc(&t(l, "workspace.issues")),
+        items = items
     )
 }
 
 fn input_page(cx: &Ctx, status: StatusCode, text: &str, issues: &[Issue]) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}",
         esc(&t(l, "workspace.intro")),
         issue_list(l, issues),
@@ -84,7 +87,7 @@ pub async fn get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> R
     input_page(&cx, StatusCode::OK, "", &[])
 }
 
-fn change_row(l: Locale, c: &Change) -> String {
+fn change_row(l: Locale, c: &Change) -> Markup {
     let (app, what, detail) = match c {
         Change::CreateApp { app: a, .. } => {
             let hosts = if a.domains.is_empty() {
@@ -117,7 +120,7 @@ fn change_row(l: Locale, c: &Change) -> String {
             (app.as_str(), "workspace.change.domain", host.clone())
         }
     };
-    format!(
+    html!(
         "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\" dir=\"ltr\">{}</td></tr>",
         esc(app),
         esc(&t(l, what)),
@@ -125,55 +128,60 @@ fn change_row(l: Locale, c: &Change) -> String {
     )
 }
 
-fn table(l: Locale, title_key: &str, rows: &str) -> String {
-    format!(
+fn table(l: Locale, title_key: &str, rows: &Markup) -> Markup {
+    html!(
         "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, title_key)),
         esc(&t(l, "workspace.col.app")),
         esc(&t(l, "workspace.col.what")),
         esc(&t(l, "workspace.col.detail")),
+        rows = rows,
     )
 }
 
-fn plan_body(cx: &Ctx, file: &str, plan: &Plan) -> String {
+fn plan_body(cx: &Ctx, file: &str, plan: &Plan) -> Markup {
     let l = cx.locale;
-    let mut body = String::new();
+    let mut body = Markup::default();
     if plan.changes.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "workspace.no_changes"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "workspace.no_changes"))));
     } else {
-        let rows: String = plan.changes.iter().map(|c| change_row(l, c)).collect();
-        body.push_str(&table(l, "workspace.changes", &rows));
+        let rows: Markup = plan
+            .changes
+            .iter()
+            .map(|c| change_row(l, c))
+            .collect::<Markup>();
+        body.push(table(l, "workspace.changes", &rows));
         if plan
             .changes
             .iter()
             .any(|c| matches!(c, Change::CreateApp { .. }))
         {
-            body.push_str(&format!("<p>{}</p>", esc(&t(l, "workspace.unpinned"))));
+            body.push(html!("<p>{}</p>", esc(&t(l, "workspace.unpinned"))));
         }
     }
     if !plan.notes.is_empty() {
-        let rows: String = plan
+        let rows: Markup = plan
             .notes
             .iter()
             .map(|n| {
-                format!(
+                html!(
                     "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\" dir=\"ltr\">{}</td></tr>",
                     esc(&n.app),
                     esc(&t(l, n.kind.label_key())),
                     esc(&n.detail)
                 )
             })
-            .collect();
-        body.push_str(&table(l, "workspace.notes", &rows));
+            .collect::<Markup>();
+        body.push(table(l, "workspace.notes", &rows));
     }
     if !plan.changes.is_empty() {
-        let inner = format!(
+        let inner = html!(
             "{}{}{}",
             hidden("file", file),
             hidden("digest", &plan.digest()),
             submit(l, "workspace.apply")
         );
-        body.push_str(&form("/workspace/apply", &cx.csrf, &inner));
+        body.push(form("/workspace/apply", &cx.csrf, &inner));
     }
     body
 }
@@ -265,12 +273,12 @@ pub async fn apply_post(
                 }),
             )
             .await;
-            let created: String = done
+            let created: Markup = done
                 .created
                 .iter()
-                .map(|n| format!("<li>{}</li>", esc(n)))
-                .collect();
-            let body = format!(
+                .map(|n| html!("<li>{}</li>", esc(n)))
+                .collect::<Markup>();
+            let body = html!(
                 "<ul><li>{}: {}</li><li>{}: {}</li><li>{}: {}</li><li>{}: {}</li></ul>{}{}",
                 esc(&t(l, "workspace.done.created")),
                 done.created.len(),
@@ -281,14 +289,14 @@ pub async fn apply_post(
                 esc(&t(l, "workspace.done.skipped")),
                 done.skipped,
                 if created.is_empty() {
-                    String::new()
+                    Markup::default()
                 } else {
-                    format!("<ul>{created}</ul>")
+                    html!("<ul>{created}</ul>", created = created)
                 },
                 if done.skipped > 0 {
                     alert(l, "workspace.done.skipped_warn")
                 } else {
-                    String::new()
+                    Markup::default()
                 },
             );
             page(l, StatusCode::OK, "workspace.done.title", &nav(&cx), &body)

@@ -6,6 +6,8 @@
 //! is stored while it runs, so a panel restart during the window picks it up again.
 //! A rollback is never watched itself, so two bad versions cannot bounce each other.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -44,14 +46,18 @@ const LOG_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---- the section on the app page -----------------------------------------------------
 
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "autorollback.title"));
     let w = match store_of::get(&st.pool, app.id).await {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("auto rollback settings of app {} unavailable: {e}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let intro = esc(&t(l, "autorollback.intro"));
@@ -61,9 +67,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         } else {
             t(l, "autorollback.state.off")
         };
-        return format!("<h2>{title}</h2><p>{intro}</p><p>{}</p>", esc(&state));
+        return html!(
+            "<h2>{title}</h2><p>{intro}</p><p>{}</p>",
+            esc(&state),
+            title = title,
+            intro = intro
+        );
     }
-    let inner = format!(
+    let inner = html!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}> {}</label></p>{}{}{}",
         if w.enabled { " checked" } else { "" },
         esc(&t(l, "autorollback.enabled")),
@@ -85,9 +96,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         ),
         submit(l, "autorollback.save"),
     );
-    format!(
+    html!(
         "<h2>{title}</h2><p>{intro}</p>{}",
-        form(&format!("/apps/{}/auto-rollback", app.id), &cx.csrf, &inner)
+        form(&format!("/apps/{}/auto-rollback", app.id), &cx.csrf, &inner),
+        title = title,
+        intro = intro
     )
 }
 

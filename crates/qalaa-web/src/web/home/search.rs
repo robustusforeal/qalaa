@@ -3,6 +3,8 @@
 //! so they can never disagree about what a role may see. Pages are the sidebar's own list;
 //! servers, apps and domains are filtered in SQL with a hard limit.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -151,14 +153,14 @@ fn limited() -> Response {
 
 /// `text` escaped, with the first match of `q` (ASCII case ignored) in `<mark>`. Lower-casing
 /// ASCII keeps every byte position, so the cut points are real character boundaries.
-fn marked(text: &str, q: &str) -> String {
+fn marked(text: &str, q: &str) -> Markup {
     let at = if q.is_empty() {
         None
     } else {
         text.to_ascii_lowercase().find(&q.to_ascii_lowercase())
     };
     match at {
-        Some(i) => format!(
+        Some(i) => html!(
             "{}<mark>{}</mark>{}",
             esc(&text[..i]),
             esc(&text[i..i + q.len()]),
@@ -168,8 +170,8 @@ fn marked(text: &str, q: &str) -> String {
     }
 }
 
-fn results_html(l: Locale, q: &str, items: &[Item]) -> String {
-    let mut body = format!(
+fn results_html(l: Locale, q: &str, items: &[Item]) -> Markup {
+    let mut body = html!(
         "<form method=\"get\" action=\"/search\" role=\"search\"><p><label>{label}<br>\
          <input type=\"search\" name=\"q\" value=\"{q}\" maxlength=\"{max}\" autofocus></label> \
          <button type=\"submit\">{go}</button></p></form>",
@@ -182,30 +184,31 @@ fn results_html(l: Locale, q: &str, items: &[Item]) -> String {
         return body;
     }
     if items.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "search.empty"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "search.empty"))));
         return body;
     }
     let mut last = "";
     for it in items {
         if it.group != last {
             if !last.is_empty() {
-                body.push_str("</ul>");
+                body.push("</ul>");
             }
-            body.push_str(&format!("<h2>{}</h2><ul>", esc(&t(l, it.group))));
+            body.push(html!("<h2>{}</h2><ul>", esc(&t(l, it.group))));
             last = it.group;
         }
         let detail = if it.detail.is_empty() {
-            String::new()
+            Markup::default()
         } else {
-            format!("<span class=\"muted qd\">{}</span>", esc(&it.detail))
+            html!("<span class=\"muted qd\">{}</span>", esc(&it.detail))
         };
-        body.push_str(&format!(
+        body.push(html!(
             "<li><a href=\"{}\"><span class=\"qn\">{}</span></a>{detail}</li>",
             esc(&it.href),
-            marked(&it.label, q)
+            marked(&it.label, q),
+            detail = detail
         ));
     }
-    body.push_str("</ul>");
+    body.push("</ul>");
     body
 }
 
@@ -387,12 +390,15 @@ mod tests {
     fn no_hits_say_nothing_found_and_a_hostile_match_stays_escaped() {
         let h = results_html(Locale::En, "zzz", &[]);
         assert!(h.contains("<p>Nothing found.</p>"));
-        assert_eq!(marked("a<b>c", "<b>"), "a<mark>&lt;b&gt;</mark>c");
-        assert_eq!(marked("abc", "x"), "abc");
-        assert_eq!(marked("abc", ""), "abc");
+        assert_eq!(
+            marked("a<b>c", "<b>"),
+            Markup::trusted("a<mark>&lt;b&gt;</mark>c")
+        );
+        assert_eq!(marked("abc", "x"), Markup::trusted("abc"));
+        assert_eq!(marked("abc", ""), Markup::trusted("abc"));
         assert_eq!(
             marked("\u{0627}\u{0628}c", "C"),
-            "\u{0627}\u{0628}<mark>c</mark>"
+            Markup::trusted("\u{0627}\u{0628}<mark>c</mark>")
         );
     }
 }

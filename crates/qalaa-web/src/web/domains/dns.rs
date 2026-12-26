@@ -2,6 +2,8 @@
 //! record of a domain when it is added or removed. The token is sealed on save and is never
 //! written back into a page, a log line or an audit row.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -124,27 +126,29 @@ async fn look_up(token: &Secret, ask: &Ask<'_>) -> Result<Found, Stop> {
 
 // ---- what the user reads -----------------------------------------------------
 
-fn note(l: Locale, key: &str) -> String {
-    format!("<p>{}</p>", esc(&t(l, key)))
+fn note(l: Locale, key: &str) -> Markup {
+    html!("<p>{}</p>", esc(&t(l, key)))
 }
 
 /// A page that says what happened to the record, with the way back to the app.
-pub fn result_page(cx: &Ctx, app: Uuid, inner: &str) -> Response {
+pub fn result_page(cx: &Ctx, app: Uuid, inner: &Markup) -> Response {
     let l = cx.locale;
-    let body = format!(
+    let body = html!(
         "{inner}<p><a href=\"/apps/{app}\">{}</a></p>",
-        esc(&t(l, "dns.back"))
+        esc(&t(l, "dns.back")),
+        inner = inner,
+        app = app
     );
     page(l, StatusCode::OK, "dns.record_title", &nav(cx), &body)
 }
 
-fn shown(kind: &str, content: &str) -> String {
-    format!("<code dir=\"ltr\">{} {}</code>", esc(kind), esc(content))
+fn shown(kind: &str, content: &str) -> Markup {
+    html!("<code dir=\"ltr\">{} {}</code>", esc(kind), esc(content))
 }
 
-fn confirm_form(cx: &Ctx, ask: &Ask<'_>, old: &Record, new: &Target) -> String {
+fn confirm_form(cx: &Ctx, ask: &Ask<'_>, old: &Record, new: &Target) -> Markup {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "{}{}{}{}{}",
         hidden("record_id", &old.id),
         hidden("kind", &old.kind),
@@ -152,7 +156,7 @@ fn confirm_form(cx: &Ctx, ask: &Ask<'_>, old: &Record, new: &Target) -> String {
         hidden("target", &new.content),
         submit_danger(l, "dns.replace"),
     );
-    format!(
+    html!(
         "{}<p>{}: {}</p><p>{}: {}</p>{}",
         note(l, "dns.exists"),
         esc(&t(l, "dns.current")),
@@ -235,28 +239,28 @@ async fn create(
 
 /// Creates the record of a new domain, or says why not. Never changes an existing one: for
 /// that the answer holds a confirmation form.
-pub async fn on_add(st: &AppState, cx: &Ctx, actor: Actor, ask: &Ask<'_>) -> String {
+pub async fn on_add(st: &AppState, cx: &Ctx, actor: Actor, ask: &Ask<'_>) -> Markup {
     let l = cx.locale;
     let done = async {
         let token = token_of(st).await?;
         let found = look_up(&token, ask).await?;
-        Ok::<String, Stop>(match found.decision {
+        Ok::<Markup, Stop>(match found.decision {
             Decision::Create => {
                 let kept = create(st, actor, ask, &token, &found.zone, &found.target).await?;
                 let mut out = note(l, "dns.created");
                 if !kept {
-                    out.push_str(&alert(l, "dns.not_remembered"));
+                    out.push(alert(l, "dns.not_remembered"));
                 }
                 out
             }
             Decision::Same => note(l, "dns.same"),
             Decision::Different(old) => confirm_form(cx, ask, &old, &found.target),
             Decision::Several(records) => {
-                let list: String = records
+                let list: Markup = records
                     .iter()
-                    .map(|r| format!("<li>{}</li>", shown(&r.kind, &r.content)))
-                    .collect();
-                format!("{}<ul>{list}</ul>", alert(l, "dns.several"))
+                    .map(|r| html!("<li>{}</li>", shown(&r.kind, &r.content)))
+                    .collect::<Markup>();
+                html!("{}<ul>{list}</ul>", alert(l, "dns.several"), list = list)
             }
         })
     }
@@ -272,7 +276,7 @@ pub async fn on_add(st: &AppState, cx: &Ctx, actor: Actor, ask: &Ask<'_>) -> Str
                 Err(s.code.as_str()),
             )
             .await;
-            format!("{}{}", alert(l, s.key), note(l, "dns.add_manually"))
+            html!("{}{}", alert(l, s.key), note(l, "dns.add_manually"))
         }
     }
 }
@@ -416,7 +420,7 @@ pub async fn on_remove(
     actor: Actor,
     ask: &Ask<'_>,
     created: &Created,
-) -> String {
+) -> Markup {
     let l = cx.locale;
     match delete(st, ask, created).await {
         Ok(key) => {
@@ -439,16 +443,16 @@ pub async fn on_remove(
                 Err(s.code.as_str()),
             )
             .await;
-            format!("{}{}", alert(l, s.key), note(l, "dns.delete_manually"))
+            html!("{}{}", alert(l, s.key), note(l, "dns.delete_manually"))
         }
     }
 }
 
 // ---- the settings page -------------------------------------------------------
 
-fn render(cx: &Ctx, status: StatusCode, notes: &str, stored: bool) -> Response {
+fn render(cx: &Ctx, status: StatusCode, notes: &Markup, stored: bool) -> Response {
     let l = cx.locale;
-    let save = format!(
+    let save = html!(
         "{}{}",
         field(
             l,
@@ -460,7 +464,7 @@ fn render(cx: &Ctx, status: StatusCode, notes: &str, stored: bool) -> Response {
         ),
         submit(l, "dns.save"),
     );
-    let mut body = format!(
+    let mut body = html!(
         "{}{notes}{}{}",
         note(l, "dns.intro"),
         note(
@@ -472,14 +476,15 @@ fn render(cx: &Ctx, status: StatusCode, notes: &str, stored: bool) -> Response {
             }
         ),
         form_l(l, "/settings/dns", &cx.csrf, &save),
+        notes = notes,
     );
     if stored {
-        body.push_str(&form(
+        body.push(form(
             "/settings/dns/check",
             &cx.csrf,
             &submit(l, "dns.check"),
         ));
-        body.push_str(&form(
+        body.push(form(
             "/settings/dns/remove",
             &cx.csrf,
             &submit_danger(l, "dns.remove"),
@@ -507,7 +512,7 @@ pub async fn get(
     } else if q.contains_key("removed") {
         note(cx.locale, "dns.removed")
     } else {
-        String::new()
+        Markup::default()
     };
     render(&cx, StatusCode::OK, &notes, stored)
 }
@@ -584,11 +589,11 @@ pub async fn check_post(State(st): State<AppState>, Extension(cx): Extension<Ctx
     let notes = match listed {
         Ok(z) if z.is_empty() => alert(l, "dns.zones_none"),
         Ok(z) => {
-            let items: String = z
+            let items: Markup = z
                 .iter()
-                .map(|z| format!("<li dir=\"ltr\">{}</li>", esc(&z.name)))
-                .collect();
-            format!("{}<ul>{items}</ul>", note(l, "dns.zones"))
+                .map(|z| html!("<li dir=\"ltr\">{}</li>", esc(&z.name)))
+                .collect::<Markup>();
+            html!("{}<ul>{items}</ul>", note(l, "dns.zones"), items = items)
         }
         Err(s) => {
             tracing::warn!("dns zone check failed: {}", s.code);

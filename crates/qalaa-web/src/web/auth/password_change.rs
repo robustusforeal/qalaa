@@ -3,6 +3,8 @@
 //! account over. A wrong password or code gives one answer and counts toward the login limiter.
 //! Success ends the user's other sessions. Neither password is ever logged or audited.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
@@ -35,13 +37,13 @@ pub struct PasswordForm {
 
 fn password_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>, note: bool) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}{}{}{}{}",
         esc(&t(l, "password_change.intro")),
         if note {
-            format!("<p>{}</p>", esc(&t(l, "password_change.done")))
+            html!("<p>{}</p>", esc(&t(l, "password_change.done")))
         } else {
-            String::new()
+            Markup::default()
         },
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         field(
@@ -256,7 +258,7 @@ fn reset_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>) -> Response
         )
     };
     let new = "required autocomplete=\"new-password\"";
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}{}{}",
         esc(&t(l, "password_reset.intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
@@ -323,7 +325,7 @@ pub async fn reset_post(
     match redeemed {
         Ok(Some(_)) => {
             st.limits.ip.refund(&ik);
-            let body = format!(
+            let body = html!(
                 "<p>{}</p><p><a href=\"/login\">{}</a></p>",
                 esc(&t(l, "password_reset.done")),
                 esc(&t(l, "error.sign_in")),

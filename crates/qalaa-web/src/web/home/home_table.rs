@@ -2,6 +2,8 @@
 //! stored samples and backups. Sorting and paging are plain links, so it works without
 //! scripts. Every word comes from a fixed list, a translation or a number; names are escaped.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::home::servers::{
     Level, Page, ServerRow, Sort, bar_width, level, paginate, since, sort_rows,
 };
@@ -36,12 +38,12 @@ impl TableQuery {
 }
 
 /// A link to the home page in this order. Only fixed words and numbers go in.
-fn href(sort: Sort, desc: bool, page: usize) -> String {
+fn href(sort: Sort, desc: bool, page: usize) -> Markup {
     if sort == Sort::Problems {
         return if page > 1 {
-            format!("/home?page={page}")
+            html!("/home?page={page}", page = page)
         } else {
-            "/home".to_owned()
+            html!("/home")
         };
     }
     let dir = if desc { "&amp;dir=desc" } else { "" };
@@ -50,66 +52,72 @@ fn href(sort: Sort, desc: bool, page: usize) -> String {
     } else {
         String::new()
     };
-    format!("/home?sort={}{dir}{pg}", sort.code())
+    Markup::trusted(format!("/home?sort={}{dir}{pg}", sort.code()))
 }
 
-fn text(l: Locale, key: &str) -> String {
+fn text(l: Locale, key: &str) -> Markup {
     esc(&t(l, key))
 }
 
-fn status(l: Locale, up: Option<bool>) -> String {
+fn status(l: Locale, up: Option<bool>) -> Markup {
     let (class, key) = match up {
         Some(true) => ("up", "home.srv.online"),
         Some(false) => ("down", "home.srv.offline"),
         None => ("unk", "home.srv.unknown"),
     };
-    format!(
+    html!(
         "<span class=\"dot dot-{class}\" aria-hidden=\"true\"></span> {}",
-        text(l, key)
+        text(l, key),
+        class = class
     )
 }
 
-fn bar(l: Locale, label_key: &str, v: Option<f64>) -> String {
+fn bar(l: Locale, label_key: &str, v: Option<f64>) -> Markup {
     let label = text(l, label_key);
     let Some(p) = v else {
-        return format!(
+        return html!(
             "<span class=\"ld\"><span class=\"ld-l\">{label}</span>\
              <span class=\"ld-n\">{}</span></span>",
-            text(l, "home.card.no_data")
+            text(l, "home.card.no_data"),
+            label = label
         );
     };
     let (class, mark) = match level(p) {
-        Level::Ok => ("", String::new()),
+        Level::Ok => ("", Markup::default()),
         Level::Warn => (
             " lv-warn",
-            format!(
+            html!(
                 "<span aria-hidden=\"true\">!</span><span class=\"sr\"> {}</span>",
                 text(l, "home.srv.level.warn")
             ),
         ),
         Level::Crit => (
             " lv-crit",
-            format!(
+            html!(
                 "<span aria-hidden=\"true\">!!</span><span class=\"sr\"> {}</span>",
                 text(l, "home.srv.level.crit")
             ),
         ),
     };
-    format!(
+    html!(
         "<span class=\"ld\"><span class=\"ld-l\">{label}</span>\
          <span class=\"bar\" aria-hidden=\"true\"><i class=\"{} w{}\"></i></span>\
          <span class=\"ld-n{class}\">{p:.0}%{mark}</span></span>",
         class.trim(),
-        bar_width(p)
+        bar_width(p),
+        label = label,
+        class = class,
+        p = p,
+        mark = mark
     )
 }
 
-fn services(l: Locale, r: &ServerRow) -> String {
+fn services(l: Locale, r: &ServerRow) -> Markup {
     if r.apps_total == 0 {
         return text(l, "home.srv.no_apps");
     }
     if r.apps_probed == 0 {
-        return format!(
+        return html!(
             "<span class=\"muted\">{}</span>",
             text(l, "home.srv.unknown")
         );
@@ -122,12 +130,12 @@ fn services(l: Locale, r: &ServerRow) -> String {
     } else {
         ""
     };
-    format!("<span{class}>{}</span>", esc(&line))
+    html!("<span{class}>{}</span>", esc(&line), class = class)
 }
 
-fn backup(l: Locale, r: &ServerRow, now: i64) -> String {
+fn backup(l: Locale, r: &ServerRow, now: i64) -> Markup {
     let Some(at) = r.last_backup else {
-        return format!("<span class=\"err\">{}</span>", text(l, "home.srv.never"));
+        return html!("<span class=\"err\">{}</span>", text(l, "home.srv.never"));
     };
     let (key, n) = since(l, now, at);
     let when = match n {
@@ -135,7 +143,7 @@ fn backup(l: Locale, r: &ServerRow, now: i64) -> String {
         None => t(l, &key),
     };
     if r.backup_overdue {
-        format!(
+        html!(
             "<span class=\"err\">{} ({})</span>",
             esc(&when),
             text(l, "home.srv.overdue")
@@ -145,12 +153,12 @@ fn backup(l: Locale, r: &ServerRow, now: i64) -> String {
     }
 }
 
-fn row_html(l: Locale, r: &ServerRow, now: i64) -> String {
-    let unknown = format!(
+fn row_html(l: Locale, r: &ServerRow, now: i64) -> Markup {
+    let unknown = html!(
         "<span class=\"muted\">{}</span>",
         text(l, "home.srv.unknown")
     );
-    format!(
+    html!(
         "<tr><td><a href=\"/servers/{}/containers\">{}</a><br>{}</td><td>{unknown}</td>\
          <td class=\"loads\">{}{}{}</td><td>{}</td><td>{unknown}</td><td>{}</td></tr>",
         r.id,
@@ -161,10 +169,11 @@ fn row_html(l: Locale, r: &ServerRow, now: i64) -> String {
         bar(l, "home.srv.disk", r.disk),
         services(l, r),
         backup(l, r, now),
+        unknown = unknown,
     )
 }
 
-fn head(l: Locale, v: View) -> String {
+fn head(l: Locale, v: View) -> Markup {
     let cols = [
         (Sort::Server, "home.srv.col.server"),
         (Sort::Where, "home.srv.col.where"),
@@ -173,7 +182,7 @@ fn head(l: Locale, v: View) -> String {
         (Sort::Updates, "home.srv.col.updates"),
         (Sort::Backup, "home.srv.col.backup"),
     ];
-    let th: String = cols
+    let th: Markup = cols
         .iter()
         .map(|(s, key)| {
             let on = v.sort == *s;
@@ -184,58 +193,63 @@ fn head(l: Locale, v: View) -> String {
             };
             // A second click on the active column flips it.
             let link = href(*s, on && !v.desc, 1);
-            format!(
+            html!(
                 "<th scope=\"col\"{aria}><a href=\"{link}\">{}{mark}</a></th>",
-                text(l, key)
+                text(l, key),
+                aria = aria,
+                link = link,
+                mark = mark
             )
         })
-        .collect();
-    format!("<thead><tr>{th}</tr></thead>")
+        .collect::<Markup>();
+    html!("<thead><tr>{th}</tr></thead>", th = th)
 }
 
-fn pager(l: Locale, v: View, p: Page) -> String {
-    let all = format!("<a href=\"/\">{}</a>", text(l, "home.srv.all"));
+fn pager(l: Locale, v: View, p: Page) -> Markup {
+    let all = html!("<a href=\"/\">{}</a>", text(l, "home.srv.all"));
     if p.pages < 2 {
-        return format!("<p class=\"pager\">{all}</p>");
+        return html!("<p class=\"pager\">{all}</p>", all = all);
     }
     let nav = |to: usize, key: &str, on: bool| {
         if on {
-            format!(
+            html!(
                 "<a href=\"{}\">{}</a>",
                 href(v.sort, v.desc, to),
                 text(l, key)
             )
         } else {
-            String::new()
+            Markup::default()
         }
     };
     let label = t(l, "home.srv.page")
         .replace("{p}", &p.number.to_string())
         .replace("{n}", &p.pages.to_string());
-    format!(
+    html!(
         "<p class=\"pager\">{} <span>{}</span> {} {all}</p>",
         nav(p.number.saturating_sub(1), "home.srv.prev", p.number > 1),
         esc(&label),
         nav(p.number + 1, "home.srv.next", p.number < p.pages),
+        all = all,
     )
 }
 
 /// The whole section. Empty when the panel has no server, the setup guide covers that.
-pub fn render(l: Locale, mut rows: Vec<ServerRow>, v: View, now: i64) -> String {
+pub fn render(l: Locale, mut rows: Vec<ServerRow>, v: View, now: i64) -> Markup {
     if rows.is_empty() {
-        return String::new();
+        return Markup::default();
     }
     sort_rows(&mut rows, v.sort, v.desc, now);
     let p = paginate(rows.len(), v.page);
-    let body: String = rows[p.start..p.end]
+    let body: Markup = rows[p.start..p.end]
         .iter()
         .map(|r| row_html(l, r, now))
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<section class=\"srv-table\"><h2>{}</h2><table>{}<tbody>{body}</tbody></table>{}</section>",
         text(l, "home.srv.title"),
         head(l, v),
-        pager(l, v, p)
+        pager(l, v, p),
+        body = body
     )
 }
 

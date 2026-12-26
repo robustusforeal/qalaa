@@ -1,6 +1,8 @@
 //! The Owner's appearance page: accent color, theme, density and panel name. The saved
 //! values are validated by `qalaa_core::appearance` and kept in memory for the page shell.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -28,23 +30,26 @@ pub async fn look_mw(State(st): State<AppState>, req: Request, next: Next) -> Re
 fn select(
     l: Locale,
     label_key: &str,
-    name: &str,
+    name: &'static str,
     chosen: &str,
-    options: &[(&str, &str)],
-) -> String {
-    let opts: String = options
+    options: &[(&'static str, &str)],
+) -> Markup {
+    let opts: Markup = options
         .iter()
         .map(|(value, key)| {
-            format!(
+            html!(
                 "<option value=\"{value}\"{sel}>{}</option>",
                 esc(&t(l, key)),
                 sel = if *value == chosen { " selected" } else { "" },
+                value = value,
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<p><label>{}<br><select name=\"{name}\">{opts}</select></label></p>",
-        esc(&t(l, label_key))
+        esc(&t(l, label_key)),
+        name = name,
+        opts = opts
     )
 }
 
@@ -55,10 +60,13 @@ struct Values<'a> {
     name: &'a str,
 }
 
-fn render(cx: &Ctx, status: StatusCode, notes: &str, v: &Values<'_>) -> Response {
+fn render(cx: &Ctx, status: StatusCode, notes: &Markup, v: &Values<'_>) -> Response {
     let l = cx.locale;
-    let name_extra = format!("maxlength=\"{NAME_MAX_CHARS}\" autocomplete=\"off\"");
-    let inner = format!(
+    let name_extra = html!(
+        "maxlength=\"{NAME_MAX_CHARS}\" autocomplete=\"off\"",
+        NAME_MAX_CHARS = NAME_MAX_CHARS
+    );
+    let inner = html!(
         "{}{}{}{}<p>{}</p>{}",
         field(
             l,
@@ -93,10 +101,11 @@ fn render(cx: &Ctx, status: StatusCode, notes: &str, v: &Values<'_>) -> Response
         esc(&t(l, "appearance.name.hint")),
         submit(l, "appearance.save"),
     );
-    let body = format!(
+    let body = html!(
         "<p>{}</p>{notes}{}",
         esc(&t(l, "appearance.intro")),
-        form("/settings/appearance", &cx.csrf, &inner)
+        form("/settings/appearance", &cx.csrf, &inner),
+        notes = notes
     );
     page(l, status, "appearance.title", &nav(cx), &body)
 }
@@ -111,9 +120,9 @@ pub async fn get(
     }
     let a = st.look.get();
     let notes = if q.contains_key("saved") {
-        format!("<p>{}</p>", esc(&t(cx.locale, "appearance.saved")))
+        html!("<p>{}</p>", esc(&t(cx.locale, "appearance.saved")))
     } else {
-        String::new()
+        Markup::default()
     };
     render(
         &cx,

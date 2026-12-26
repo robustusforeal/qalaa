@@ -1,5 +1,7 @@
 //! Small line charts as inline SVG, drawn on the server. No script and no chart library.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::i18n::{Locale, t};
 
 use crate::web::html::esc;
@@ -43,9 +45,9 @@ fn describe(l: Locale, name: &str, values: &[f64], top: f64) -> String {
 /// `values` are drawn left to right against 0..`top` (values outside are clamped).
 /// `label` is the metric name; the screen reader text adds the newest value and the range.
 /// Fewer than two points draw a dash.
-pub fn sparkline(l: Locale, values: &[f64], top: f64, label: &str) -> String {
+pub fn sparkline(l: Locale, values: &[f64], top: f64, label: &str) -> Markup {
     if values.len() < 2 || !top.is_finite() || top <= 0.0 {
-        return "-".to_owned();
+        return html!("-");
     }
     let label = describe(l, label, values, top);
     let step = values.len().div_ceil(MAX_POINTS);
@@ -69,12 +71,14 @@ pub fn sparkline(l: Locale, values: &[f64], top: f64, label: &str) -> String {
             format!("{x:.1},{y:.1}")
         })
         .collect();
-    format!(
+    html!(
         "<svg role=\"img\" aria-label=\"{}\" width=\"{WIDTH}\" height=\"{HEIGHT}\" \
          viewBox=\"0 0 {WIDTH} {HEIGHT}\"><polyline fill=\"none\" stroke=\"currentColor\" \
          stroke-width=\"1.5\" points=\"{}\"/></svg>",
         esc(&label),
-        points.join(" ")
+        esc(&points.join(" ")),
+        WIDTH = WIDTH,
+        HEIGHT = HEIGHT
     )
 }
 
@@ -86,10 +90,13 @@ mod tests {
 
     #[test]
     fn too_few_points_draw_a_dash() {
-        assert_eq!(sparkline(EN, &[], 100.0, "x"), "-");
-        assert_eq!(sparkline(EN, &[5.0], 100.0, "x"), "-");
-        assert_eq!(sparkline(EN, &[1.0, 2.0], 0.0, "x"), "-");
-        assert_eq!(sparkline(EN, &[1.0, 2.0], f64::NAN, "x"), "-");
+        assert_eq!(sparkline(EN, &[], 100.0, "x"), Markup::trusted("-"));
+        assert_eq!(sparkline(EN, &[5.0], 100.0, "x"), Markup::trusted("-"));
+        assert_eq!(sparkline(EN, &[1.0, 2.0], 0.0, "x"), Markup::trusted("-"));
+        assert_eq!(
+            sparkline(EN, &[1.0, 2.0], f64::NAN, "x"),
+            Markup::trusted("-")
+        );
     }
 
     #[test]
