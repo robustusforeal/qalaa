@@ -26,6 +26,7 @@ The version in `Cargo.toml` is `0.1.0-alpha.2`; it is not tagged yet.
 
 ### Changed
 
+- The restricted database role has narrower rights on the audit export records; installs that already use it are updated at start.
 - The panel limits how long a client may take to send a request, how many connections are open at once and how many passwords are hashed at once. Command output read from a server is capped.
 - Creating a permanent token or downloading a backup asks you to confirm your identity.
 - Destructive one-click actions ask for confirmation.

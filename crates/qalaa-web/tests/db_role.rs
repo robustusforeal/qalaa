@@ -11,6 +11,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const SCRIPT: &str = include_str!("../../../docs/sql/restricted-role.sql");
+const NARROW: &str = include_str!("../../qalaa-core/migrations/0073_audit_export_grants.sql");
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
@@ -66,7 +67,42 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
         .execute(&restricted)
         .await
         .expect("the one delete path");
+    // The panel's own two writes to the export records. Ids far past any real row, and
+    // removed again below: the table is shared with other tests.
+    let last: i64 = 9_000_000_000 + i64::from(std::process::id());
+    let export = qalaa_core::backups::NewExport {
+        first_id: last,
+        last_id: last,
+        rows: 1,
+        object_key: "role-check",
+        file_sha256: &"a".repeat(64),
+        prev_sha256: &"0".repeat(64),
+        stored_size: 1,
+        stored_sha256: &"b".repeat(64),
+    };
+    let id = qalaa_core::backups::record_export(&restricted, &export)
+        .await
+        .expect("records an export");
+    qalaa_core::backups::mark_export_verified(&restricted, id)
+        .await
+        .expect("marks it verified");
+
+    // An install where an older script gave the role everything is narrowed by the migration.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT INSERT, UPDATE, DELETE ON audit_exports TO {role}"
+    )))
+    .execute(&owner)
+    .await
+    .expect("the old grant");
+    sqlx::raw_sql(NARROW)
+        .execute(&owner)
+        .await
+        .expect("the migration runs again");
+
     for refused in [
+        "UPDATE audit_exports SET last_id = last_id",
+        "DELETE FROM audit_exports",
+        "INSERT INTO audit_exports (verified_at) VALUES (now())",
         "UPDATE audit_log SET action = 'x'",
         "DELETE FROM audit_log",
         "TRUNCATE audit_log",
@@ -86,6 +122,11 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
     }
 
     restricted.close().await;
+    sqlx::query("DELETE FROM audit_exports WHERE id = $1")
+        .bind(id)
+        .execute(&owner)
+        .await
+        .expect("removes the test export");
     for cleanup in [format!("DROP OWNED BY {role}"), format!("DROP ROLE {role}")] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup))
             .execute(&owner)

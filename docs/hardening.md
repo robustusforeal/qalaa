@@ -34,7 +34,9 @@ The trigger on `audit_log` rejects changes, but the owner of the table can drop 
 2. Edit the password in [`sql/restricted-role.sql`](sql/restricted-role.sql) and run it as that owner: `psql "$OWNER_URL" -f restricted-role.sql`.
 3. Put the owner URL in `QALAA_MIGRATE_DATABASE_URL_FILE` and the `qalaa_app` URL in `QALAA_DATABASE_URL_FILE`, then restart.
 
-The panel process can read both files, so this protects against SQL run through the panel's connection, not against someone who controls the panel host. A test runs the SQL file and checks that the role cannot change audit rows or drop the trigger.
+If you ran the script with an earlier version, the upgrade narrows that role's rights on the export records by itself.
+
+The panel process can read both files, so this protects against SQL run through the panel's connection, not against someone who controls the panel host. A test runs the SQL file and checks that the role cannot change audit rows, rewrite export records or drop the trigger.
 
 ## Managed servers
 

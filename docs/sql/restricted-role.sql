@@ -14,4 +14,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE O
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO qalaa_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM qalaa_app;
 REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM qalaa_app;
+-- An export record is written once, then only marked verified.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_exports FROM qalaa_app;
+GRANT INSERT (first_id, last_id, row_count, object_key, file_sha256, prev_sha256, stored_size, stored_sha256),
+      UPDATE (verified_at) ON audit_exports TO qalaa_app;
 GRANT EXECUTE ON FUNCTION audit_prune_exported(integer) TO qalaa_app;
