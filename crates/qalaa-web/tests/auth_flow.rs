@@ -1929,7 +1929,7 @@ async fn a_company_sign_in_runs_from_callback_to_session() {
         let r = c
             .get(&format!("/login/oidc/callback?code=abc&state={state}"))
             .await;
-        let signed_in = c.jar.contains_key("qalaa_session");
+        let signed_in = c.jar.contains_key("__Host-qalaa_session");
         assert_eq!(signed_in, refusal.is_none(), "{email}: {}", r.status);
         let detail: String = sqlx::query_scalar(
             "SELECT detail::text FROM audit_log WHERE action LIKE 'login.%' ORDER BY id DESC LIMIT 1",
