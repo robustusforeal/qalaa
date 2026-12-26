@@ -4,7 +4,7 @@
 //! entered: it travels in the confirm form, sealed to this user and session, so the old one
 //! keeps working until then.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
 
 use axum::Form;
 use axum::extract::{Extension, State};
@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::{password, totp};
-use qalaa_core::backup::sigv4::hex;
+use qalaa_core::digest::hex;
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, NewFactor};
 use serde::Deserialize;
@@ -29,10 +29,9 @@ use super::state::AppState;
 /// How long a shown, not yet confirmed authenticator stays usable.
 const PENDING_SECS: u64 = 600;
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+/// The clock as the pending secret stores it.
+fn unix_secs() -> u64 {
+    u64::try_from(now_secs()).unwrap_or(0)
 }
 
 /// Binds a pending secret to the user and the session that proved who they are.
@@ -46,7 +45,7 @@ fn aad(a: &Authed) -> Vec<u8> {
 }
 
 fn seal_pending(st: &AppState, a: &Authed, secret: &[u8]) -> Option<String> {
-    let expires = (now_secs() + PENDING_SECS).to_be_bytes();
+    let expires = (unix_secs() + PENDING_SECS).to_be_bytes();
     let plain = [expires.as_slice(), secret].concat();
     st.vault.seal(&plain, &aad(a)).ok().map(|s| hex(&s))
 }
@@ -58,7 +57,7 @@ fn open_pending(st: &AppState, a: &Authed, pending: &str) -> Option<Vec<u8>> {
         .collect::<Option<Vec<u8>>>()?;
     let plain = st.vault.open(&sealed, &aad(a)).ok()?;
     let (expires, secret) = plain.split_first_chunk::<8>()?;
-    (now_secs() < u64::from_be_bytes(*expires)).then(|| secret.to_vec())
+    (unix_secs() < u64::from_be_bytes(*expires)).then(|| secret.to_vec())
 }
 
 async fn settings_page(

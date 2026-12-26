@@ -22,7 +22,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Authed;
 use super::ctx::Ctx;
@@ -32,6 +31,7 @@ use super::monitoring::utc_text;
 use super::restore::{name_matches, owner_gate};
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 const REACH_TIMEOUT: Duration = Duration::from_secs(10);
 const PAST_SHOWN: i64 = 5;

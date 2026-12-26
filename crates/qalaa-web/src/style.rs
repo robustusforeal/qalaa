@@ -190,6 +190,7 @@ gap:var(--sp-2);padding-block:var(--spb-2);border-block-end:1px solid var(--bord
 .ld-n{min-inline-size:3rem}\
 .bar{display:inline-block;inline-size:4rem;block-size:.5rem;border-radius:.25rem;background:var(--border);overflow:hidden}\
 .bar i{display:block;block-size:100%;background:var(--accent)}\
+.qr{max-width:14rem;background:#fff;padding:var(--sp-2)}.chart{max-width:640px}\
 .bar i.lv-warn,.ld-n.lv-warn{background:var(--warn)}.bar i.lv-crit,.ld-n.lv-crit{background:var(--danger)}\
 .ld-n.lv-warn{background:none;color:var(--warn);font-weight:600}.ld-n.lv-crit{background:none;color:var(--danger);font-weight:700}\
 .pager{display:flex;flex-wrap:wrap;gap:var(--sp-3)}\
@@ -256,7 +257,14 @@ a{color:var(--link)}\
 
 /// The whole stylesheet for the chosen appearance.
 pub fn stylesheet(a: &Appearance) -> String {
-    format!("{}{BASE}{RULES}", root_block(a))
+    format!("{}{BASE}{RULES}{}", root_block(a), bar_widths())
+}
+
+/// One class per whole percent for the load bars: the page policy refuses `style=`.
+fn bar_widths() -> String {
+    (0..=100)
+        .map(|p| format!(".bar i.w{p}{{inline-size:{p}%}}"))
+        .collect()
 }
 
 /// The stylesheet of the public status page, built from the same token block.

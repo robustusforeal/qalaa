@@ -4,7 +4,8 @@
 //! can be sent again from the page. The address is checked before every attempt (public
 //! addresses only, https only), exactly as for the alert webhook.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
+use std::time::Duration;
 
 use axum::Form;
 use axum::extract::{Extension, Path, State};
@@ -30,12 +31,6 @@ use super::monitoring::utc_text;
 use super::state::AppState;
 
 const HISTORY_ROWS: i64 = 50;
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// The webhook event an audit row stands for, if any.
 pub fn event_for(action: &str, outcome: Outcome) -> Option<&'static str> {

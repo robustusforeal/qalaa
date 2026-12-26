@@ -275,6 +275,8 @@ To check the setup, open a log page and press **Follow**, then make the app writ
 - Script install: run the installer again (`sudo QALAA_VERSION=v0.2.0 sh install.sh`, or without the variable for the latest release). The panel restarts. Migrations run at start and only move forward, so **take a database backup first** and read the release notes.
 - Docker: pull the new tag, stop and remove the container, run it again with the same secret files.
 
+After an upgrade that renames the session cookie to `__Host-qalaa_session`, every user signs in again once.
+
 There is no automatic downgrade. To go back, restore the database backup and install the older version.
 
 ## Recover a locked-out account
@@ -292,15 +294,15 @@ docker exec qalaa qalaa-web reset-2fa --user NAME
 
 It needs `QALAA_DATABASE_URL` (or the `_FILE` variant) in its environment, as above. The env file stays root-only (mode 600). For that user it:
 
-1. Clears the second factor and deletes the recovery codes and every session. The password, role and history are kept.
+1. Clears the second factor and deletes the recovery codes and every session, and revokes the user's API tokens. The password, role and history are kept.
 2. Writes a system audit row (`user.2fa_reset`) in the same transaction, so a reset that cannot be recorded does not happen and the command reports an error. The token is never written to the log.
 3. Prints a one-time recovery token. Hand it to the user over a channel you trust.
 
-The user opens `/recover` on the panel, enters the token, and sets up the authenticator app again. That page only starts the same enrol session the setup token and an invite start, so a password alone still cannot choose a second factor. The token works once, expires after one hour, and a new run replaces an older token. Using it is also written to the audit log.
+The user opens `/recover` on the panel, enters the token and their password, and sets up the authenticator app again. An account that only signs in through the company provider has no password and uses the token alone, so treat that token like a password. That page only starts the same enrol session the setup token and an invite start, so neither a password alone nor, for an account with a password, a token alone can choose a second factor. The token works once, expires after one hour, and a new run replaces an older token. Using it is also written to the audit log.
 
 ### Reset another user's second factor from the panel
 
-An Owner can do the same for any Admin or Viewer on the Users page ("Reset two-factor"). It asks the Owner to confirm with a password or code first (valid for five minutes, as for the terminal), clears the factor, recovery codes and sessions of that user, and shows the one-time token once. The user enters it on `/recover`. The audit row `user.2fa_reset` names the Owner and the target user. The Owner account is refused here, including your own: for an Owner use the host command above.
+An Owner can do the same for any Admin or Viewer on the Users page ("Reset two-factor"). It asks the Owner to confirm with a password or code first (valid for five minutes, as for the terminal), clears the factor, recovery codes and sessions of that user, revokes their API tokens, and shows the one-time token once. The user enters it on `/recover`. The audit row `user.2fa_reset` names the Owner and the target user. The Owner account is refused here, including your own: for an Owner use the host command above.
 
 ### Disable a user
 

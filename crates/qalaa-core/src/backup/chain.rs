@@ -9,7 +9,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 
-use super::sigv4::sha256_hex;
+use crate::digest::sha256_hex;
 
 /// The "previous hash" of the first file.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

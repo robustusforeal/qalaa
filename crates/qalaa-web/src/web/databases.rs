@@ -29,7 +29,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::backups::lost_backups;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
@@ -40,6 +39,7 @@ use super::html::{
 use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::backups::keep_records;
+use qalaa_core::clock::now_secs;
 
 /// How long creation waits for the engine to accept connections.
 const READY_ATTEMPTS: u32 = 45;

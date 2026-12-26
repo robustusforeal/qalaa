@@ -30,7 +30,7 @@ The release build starts each archive once with `qalaa --help` before it keeps i
 | `QALAA_TOKEN` | an API token (`qlk_...`), see [Tokens](api.md#tokens) |
 | `qalaa login` | saves both in a file, for later runs |
 
-The environment wins over the saved file. In CI set the two variables and skip `login`.
+The environment wins over the saved file, with one exception: the saved token is sent only to the address it was saved for. If `QALAA_URL` names another address and `QALAA_TOKEN` is not set, the command stops with exit code 1. In CI set the two variables and skip `login`.
 
 ```sh
 printf '%s' "$TOKEN" | qalaa login --url https://panel.example.com

@@ -1,6 +1,7 @@
 //! The monitoring pages: the overview with live values and sparklines, the rules editor
 //! and the alert history. Everyone signed in reads; the Owner and Admin change rules.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -463,9 +464,7 @@ pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<C
         .collect();
 
     let mut body = links(l);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let now = now_secs();
     if st.monitor_age(now).is_some_and(|age| age > STALLED_SECS) {
         body.push_str(&format!(
             "<p role=\"alert\" class=\"err\">{}</p>",

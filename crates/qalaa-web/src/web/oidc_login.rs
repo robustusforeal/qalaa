@@ -2,8 +2,9 @@
 //! flow is the authorization code flow with PKCE (S256), `state` and `nonce`. A verified
 //! login creates the same session as a password plus second factor login; see docs/oidc.md.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -30,12 +31,6 @@ use super::state::{AppState, OidcFake};
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
 const CALLBACK: &str = "/login/oidc/callback";
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// Lax, because the provider sends the browser back with a cross-site navigation, which a
 /// Strict cookie would not survive. Scoped to the login path and gone after ten minutes.
@@ -243,39 +238,12 @@ async fn resolve_user(
             tracing::error!("oidc user lookup failed: {e}");
             "database_error"
         })?;
-    match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
-        Decision::Refuse(why) => Err(why.code()),
-        Decision::SignIn(uid) => {
-            let old = existing.map_or(Role::Viewer, |Existing { role, .. }| role);
-            let rules = login.stored.rules();
-            // With no group rules there is nothing to stay in step with, and a group list cut
-            // at the limit may be missing the group that decides.
-            if !login.stored.sync_roles || rules.groups.is_empty() || id.groups.len() >= MAX_GROUPS
-            {
-                return Ok((uid, old));
-            }
-            let want = resolve_role(&rules, &id.groups);
-            // API tokens follow their owner's role.
-            let synced = sync_role(&st.pool, uid, &id.email, want, actions::ROLE_CHANGE)
-                .await
-                .map_err(|e| {
-                    tracing::error!("oidc role update failed: {e}");
-                    "database_error"
-                })?;
-            let Some((role, previous)) = synced else {
-                return Ok((uid, old));
-            };
-            if let Some(previous) = previous {
-                outgoing::emit_for_audit(
-                    st,
-                    actions::ROLE_CHANGE,
-                    &format!("user:{uid}"),
-                    Outcome::Success,
-                    serde_json::json!({ "from": previous.as_str(), "role": role.as_str(), "source": "oidc" }),
-                );
-            }
-            Ok((uid, role))
-        }
+    let user = match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
+        Decision::Refuse(why) => return Err(why.code()),
+        Decision::SignIn(uid) => (
+            uid,
+            existing.map_or(Role::Viewer, |Existing { role, .. }| role),
+        ),
         Decision::Create(role) => {
             let created = store::create_user(&st.pool, &id.email, role)
                 .await
@@ -293,9 +261,56 @@ async fn resolve_user(
                 serde_json::json!({ "role": role.as_str(), "account": id.email }),
             )
             .await;
-            Ok((uid, role))
+            (uid, role)
         }
+    };
+    let linked = store::link_subject(&st.pool, user.0, &login.stored.issuer, &id.subject)
+        .await
+        .map_err(|e| {
+            tracing::error!("oidc subject link failed: {e}");
+            "database_error"
+        })?;
+    if !linked {
+        return Err("subject_mismatch");
     }
+    // Only after the subject is known to be this account's, so a refused sign-in changes no role.
+    Ok((user.0, synced_role(st, login, id, user).await?))
+}
+
+/// The user's role after keeping it in step with the provider's groups, when that is on.
+async fn synced_role(
+    st: &AppState,
+    login: &Login,
+    id: &Identity,
+    (uid, old): (uuid::Uuid, Role),
+) -> Result<Role, &'static str> {
+    let rules = login.stored.rules();
+    // With no group rules there is nothing to stay in step with, and a group list cut at the
+    // limit may be missing the group that decides.
+    if !login.stored.sync_roles || rules.groups.is_empty() || id.groups.len() >= MAX_GROUPS {
+        return Ok(old);
+    }
+    let want = resolve_role(&rules, &id.groups);
+    // API tokens follow their owner's role.
+    let synced = sync_role(&st.pool, uid, &id.email, want, actions::ROLE_CHANGE)
+        .await
+        .map_err(|e| {
+            tracing::error!("oidc role update failed: {e}");
+            "database_error"
+        })?;
+    let Some((role, previous)) = synced else {
+        return Ok(old);
+    };
+    if let Some(previous) = previous {
+        outgoing::emit_for_audit(
+            st,
+            actions::ROLE_CHANGE,
+            &format!("user:{uid}"),
+            Outcome::Success,
+            serde_json::json!({ "from": previous.as_str(), "role": role.as_str(), "source": "oidc" }),
+        );
+    }
+    Ok(role)
 }
 
 /// GET /login/oidc/callback: checks everything, then starts the session.

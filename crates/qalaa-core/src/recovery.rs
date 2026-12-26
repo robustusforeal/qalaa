@@ -6,6 +6,7 @@
 use uuid::Uuid;
 
 use crate::backup::spec::Kind;
+use crate::clock::{civil_from_days, days_from_civil};
 
 /// A succeeded backup that could be restored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +199,12 @@ pub fn parse_point(text: &str, now: i64) -> Result<i64, &'static str> {
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || min > 59 {
         return Err(BAD);
     }
-    let secs = days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60;
+    let day = days_from_civil(
+        y,
+        u32::try_from(m).map_err(|_| BAD)?,
+        u32::try_from(d).map_err(|_| BAD)?,
+    );
+    let secs = day * 86_400 + h * 3600 + min * 60;
     // A day that does not exist (31 February) rolls over: refuse it by converting back.
     if civil_day(secs) != (y, m, d) || secs > now {
         return Err(BAD);
@@ -206,27 +212,9 @@ pub fn parse_point(text: &str, now: i64) -> Result<i64, &'static str> {
     Ok(secs)
 }
 
-/// Howard Hinnant's days-from-civil.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 fn civil_day(secs: i64) -> (i64, i64, i64) {
-    let z = secs.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    (y, i64::from(m), i64::from(d))
 }
 
 // ---- the checklist -----------------------------------------------------------------
@@ -412,13 +400,6 @@ mod tests {
         assert_eq!(civil_day(1_735_689_600), (2025, 1, 1));
         assert_eq!(civil_day(1_735_689_601), (2025, 1, 1));
         assert_eq!(civil_day(-1), (1969, 12, 31));
-    }
-
-    #[test]
-    fn days_from_civil_inverts_civil_day_at_the_edges() {
-        assert_eq!(days_from_civil(2000, 2, 29), 11_016);
-        assert_eq!(days_from_civil(2100, 3, 1), 47_541);
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
     }
 
     fn cand(n: u8, at: i64) -> Candidate {

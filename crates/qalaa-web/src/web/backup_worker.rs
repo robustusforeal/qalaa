@@ -4,8 +4,9 @@
 //! job with `UPDATE ... WHERE status = 'due' ... SKIP LOCKED`, and a target never has two
 //! jobs at once (unique index). Qalaa runs as one instance, so the tick lives in-process.
 
+use qalaa_core::clock::now_secs;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use qalaa_core::audit::Outcome;
 use qalaa_core::backup::job::{self, BackupRequest, Failed, StoredBackup};
@@ -29,12 +30,6 @@ const TICK: Duration = Duration::from_secs(60);
 /// Backups and drills that run at once, across targets.
 const SLOTS: usize = 2;
 const DAY: i64 = 86_400;
-
-pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// Marks jobs a stopped panel left running as failed, then starts the worker.
 pub async fn start(st: AppState) -> Result<(), sqlx::Error> {

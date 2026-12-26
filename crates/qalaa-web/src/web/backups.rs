@@ -27,7 +27,6 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
@@ -37,6 +36,7 @@ use super::html::{
 };
 use super::s3::S3Store;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 const LIST_BACKUPS: i64 = 30;
 const LIST_DRILLS: i64 = 20;

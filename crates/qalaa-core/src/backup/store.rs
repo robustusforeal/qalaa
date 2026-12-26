@@ -7,9 +7,9 @@ use std::future::Future;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
-use super::sigv4::hex;
 use super::stream::{Decryptor, Encryptor, StreamError};
 use crate::auth::crypto::SecretBox;
+use crate::digest::hex;
 
 /// S3 multipart parts must be at least 5 MiB, except the last one.
 pub const PART_SIZE: usize = 8 * 1024 * 1024;
@@ -383,7 +383,7 @@ mod tests {
         let up = s.complete().await.unwrap();
         let stored = store.objects.lock().unwrap()["big"].clone();
         assert_eq!(stored.len() as u64, up.size);
-        assert_eq!(super::super::sigv4::sha256_hex(&stored), up.sha256);
+        assert_eq!(crate::digest::sha256_hex(&stored), up.sha256);
         assert!(store.locks.lock().unwrap().contains(&Some(99)));
         // the bucket never holds the plaintext
         assert!(!stored.windows(64).any(|w| w == &plain[1000..1064]));

@@ -8,19 +8,19 @@
 use qalaa_core::audit::Outcome;
 use qalaa_core::backup::chain::{self, GENESIS};
 use qalaa_core::backup::job::Failed;
-use qalaa_core::backup::sigv4::sha256_hex;
 use qalaa_core::backup::store::{UploadSession, download_decrypted};
 use qalaa_core::backups::{
     self, ExportRow, NewExport, StorageConfig, audit_context, audit_object_key,
 };
+use qalaa_core::digest::sha256_hex;
 use tokio::sync::mpsc;
 
 use super::actions;
 use super::alerts::{self, FailureAlert, Kind};
-use super::backup_worker::now_secs;
 use super::common::audit;
 use super::s3::S3Store;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 /// A row younger than this is left for the next run: it may belong to a transaction that
 /// started before a later row but has not committed yet.

@@ -166,12 +166,6 @@ fn security_headers(h: &mut HeaderMap, content_type: &'static str) {
         header::STRICT_TRANSPORT_SECURITY,
         HeaderValue::from_static("max-age=31536000"),
     );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        ),
-    );
 }
 
 /// `/status/<slug>` is the page and `/status/<slug>.json` is the same data as JSON. Both
@@ -184,7 +178,7 @@ pub async fn public_get(
     headers: HeaderMap,
 ) -> Response {
     let ip = pick_ip(
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
+        &headers,
         peer.map(|Extension(ConnectInfo(a))| a.ip()),
         st.cfg.trust_proxy,
     );
@@ -220,8 +214,10 @@ pub async fn public_get(
     } else {
         (render_public(l, &data), "text/html; charset=utf-8")
     };
+    let csp = super::html::page_csp(&body, "", "'none'");
     let mut r = (StatusCode::OK, body).into_response();
     security_headers(r.headers_mut(), content_type);
+    r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
     r
 }
 

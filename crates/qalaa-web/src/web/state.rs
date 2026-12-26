@@ -315,7 +315,10 @@ pub struct AppState {
     pub oidc_fake: Option<OidcFake>,
     pub pool: PgPool,
     pub vault: Arc<SecretBox>,
+    /// Counts per account and client network, so one client cannot lock out another.
     pub account_limiter: Arc<FailureLimiter>,
+    /// Counts per account over all networks: the bound on parallel guessing.
+    pub account_ceiling: Arc<FailureLimiter>,
     pub ip_limiter: Arc<FailureLimiter>,
     pub cfg: Arc<Config>,
     pub proxy_locks: Arc<ProxyLocks>,
@@ -369,6 +372,7 @@ impl AppState {
             pool,
             vault: Arc::new(vault),
             account_limiter: Arc::new(FailureLimiter::new(5, window)),
+            account_ceiling: Arc::new(FailureLimiter::new(50, window)),
             ip_limiter: Arc::new(FailureLimiter::new(20, window)),
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),

@@ -74,7 +74,7 @@ async fn csrf_rejects_a_post_without_a_token() {
 async fn csrf_rejects_a_wrong_token_even_with_the_cookie() {
     let req = Request::post("/login")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header(header::COOKIE, "qalaa_csrf=right-token")
+        .header(header::COOKIE, "__Host-qalaa_csrf=right-token")
         .body(Body::from("username=a&password=b&csrf=wrong-token"))
         .unwrap();
     assert_eq!(status(app(state()), req).await, StatusCode::FORBIDDEN);
@@ -86,7 +86,7 @@ async fn cross_origin_post_is_rejected_before_anything_else() {
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(header::HOST, "panel.example")
         .header(header::ORIGIN, "https://evil.example")
-        .header(header::COOKIE, "qalaa_csrf=tok")
+        .header(header::COOKIE, "__Host-qalaa_csrf=tok")
         .body(Body::from("csrf=tok"))
         .unwrap();
     assert_eq!(status(app(state()), req).await, StatusCode::FORBIDDEN);
@@ -210,7 +210,7 @@ async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
             (
                 "wrong token",
                 form(path)
-                    .header(header::COOKIE, "qalaa_csrf=right-token")
+                    .header(header::COOKIE, "__Host-qalaa_csrf=right-token")
                     .body(Body::from("csrf=wrong-token"))
                     .unwrap(),
             ),
@@ -219,7 +219,7 @@ async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
                 form(path)
                     .header(header::HOST, "panel.example")
                     .header(header::ORIGIN, "https://evil.example")
-                    .header(header::COOKIE, "qalaa_csrf=tok")
+                    .header(header::COOKIE, "__Host-qalaa_csrf=tok")
                     .body(Body::from("csrf=tok"))
                     .unwrap(),
             ),
@@ -447,7 +447,7 @@ async fn only_the_paste_routes_take_a_form_larger_than_64_kib_and_only_up_to_the
     let big = |path: String, encoded_bytes: usize| {
         Request::post(path)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::COOKIE, "qalaa_csrf=tok")
+            .header(header::COOKIE, "__Host-qalaa_csrf=tok")
             .body(Body::from(format!(
                 "csrf=tok&text={}",
                 "%26".repeat(encoded_bytes / 3)
