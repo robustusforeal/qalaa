@@ -271,7 +271,8 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://nobody@127.0.0.1:1/none")
             .unwrap();
-        let vault = SecretBox::from_key_bytes(&[7; 32]).unwrap();
+        let key = [Uuid::new_v4(), Uuid::new_v4()].map(|u| u.into_bytes());
+        let vault = SecretBox::from_key_bytes(key.as_flattened()).unwrap();
         AppState::new(pool, vault, cfg)
     }
 
