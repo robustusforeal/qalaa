@@ -4,6 +4,7 @@ description = "Plain SSH client used to drive Docker on managed servers, with ho
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]

@@ -4,6 +4,7 @@ description = "qalaa: command line tool for the Qalaa /api/v1 (apps, deploy, rol
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]

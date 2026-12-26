@@ -58,6 +58,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
 
+      - name: CHANGELOG.md has a section for this version
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: sh scripts/release-notes.sh "$VERSION"
+
       - name: Tag commit is on main and CI is green
         if: github.event_name == 'push'
         env:
@@ -98,8 +104,7 @@ jobs:
           set -eu
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libssl-dev pkg-config cmake
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
 
       - name: Build
@@ -159,8 +164,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
 
       - name: Build
@@ -212,8 +216,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -eu
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           cargo install cargo-cyclonedx --locked --version 0.5.10
           cargo cyclonedx --format json --spec-version 1.5
           mkdir sbom
@@ -389,6 +392,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      # First, because checkout empties the workspace. Only the changelog is read.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
@@ -437,7 +445,11 @@ jobs:
           set -eu
           flag=""
           [ "$PRERELEASE" = "true" ] && flag="--prerelease"
+          notes="$RUNNER_TEMP/notes.md"
+          sh scripts/release-notes.sh "${TAG#v}" > "$notes"
+          printf '\nImages: %s:%s and %s-proxy:%s. Verify the downloads with docs/release.md.\n' \
+            "$IMAGE" "${TAG#v}" "$IMAGE" "${TAG#v}" >> "$notes"
           # shellcheck disable=SC2086
           gh release create "$TAG" release/* $flag \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Qalaa $TAG" --generate-notes \
-            --notes "Images: ${IMAGE}:${TAG#v} and ${IMAGE}-proxy:${TAG#v}. Verify the downloads with docs/release.md."
+            --notes-file "$notes"

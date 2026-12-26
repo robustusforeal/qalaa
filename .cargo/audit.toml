@@ -10,7 +10,7 @@ ignore = [
     "RUSTSEC-2024-0436",
     # chrono: unmaintained notice. Pulled in by pingora-core (qalaa-proxy). Remove when pingora moves on.
     "RUSTSEC-2026-0543",
-    # unsafe-libyaml: unmaintained notice. Pulled in by serde_yaml, itself used by pingora-core.
+    # unsafe-libyaml: unmaintained notice. Pulled in by serde_yaml, itself used by pingora-core (qalaa-proxy).
     "RUSTSEC-2024-0449",
     # zbus_names, zvariant, zvariant_derive: unmaintained notices. Pulled in by zbus through
     # secret-service, a keyring backend that only the optional qalaa-cli `keychain` feature

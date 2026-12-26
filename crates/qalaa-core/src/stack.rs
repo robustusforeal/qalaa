@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_yaml::{Mapping, Value};
+use yaml_serde::{Mapping, Value};
 
 use crate::limits::within_size;
 use crate::volumes::parse_mount_path;
@@ -228,7 +228,7 @@ fn parse(text: &str) -> Result<Mapping, Refusal> {
         ));
     };
     let mut v: Value =
-        serde_yaml::from_slice(data).map_err(|e| no("stack.refused.yaml", e.to_string()))?;
+        yaml_serde::from_slice(data).map_err(|e| no("stack.refused.yaml", e.to_string()))?;
     // Anchors with `<<` are common in compose files: resolve them before checking.
     v.apply_merge()
         .map_err(|e| no("stack.refused.yaml", e.to_string()))?;
@@ -684,7 +684,7 @@ pub fn check(text: &str, app: &str) -> Result<Checked, Refusal> {
         }
         out.insert(s("volumes"), Value::Mapping(v));
     }
-    let yaml = serde_yaml::to_string(&Value::Mapping(out))
+    let yaml = yaml_serde::to_string(&Value::Mapping(out))
         .map_err(|e| no("stack.refused.yaml", e.to_string()))?;
     Ok(Checked {
         yaml,
@@ -697,8 +697,8 @@ pub fn check(text: &str, app: &str) -> Result<Checked, Refusal> {
 /// (`qalaa`); no other service is reachable from outside its own stack.
 pub fn render(text: &str, app: &str, routed: &BTreeSet<String>) -> Result<String, Refusal> {
     let checked = check(text, app)?;
-    let yaml_err = |e: serde_yaml::Error| no("stack.refused.yaml", e.to_string());
-    let mut top: Mapping = serde_yaml::from_str(&checked.yaml).map_err(yaml_err)?;
+    let yaml_err = |e: yaml_serde::Error| no("stack.refused.yaml", e.to_string());
+    let mut top: Mapping = yaml_serde::from_str(&checked.yaml).map_err(yaml_err)?;
     let mut any = false;
     if let Some(services) = top.get_mut("services").and_then(Value::as_mapping_mut) {
         for (k, v) in services.iter_mut() {
@@ -730,7 +730,7 @@ pub fn render(text: &str, app: &str, routed: &BTreeSet<String>) -> Result<String
         nets.insert(s("qalaa"), Value::Mapping(ext));
         top.insert(s("networks"), Value::Mapping(nets));
     }
-    serde_yaml::to_string(&top).map_err(yaml_err)
+    yaml_serde::to_string(&top).map_err(yaml_err)
 }
 
 #[cfg(test)]
@@ -1019,6 +1019,27 @@ volumes:
     }
 
     #[test]
+    fn a_repeated_key_is_refused_so_it_cannot_override_a_checked_value() {
+        for text in [
+            "services:\n  web:\n    image: nginx\n    image: other\n",
+            "services:\n  web: {image: nginx}\n  web: {image: other}\n",
+            "services: {web: {image: nginx}}\nservices: {web: {image: other}}\n",
+        ] {
+            assert_eq!(refused(text).key, "stack.refused.yaml", "{text}");
+        }
+    }
+
+    #[test]
+    fn very_deep_nesting_is_refused_without_overflowing_the_stack() {
+        // Both styles, as deep as the size limit allows.
+        let flow = format!("services: {}", "[".repeat(MAX_BYTES - 16));
+        let block = format!("services:\n  {}a\n", "- ".repeat(20_000));
+        for text in [flow, block] {
+            assert_eq!(refused(&text).key, "stack.refused.yaml");
+        }
+    }
+
+    #[test]
     fn render_names_containers_and_joins_only_routed_services_to_the_proxy_network() {
         let routed = BTreeSet::from(["web".to_owned()]);
         let y = render(GOOD, "blog", &routed).unwrap();
@@ -1026,7 +1047,7 @@ volumes:
         assert!(y.contains("container_name: qalaa-stack-blog-db"));
         assert_eq!(y.matches("qalaa.managed: 'true'").count(), 2);
         assert_eq!(y.matches("external: true").count(), 1);
-        let v: Mapping = serde_yaml::from_str(&y).unwrap();
+        let v: Mapping = yaml_serde::from_str(&y).unwrap();
         let svc = |n: &str| v.get("services").unwrap().get(n).unwrap().clone();
         assert!(svc("web").get("networks").is_some());
         assert!(svc("db").get("networks").is_none());
