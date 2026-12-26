@@ -2,6 +2,8 @@
 
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 pub(in crate::web) use view::enrol_page;
 pub(in crate::web) use view::ip_key;
 pub(in crate::web) use view::recovery_page;
@@ -90,7 +92,7 @@ pub(in crate::web) async fn login_page(
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "{}{}{}{}{}",
         required_note(l),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
@@ -119,7 +121,7 @@ pub(in crate::web) async fn login_page(
         status,
         "login.title",
         &nav(cx),
-        &format!(
+        &html!(
             "{}{}{}",
             form("/login", &cx.csrf, &inner),
             oidc_entry(st, cx).await,
@@ -130,16 +132,16 @@ pub(in crate::web) async fn login_page(
 
 /// The company-account link, only while OIDC sign-in is switched on. A plain link: the
 /// page policy allows form posts to this origin only, and the provider is another one.
-async fn oidc_entry(st: &AppState, cx: &Ctx) -> String {
+async fn oidc_entry(st: &AppState, cx: &Ctx) -> Markup {
     match qalaa_core::oidc::store::is_enabled(&st.pool).await {
-        Ok(true) => format!(
+        Ok(true) => html!(
             "<p><a href=\"/login/oidc\">{}</a></p>",
             esc(&t(cx.locale, "login.oidc"))
         ),
-        Ok(false) => String::new(),
+        Ok(false) => Markup::default(),
         Err(e) => {
             tracing::error!("oidc switch not read: {e}");
-            String::new()
+            Markup::default()
         }
     }
 }
@@ -642,7 +644,7 @@ async fn start_enrolment(
     enrol_page(
         cx,
         "/2fa/enrol",
-        "",
+        &Markup::default(),
         status,
         &totp::secret_base32(&secret),
         &url,

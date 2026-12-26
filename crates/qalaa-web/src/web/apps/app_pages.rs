@@ -1,6 +1,8 @@
 //! Apps: list, create and detail with the deploy history. Deploying itself is in
 //! `deploy.rs`. Stored env values are never shown, only the variable names.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -26,7 +28,7 @@ use uuid::Uuid;
 
 use crate::web::actions;
 use crate::web::common::{audit, authorize, internal, nav, not_found, who};
-use crate::web::ctx::Ctx;
+use crate::web::ctx::{Authed, Ctx};
 use crate::web::html::{
     alert, app_done, done_note, empty_state, err_if, esc, field, field_err, form, hidden,
     latest_note, page, redirect, submit, textarea, time,
@@ -39,7 +41,7 @@ pub(in crate::web) fn short(digest: &str) -> &str {
     digest.get(..19).unwrap_or(digest)
 }
 
-fn status_label(l: Locale, s: DeployStatus) -> String {
+fn status_label(l: Locale, s: DeployStatus) -> Markup {
     esc(&t(l, &format!("deploy.status.{}", s.as_str())))
 }
 
@@ -79,7 +81,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     };
     let can_add = policy::allowed(a.info.role, Action::ManageApps);
     let add = if can_add {
-        format!(
+        html!(
             "<p><a href=\"/apps/new\">{}</a> | <a href=\"/apps/templates\">{}</a> | <a href=\"/apps/import\">{}</a> | <a href=\"/workspace\">{}</a></p>",
             esc(&t(l, "apps.add")),
             esc(&t(l, "templates.link")),
@@ -87,17 +89,18 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             esc(&t(l, "workspace.link"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    let add = format!(
+    let add = html!(
         "{add}<p><a href=\"/databases\">{}</a> | <a href=\"/stacks\">{}</a></p>",
         esc(&t(l, "databases.link")),
-        esc(&t(l, "stacks.link"))
+        esc(&t(l, "stacks.link")),
+        add = add
     );
-    let rows: String = list
+    let rows: Markup = list
         .iter()
         .map(|app| {
-            format!(
+            html!(
                 "<tr><td><a href=\"/apps/{id}\">{name}</a></td><td>{server}</td>\
                  <td class=\"mono\">{repo}</td><td class=\"mono\">{digest}</td></tr>",
                 id = app.id,
@@ -107,22 +110,24 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
                 digest = esc(short(&app.pinned_digest)),
             )
         })
-        .collect();
+        .collect::<Markup>();
     let body = if list.is_empty() {
         let first = if can_add {
             empty_state(l, "apps.empty_title", "apps.empty", "/apps/new", "apps.add")
         } else {
-            format!("<p>{}</p>", esc(&t(l, "apps.empty")))
+            html!("<p>{}</p>", esc(&t(l, "apps.empty")))
         };
-        format!("{first}{add}")
+        html!("{first}{add}", first = first, add = add)
     } else {
-        format!(
+        html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead>\
              <tbody>{rows}</tbody></table>{add}",
             esc(&t(l, "apps.col.name")),
             esc(&t(l, "apps.col.server")),
             esc(&t(l, "apps.col.image")),
             esc(&t(l, "apps.col.digest")),
+            rows = rows,
+            add = add,
         )
     };
     page(l, StatusCode::OK, "apps.title", &nav(&cx), &body)
@@ -203,7 +208,7 @@ fn new_form(
     let g = |f: fn(&NewAppForm) -> &str| v.map_or("", f);
     let chosen = g(|n| &n.server);
     let tpl = templates::find(g(|n| &n.template));
-    let options: String = servers
+    let options: Markup = servers
         .iter()
         .map(|s| {
             let sel = if s.id.to_string() == chosen {
@@ -215,15 +220,16 @@ fn new_form(
                 .zip(room.get(&s.id))
                 .map(|(x, r)| room_note(l, x, r))
                 .unwrap_or_default();
-            format!(
+            html!(
                 "<option value=\"{}\"{sel}>{}{}</option>",
                 s.id,
                 esc(&s.name),
-                esc(&free)
+                esc(&free),
+                sel = sel
             )
         })
-        .collect();
-    let inner = format!(
+        .collect::<Markup>();
+    let inner = html!(
         "<p>{}</p>{}{}<p><label>{}<br><select name=\"server\" required>{options}</select></label></p>{}{}{}{}{}{}{}",
         esc(&t(l, "apps.add_intro")),
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
@@ -286,6 +292,7 @@ fn new_form(
             "dir=\"ltr\" autocomplete=\"off\" spellcheck=\"false\""
         ),
         submit(l, "apps.create"),
+        options = options,
     ) + &tpl.map(|x| hidden("template", x.id)).unwrap_or_default();
     page(
         l,
@@ -363,28 +370,28 @@ fn room_note(l: Locale, tpl: &Template, r: &Room) -> String {
 }
 
 /// The tag the panel resolves and the secrets that will be generated, for a template form.
-fn template_notes(l: Locale, tpl: &Template) -> String {
+fn template_notes(l: Locale, tpl: &Template) -> Markup {
     let generated: Vec<&str> = tpl.generated_keys().collect();
     let gen_note = if generated.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!(
+        html!(
             "<p>{} <span class=\"mono\">{}</span></p>",
             esc(&t(l, "templates.generated")),
             esc(&generated.join(", "))
         )
     };
     let volume_note = if tpl.volumes.is_empty() {
-        String::new()
+        Markup::default()
     } else {
         let paths: Vec<&str> = tpl.volumes.iter().map(|(_, p)| *p).collect();
-        format!(
+        html!(
             "<p>{} <span class=\"mono\" dir=\"ltr\">{}</span></p>",
             esc(&t(l, "templates.volumes")),
             esc(&paths.join(", "))
         )
     };
-    format!(
+    html!(
         "<h2>{}</h2><p>{}</p><p>{} <span class=\"mono\" dir=\"ltr\">{}:{}</span></p><p>{} {} {} MB, {} {} MB</p>{gen_note}{volume_note}",
         esc(tpl.name),
         esc(&desc(l, tpl)),
@@ -396,6 +403,8 @@ fn template_notes(l: Locale, tpl: &Template) -> String {
         tpl.min_ram_mb,
         esc(&t(l, "store.disk")),
         tpl.min_disk_mb,
+        gen_note = gen_note,
+        volume_note = volume_note,
     )
 }
 
@@ -621,20 +630,21 @@ async fn add_template_volumes(
 
 /// `offer_override`: a freeze window applies now and the viewer is the Owner, who may
 /// deploy anyway by ticking the box. `offer_scan`: the same for a blocking scan rule.
-pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: bool) -> String {
+pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: bool) -> Markup {
     let l = cx.locale;
     let override_box = if offer_override {
-        format!(
+        html!(
             "<p><label><input type=\"checkbox\" name=\"override_freeze\" value=\"on\"> {}</label></p>",
             esc(&t(l, "gate.override"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
     let override_box = if offer_scan {
-        format!(
+        html!(
             "{override_box}{}",
-            crate::web::deploys::scan::override_box(l)
+            crate::web::deploys::scan::override_box(l),
+            override_box = override_box
         )
     } else {
         override_box
@@ -645,9 +655,9 @@ pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: 
     let rollout = if app.current_container.is_some() {
         crate::web::deploys::rollout::deploy_fields(l)
     } else {
-        String::new()
+        Markup::default()
     };
-    let inner = format!(
+    let inner = html!(
         "{}{}{rollout}{override_box}{}",
         field(
             l,
@@ -659,32 +669,35 @@ pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: 
         ),
         hidden("key", &key),
         submit(l, "deploy.button"),
+        rollout = rollout,
+        override_box = override_box,
     );
     form(&format!("/apps/{}/deploy", app.id), &cx.csrf, &inner)
 }
 
-fn info_table(l: Locale, app: &AppRecord) -> String {
-    let row = |k: &str, v: String| {
-        format!(
+fn info_table(l: Locale, app: &AppRecord) -> Markup {
+    let row = |k: &str, v: Markup| {
+        html!(
             "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
-            esc(&t(l, k))
+            esc(&t(l, k)),
+            v = v
         )
     };
-    format!(
+    html!(
         "<table>{}{}{}{}{}</table>",
         row("apps.col.server", esc(&app.server_name)),
         row(
             "apps.col.image",
-            format!("<span class=\"mono\">{}</span>", esc(&app.image_repo))
+            html!("<span class=\"mono\">{}</span>", esc(&app.image_repo))
         ),
         row(
             "apps.col.digest",
-            format!("<span class=\"mono\">{}</span>", esc(&app.pinned_digest))
+            html!("<span class=\"mono\">{}</span>", esc(&app.pinned_digest))
         ),
-        row("apps.field.port", app.internal_port.to_string()),
+        row("apps.field.port", html!("{}", app.internal_port)),
         row(
             "apps.field.health",
-            format!("<span class=\"mono\">{}</span>", esc(&app.health_path))
+            html!("<span class=\"mono\">{}</span>", esc(&app.health_path))
         ),
     )
 }
@@ -697,14 +710,14 @@ fn history_table(
     id: Uuid,
     history: &[apps::DeploymentRow],
     scans: &[scan_store::StoredScan],
-) -> String {
+) -> Markup {
     let can_manage = policy::allowed(role, Action::ManageApps);
     let view_logs = policy::allowed(role, Action::ViewLogs);
-    let rows: String = history
+    let rows: Markup = history
         .iter()
         .map(|d| {
             let why = match (&d.error_code, can_manage || st.cfg.demo) {
-                (Some(code), true) => format!(
+                (Some(code), true) => html!(
                     "{}<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}\n{}</pre></details>",
                     esc(&t(l, &format!("deploy.code.{code}"))),
                     esc(&t(l, "deploy.logs")),
@@ -713,37 +726,38 @@ fn history_table(
                 ),
                 (Some(code), false) => esc(&t(l, &format!("deploy.code.{code}"))),
                 (None, _) => {
-                    let note = d.error.as_deref().map_or_else(|| "-".to_owned(), esc);
+                    let note = d.error.as_deref().map_or_else(|| html!("-"), esc);
                     note + &saved_logs(l, d.logs.as_deref().filter(|_| view_logs))
                 }
             };
             let badge = if d.rollback_of.is_some() {
-                format!(" ({})", esc(&t(l, "rollback.badge")))
+                html!(" ({})", esc(&t(l, "rollback.badge")))
             } else {
-                String::new()
+                Markup::default()
             };
             let scan_note = scans
                 .iter()
                 .find(|s| s.deployment == d.id)
                 .map(|s| crate::web::deploys::scan::badge(l, s))
                 .unwrap_or_default();
-            format!(
+            html!(
                 "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}{badge}</td><td>{why}{scan_note}</td></tr>",
                 time(&d.created_at),
                 esc(short(&d.digest)),
-                status_label(l, d.status),
+                status_label(l, d.status), badge = badge, why = why, scan_note = scan_note,
             )
         })
-        .collect();
+        .collect::<Markup>();
     let hist = if history.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "apps.detail.no_history")))
+        html!("<p>{}</p>", esc(&t(l, "apps.detail.no_history")))
     } else {
-        format!(
+        html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "apps.col.time")),
             esc(&t(l, "apps.col.digest")),
             esc(&t(l, "apps.col.status")),
             esc(&t(l, "apps.col.result")),
+            rows = rows,
         )
     };
     let hist = hist + &latest_note(l, history.len(), HISTORY);
@@ -756,7 +770,55 @@ fn history_table(
     hist
 }
 
-#[expect(clippy::cognitive_complexity, reason = "one page, built top to bottom")]
+/// The blocks of the app page that each feature owns.
+async fn feature_sections(
+    st: &AppState,
+    cx: &Ctx,
+    app: &AppRecord,
+    a: &Authed,
+    can_manage: bool,
+    scans: &[scan_store::StoredScan],
+) -> Markup {
+    let domains = crate::web::domains::domain_pages::section(st, cx, app, can_manage).await;
+    let secrets = crate::web::apps::secrets::section(st, cx, app, can_manage).await;
+    let restart = crate::web::deploys::restart::section(cx, app, can_manage);
+    let rollout = crate::web::deploys::rollout::section(st, cx, app, can_manage).await;
+    let gate = crate::web::deploys::approvals::section(st, cx, app, a).await;
+    let rollback = crate::web::deploys::rollback::section(st, cx, app, can_manage).await;
+    let health = crate::web::apps::health::section(st, cx, app, can_manage).await;
+    let auto_rollback = crate::web::deploys::autorollback::section(st, cx, app, can_manage).await;
+    let scan_rule = crate::web::deploys::scan::section(
+        st,
+        cx,
+        app,
+        policy::allowed(a.info.role, Action::ManageDeployPolicy),
+        scans,
+    )
+    .await;
+    let limits = crate::web::apps::limits::section(st, cx, app, can_manage).await;
+    let maintenance = crate::web::apps::maintenance::section(st, cx, app, can_manage).await;
+    let volumes = crate::web::apps::volumes::section(st, cx, app, can_manage).await;
+    let jobs = crate::web::apps::jobs::section(st, cx, app, can_manage).await;
+    // In page order.
+    [
+        rollout,
+        restart,
+        gate,
+        rollback,
+        auto_rollback,
+        scan_rule,
+        health,
+        limits,
+        volumes,
+        maintenance,
+        jobs,
+        secrets,
+        domains,
+    ]
+    .into_iter()
+    .collect()
+}
+
 pub async fn detail_get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -810,37 +872,17 @@ pub async fn detail_get(
             && scan_store::get_policy(&st.pool, id)
                 .await
                 .is_ok_and(|p| p.mode == scan::Mode::Block);
-        format!(
+        html!(
             "<h2>{}</h2>{}",
             esc(&t(l, "deploy.title")),
             deploy_form(&cx, &app, offer, offer_scan)
         )
     } else {
-        String::new()
+        Markup::default()
     };
     let hist = history_table(&st, l, a.info.role, app.id, &history, &scans);
-    let domains = crate::web::domains::domain_pages::section(&st, &cx, &app, can_manage).await;
-    let secrets = crate::web::apps::secrets::section(&st, &cx, &app, can_manage).await;
-    let restart = crate::web::deploys::restart::section(&cx, &app, can_manage);
-    let rollout = crate::web::deploys::rollout::section(&st, &cx, &app, can_manage).await;
-    let gate = crate::web::deploys::approvals::section(&st, &cx, &app, a).await;
-    let rollback = crate::web::deploys::rollback::section(&st, &cx, &app, can_manage).await;
-    let health = crate::web::apps::health::section(&st, &cx, &app, can_manage).await;
-    let auto_rollback =
-        crate::web::deploys::autorollback::section(&st, &cx, &app, can_manage).await;
-    let scan_rule = crate::web::deploys::scan::section(
-        &st,
-        &cx,
-        &app,
-        policy::allowed(a.info.role, Action::ManageDeployPolicy),
-        &scans,
-    )
-    .await;
-    let limits = crate::web::apps::limits::section(&st, &cx, &app, can_manage).await;
-    let maintenance = crate::web::apps::maintenance::section(&st, &cx, &app, can_manage).await;
-    let volumes = crate::web::apps::volumes::section(&st, &cx, &app, can_manage).await;
-    let jobs = crate::web::apps::jobs::section(&st, &cx, &app, can_manage).await;
-    let logs_link = format!(
+    let sections = feature_sections(&st, &cx, &app, a, can_manage, &scans).await;
+    let logs_link = html!(
         "{}{}<br><a href=\"/apps/{}/usage\">{}</a>",
         crate::web::apps::logs::link(l, app.id, a.info.role),
         crate::web::apps::move_app::link(l, app.id, a.info.role),
@@ -848,23 +890,29 @@ pub async fn detail_get(
         esc(&t(l, "usage.link")),
     );
     let done = done_note(l, &cx.side.query);
-    let body = format!(
-        "<h2>{}</h2>{done}<p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{rollout}{restart}{gate}{rollback}{auto_rollback}{scan_rule}{health}{limits}{volumes}{maintenance}{jobs}{secrets}{domains}<h2>{}</h2>{hist}",
+    let body = html!(
+        "<h2>{}</h2>{done}<p><a href=\"/apps/{}/builds\">{}</a><br><a href=\"/apps/{}/previews\">{}</a>{logs_link}</p>{info}{deploy}{sections}<h2>{}</h2>{hist}",
         esc(&app.name),
         app.id,
         esc(&t(l, "builds.title")),
         app.id,
         esc(&t(l, "previews.title")),
         esc(&t(l, "apps.detail.history")),
+        done = done,
+        logs_link = logs_link,
+        info = info,
+        deploy = deploy,
+        sections = sections,
+        hist = hist,
     );
     page(l, StatusCode::OK, "apps.title", &nav(&cx), &body)
 }
 
 /// The lines kept of a version that an automatic rollback removed, folded away. Empty when
 /// there are none, or the reader may not see logs (then None is passed).
-fn saved_logs(l: Locale, logs: Option<&str>) -> String {
-    logs.map_or_else(String::new, |logs| {
-        format!(
+fn saved_logs(l: Locale, logs: Option<&str>) -> Markup {
+    logs.map_or_else(Markup::default, |logs| {
+        html!(
             "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
             esc(&t(l, "autorollback.logs")),
             esc(logs)

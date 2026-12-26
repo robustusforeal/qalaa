@@ -5,6 +5,8 @@
 //! is stopped. A failure before the switch leaves the app running on the old server. The panel
 //! does not change DNS.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -31,29 +33,29 @@ use crate::web::servers::recovery::{ack_box, reachable};
 use crate::web::state::AppState;
 use qalaa_core::clock::now_secs;
 
-fn path_of(app: Uuid) -> String {
-    format!("/apps/{app}/move")
+fn path_of(app: Uuid) -> Markup {
+    html!("/apps/{app}/move", app = app)
 }
 
 /// The "Move to server" link on the app page, for the owner.
-pub(in crate::web) fn link(l: Locale, app: Uuid, role: Role) -> String {
+pub(in crate::web) fn link(l: Locale, app: Uuid, role: Role) -> Markup {
     if policy::allowed(role, Action::RestoreBackups) {
-        format!(
+        html!(
             " | <a href=\"{}\">{}</a>",
             path_of(app),
             esc(&t(l, "move.link"))
         )
     } else {
-        String::new()
+        Markup::default()
     }
 }
 
 /// What the move does with each data target, one line each.
-fn data_lines(l: Locale, plan: &PlanApp) -> String {
+fn data_lines(l: Locale, plan: &PlanApp) -> Markup {
     if plan.data.is_empty() && plan.volumes.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "move.no_data")));
+        return html!("<p>{}</p>", esc(&t(l, "move.no_data")));
     }
-    let items: String = plan
+    let items: Markup = plan
         .data
         .iter()
         .map(|d| {
@@ -61,21 +63,21 @@ fn data_lines(l: Locale, plan: &PlanApp) -> String {
                 Data::Unsupported => t(l, "move.data.not_copied"),
                 Data::Restore { .. } | Data::Empty => t(l, "move.data.copied"),
             };
-            format!(
+            html!(
                 "<li><span class=\"mono\">{}</span>: {}</li>",
                 esc(&d.label),
                 esc(&what)
             )
         })
         .chain(plan.volumes.iter().map(|v| {
-            format!(
+            html!(
                 "<li><span class=\"mono\">{}</span>: {}</li>",
                 esc(v),
                 esc(&t(l, "move.data.volume_not_copied"))
             )
         }))
-        .collect();
-    format!("<ul>{items}</ul>")
+        .collect::<Markup>();
+    html!("<ul>{items}</ul>", items = items)
 }
 
 fn form_page(
@@ -87,7 +89,7 @@ fn form_page(
     status: StatusCode,
 ) -> Response {
     let l = cx.locale;
-    let mut body = format!(
+    let mut body = html!(
         "<p>{}</p><p>{}: <strong class=\"mono\">{}</strong> ({})</p>",
         esc(&t(l, "move.intro")),
         esc(&t(l, "move.app")),
@@ -95,34 +97,34 @@ fn form_page(
         esc(&app.server_name),
     );
     if let Some(k) = error {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
     if others.is_empty() {
-        body.push_str(&alert(l, "recover.no_other_servers"));
+        body.push(alert(l, "recover.no_other_servers"));
         return page(l, status, "move.title", &nav(cx), &body);
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<h2>{}</h2>{}",
         esc(&t(l, "move.data")),
         data_lines(l, plan)
     ));
     for k in ["move.estimate", "move.warning", "move.warning_domains"] {
-        body.push_str(&format!(
+        body.push(html!(
             "<p role=\"alert\" class=\"err\">{}</p>",
             esc(&t(l, k))
         ));
     }
-    let options: String = others
+    let options: Markup = others
         .iter()
         .map(|s| {
-            format!(
+            html!(
                 "<option value=\"{}\">{}</option>",
                 s.id,
                 esc(&format!("{} ({})", s.name, s.host))
             )
         })
-        .collect();
-    let inner = format!(
+        .collect::<Markup>();
+    let inner = html!(
         "<p><label>{}<br><select name=\"to\">{options}</select></label></p>{}{}{}",
         esc(&t(l, "recover.to")),
         field(
@@ -135,9 +137,10 @@ fn form_page(
         ),
         ack_box(l, plan.move_leaves_data()),
         submit(l, "move.submit"),
+        options = options,
     );
-    body.push_str(&form(&path_of(app.id), &cx.csrf, &inner));
-    body.push_str(&format!("<p><a href=\"/apps/{}\">&larr;</a></p>", app.id));
+    body.push(form(&path_of(app.id), &cx.csrf, &inner));
+    body.push(html!("<p><a href=\"/apps/{}\">&larr;</a></p>", app.id));
     page(l, status, "move.title", &nav(cx), &body)
 }
 

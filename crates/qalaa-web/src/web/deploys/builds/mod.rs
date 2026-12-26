@@ -6,6 +6,7 @@
 mod rules;
 mod view;
 
+use crate::html;
 use rules::*;
 use view::*;
 
@@ -217,38 +218,38 @@ async fn render(
         .into_iter()
         .filter(|s| builder_ids.contains(&s.id))
         .collect();
-    let mut body = format!("<h2>{}</h2>", esc(&app.name));
+    let mut body = html!("<h2>{}</h2>", esc(&app.name));
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{} <span class=\"mono\" dir=\"ltr\">/hooks/git/{}</span></p>",
         esc(&t(l, "builds.hook_path")),
         esc(&app.name)
     ));
     if can_manage {
         if builders.is_empty() {
-            body.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.no_builder"))));
+            body.push(html!("<p>{}</p>", esc(&t(l, "builds.no_builder"))));
         } else {
             let v = shown.map_or_else(|| Shown::stored(cfg.as_ref()), Shown::from_form);
-            body.push_str(&settings_form(cx, app, cfg.as_ref(), &builders, &v));
+            body.push(settings_form(cx, app, cfg.as_ref(), &builders, &v));
         }
         if let Some(c) = &cfg {
-            body.push_str(&plan_section(cx, app, c, true));
-            body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.run_title"))));
-            body.push_str(&run_form(cx, app, rows.first()));
+            body.push(plan_section(cx, app, c, true));
+            body.push(html!("<h2>{}</h2>", esc(&t(l, "builds.run_title"))));
+            body.push(run_form(cx, app, rows.first()));
         }
     } else if let Some(c) = &cfg {
-        body.push_str(&format!(
+        body.push(html!(
             "<table><tr><th scope=\"row\">{}</th><td class=\"mono\">{}</td></tr><tr><th scope=\"row\">{}</th><td class=\"mono\">{}</td></tr></table>",
             esc(&t(l, "builds.field.repo")),
             esc(&c.repo_url),
             esc(&t(l, "builds.field.branch")),
             esc(&c.branch),
         ));
-        body.push_str(&plan_section(cx, app, c, false));
+        body.push(plan_section(cx, app, c, false));
     }
-    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "builds.title"))));
+    body.push(html!("<h2>{}</h2>", esc(&t(l, "builds.title"))));
     let next = if !can_manage {
         None
     } else if cfg.is_some() {
@@ -262,10 +263,10 @@ async fn render(
         .first()
         .is_some_and(|b| crate::web::deploys::progress::building(b.status))
     {
-        body.push_str(&crate::web::deploys::progress::follow_link(l, app.id));
+        body.push(crate::web::deploys::progress::follow_link(l, app.id));
     }
-    body.push_str(&builds_table(cx, &rows, can_manage, next));
-    body.push_str(&latest_note(l, rows.len(), LIST));
+    body.push(builds_table(cx, &rows, can_manage, next));
+    body.push(latest_note(l, rows.len(), LIST));
     page(l, status, "builds.title", &nav(cx), &body)
 }
 

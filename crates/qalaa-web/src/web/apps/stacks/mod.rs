@@ -11,6 +11,8 @@
 mod rules;
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 pub(in crate::web) use rules::parse_route;
 use rules::*;
 pub(in crate::web) use view::route_fields;
@@ -94,12 +96,12 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             "stacks.add",
         )
     } else if list.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "stacks.empty")))
+        html!("<p>{}</p>", esc(&t(l, "stacks.empty")))
     } else {
-        let rows: String = list
+        let rows: Markup = list
             .iter()
             .map(|s| {
-                format!(
+                html!(
                     "<tr><td><a href=\"/stacks/{}\">{}</a></td><td>{}</td><td>{}</td></tr>",
                     s.id,
                     esc(&s.name),
@@ -107,21 +109,23 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
                     status_label(l, s.status),
                 )
             })
-            .collect();
+            .collect::<Markup>();
         let add = if can_manage {
-            format!(
+            html!(
                 "<p><a href=\"/stacks/new\">{}</a></p>",
                 esc(&t(l, "stacks.add"))
             )
         } else {
-            String::new()
+            Markup::default()
         };
-        format!(
+        html!(
             "<p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>{add}",
             esc(&t(l, "stacks.intro")),
             esc(&t(l, "apps.col.name")),
             esc(&t(l, "apps.col.server")),
             esc(&t(l, "apps.col.status")),
+            rows = rows,
+            add = add,
         )
     };
     page(l, StatusCode::OK, "stacks.title", &nav(&cx), &body)
@@ -252,7 +256,7 @@ async fn server_of(st: &AppState, cx: &Ctx, row: &StackRow) -> Result<ServerReco
 }
 
 /// Which domain goes to which service, with the port.
-async fn routes_table(st: &AppState, l: Locale, id: Uuid) -> String {
+async fn routes_table(st: &AppState, l: Locale, id: Uuid) -> Markup {
     let (routes, domains) = match tokio::try_join!(
         stack_store::routes(&st.pool, id),
         proxy_store::list_domains(&st.pool, id)
@@ -263,25 +267,26 @@ async fn routes_table(st: &AppState, l: Locale, id: Uuid) -> String {
             return alert(l, "error.internal");
         }
     };
-    let rows: String = routes
+    let rows: Markup = routes
         .iter()
         .filter_map(|(did, service, port)| {
             let d = domains.iter().find(|d| d.id == *did)?;
-            Some(format!(
+            Some(html!(
                 "<tr><td class=\"mono\" dir=\"ltr\">{}</td><td class=\"mono\" dir=\"ltr\">{}:{port}</td></tr>",
                 esc(&d.hostname),
-                esc(service)
+                esc(service), port = port
             ))
         })
-        .collect();
+        .collect::<Markup>();
     if rows.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    format!(
+    html!(
         "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "stacks.routes.title")),
         esc(&t(l, "domains.field.host")),
         esc(&t(l, "stacks.field.service")),
+        rows = rows,
     )
 }
 
@@ -334,9 +339,9 @@ pub async fn detail_get(
         }
     };
     let note = if row.status != Status::Created && live.is_none() {
-        format!("<p>{}</p>", esc(&t(l, "stacks.status_unavailable")))
+        html!("<p>{}</p>", esc(&t(l, "stacks.status_unavailable")))
     } else {
-        String::new()
+        Markup::default()
     };
 
     let mut status = status_label(l, row.status);
@@ -347,10 +352,10 @@ pub async fn detail_get(
             "unhealthy" => "stacks.code.unhealthy",
             _ => "stacks.code.failed",
         };
-        status.push_str(&format!("<br>{}", esc(&t(l, key))));
+        status.push(html!("<br>{}", esc(&t(l, key))));
         // The captured output can name paths and images: managers only.
         if can_manage && let Some(detail) = row.error.as_deref().filter(|s| !s.is_empty()) {
-            status.push_str(&format!(
+            status.push(html!(
                 "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
                 esc(&t(l, "deploy.logs")),
                 esc(detail)
@@ -360,29 +365,31 @@ pub async fn detail_get(
     let versions = if can_manage {
         versions_block(&st, l, id).await
     } else {
-        String::new()
+        Markup::default()
     };
     let actions_html = if can_manage {
-        format!(
+        html!(
             "{}{}{}<p><a href=\"/stacks/{id}/edit\">{}</a> | <a href=\"/stacks/{id}/delete\">{}</a></p>",
             action_form(&cx, id, "deploy", "stacks.deploy", false),
             action_form(&cx, id, "restart", "stacks.restart", false),
             action_form(&cx, id, "stop", "stacks.stop", true),
             esc(&t(l, "stacks.edit")),
             esc(&t(l, "stacks.delete")),
+            id = id,
         ) + &versions
     } else {
-        String::new()
+        Markup::default()
     };
-    let info = format!(
+    let info = html!(
         "<table><tr><th scope=\"row\">{}</th><td>{}</td></tr><tr><th scope=\"row\">{}</th><td>{status}</td></tr></table><p>{}</p>",
         esc(&t(l, "apps.col.server")),
         esc(&server.name),
         esc(&t(l, "apps.col.status")),
         esc(&t(l, "stacks.after_change_note")),
+        status = status,
     );
     let services = services_table(&cx, &row, &names, live.as_deref(), can_logs);
-    let file = format!(
+    let file = html!(
         "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
         esc(&t(l, "stacks.compose.title")),
         esc(&row.compose)
@@ -390,10 +397,18 @@ pub async fn detail_get(
     let routes = routes_table(&st, l, id).await;
     let secrets = crate::web::apps::secrets::section(&st, &cx, &app, can_manage).await;
     let domains = crate::web::domains::domain_pages::section(&st, &cx, &app, can_manage).await;
-    let body = format!(
+    let body = html!(
         "<h2>{}</h2>{info}{actions_html}<h2>{}</h2>{note}{services}{file}{routes}{secrets}{domains}",
         esc(&row.name),
         esc(&t(l, "stacks.services")),
+        info = info,
+        actions_html = actions_html,
+        note = note,
+        services = services,
+        file = file,
+        routes = routes,
+        secrets = secrets,
+        domains = domains,
     );
     page(l, StatusCode::OK, "stacks.title", &nav(&cx), &body)
 }
@@ -412,26 +427,30 @@ pub struct EditQuery {
 }
 
 /// Links that open an earlier deployed file in the editor.
-async fn versions_block(st: &AppState, l: Locale, id: Uuid) -> String {
+async fn versions_block(st: &AppState, l: Locale, id: Uuid) -> Markup {
     let kept = match stack_store::versions(&st.pool, id).await {
-        Ok(v) if v.is_empty() => return String::new(),
+        Ok(v) if v.is_empty() => return Markup::default(),
         Ok(v) => v,
         Err(e) => {
             tracing::error!("list stack versions failed: {e}");
             return alert(l, "error.internal");
         }
     };
-    let items: String = kept
+    let items: Markup = kept
         .iter()
         .map(|(v, at)| {
-            format!(
+            html!(
                 "<li><span class=\"mono\" dir=\"ltr\">{}</span> <a href=\"/stacks/{id}/edit?version={v}\">{}</a></li>",
                 esc(at),
-                esc(&t(l, "stacks.versions.restore")),
+                esc(&t(l, "stacks.versions.restore")), id = id, v = v,
             )
         })
-        .collect();
-    format!("<h3>{}</h3><ul>{items}</ul>", esc(&t(l, "stacks.versions")))
+        .collect::<Markup>();
+    html!(
+        "<h3>{}</h3><ul>{items}</ul>",
+        esc(&t(l, "stacks.versions")),
+        items = items
+    )
 }
 
 pub async fn edit_get(
@@ -687,9 +706,10 @@ pub async fn deploy_post(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "stacks.title",
                 &nav(&cx),
-                &format!(
+                &html!(
                     "{}<p><a href=\"/stacks/{id}\">&larr;</a></p>",
-                    refusal_alert(l, &r)
+                    refusal_alert(l, &r),
+                    id = id
                 ),
             );
         }
@@ -704,10 +724,11 @@ pub async fn deploy_post(
             StatusCode::UNPROCESSABLE_ENTITY,
             "stacks.title",
             &nav(&cx),
-            &format!(
+            &html!(
                 "<p role=\"alert\" class=\"err\">{} <span class=\"mono\" dir=\"ltr\">{}</span></p><p><a href=\"/stacks/{id}\">&larr;</a></p>",
                 esc(&t(l, "stacks.missing_secrets")),
-                esc(&missing.join(", "))
+                esc(&missing.join(", ")),
+                id = id
             ),
         );
     }
@@ -870,13 +891,15 @@ pub async fn logs_get(
     )
     .await;
     let inner = match got {
-        Ok(Ok(text)) => format!("<pre class=\"mono\" dir=\"ltr\">{}</pre>", esc(&text)),
+        Ok(Ok(text)) => html!("<pre class=\"mono\" dir=\"ltr\">{}</pre>", esc(&text)),
         _ => alert(l, "stacks.logs.unavailable"),
     };
-    let body = format!(
+    let body = html!(
         "<h2>{} / {}</h2>{inner}<p><a href=\"/stacks/{id}\">&larr;</a></p>",
         esc(&row.name),
-        esc(&service)
+        esc(&service),
+        inner = inner,
+        id = id
     );
     page(l, StatusCode::OK, "stacks.title", &nav(&cx), &body)
 }
@@ -920,7 +943,7 @@ async fn delete_page(
 ) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{}: <strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p><p>{}</p>",
         esc(&t(l, "stacks.delete.title")),
         esc(&row.name),
@@ -928,21 +951,22 @@ async fn delete_page(
         esc(&t(l, "stacks.delete.keep_volumes")),
     ));
     let records = match dns_records(st, cx, row.id).await {
-        Ok(r) if r.is_empty() => String::new(),
+        Ok(r) if r.is_empty() => Markup::default(),
         Ok(r) => {
-            let hosts: String = r
+            let hosts: Markup = r
                 .iter()
-                .map(|(_, host, _)| format!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(host)))
-                .collect();
-            format!(
+                .map(|(_, host, _)| html!("<li class=\"mono\" dir=\"ltr\">{}</li>", esc(host)))
+                .collect::<Markup>();
+            html!(
                 "<p>{}</p><ul>{hosts}</ul><p><label><input type=\"checkbox\" name=\"remove_records\" value=\"yes\"> {}</label></p>",
                 esc(&t(l, "stacks.delete.records")),
                 esc(&t(l, "stacks.delete.remove_records")),
+                hosts = hosts,
             )
         }
         Err(_) => alert(l, "error.internal"),
     };
-    let inner = format!(
+    let inner = html!(
         "{}<p><label><input type=\"checkbox\" name=\"remove_volumes\" value=\"yes\"> {}</label></p>{records}{}{}",
         field(
             l,
@@ -955,14 +979,15 @@ async fn delete_page(
         esc(&t(l, "stacks.delete.remove_volumes")),
         crate::web::backups::backup_pages::lost_backups(&st.pool, l, row.id).await,
         submit_danger(l, "stacks.delete.submit"),
+        records = records,
     );
-    body.push_str(&form_l(
+    body.push(form_l(
         l,
         &format!("/stacks/{}/delete", row.id),
         &cx.csrf,
         &inner,
     ));
-    body.push_str(&format!("<p><a href=\"/stacks/{}\">&larr;</a></p>", row.id));
+    body.push(html!("<p><a href=\"/stacks/{}\">&larr;</a></p>", row.id));
     page(l, status, "stacks.title", &nav(cx), &body)
 }
 
@@ -1128,14 +1153,11 @@ async fn after_delete(
     let l = cx.locale;
     let mut body = match &records {
         Ok(r) if r.is_empty() => return redirect("/stacks"),
-        Ok(_) => String::new(),
+        Ok(_) => Markup::default(),
         Err(_) => alert(l, "dns.delete_manually"),
     };
     for (domain, host, created) in records.unwrap_or_default() {
-        body.push_str(&format!(
-            "<h2 class=\"mono\" dir=\"ltr\">{}</h2>",
-            esc(&host)
-        ));
+        body.push(html!("<h2 class=\"mono\" dir=\"ltr\">{}</h2>", esc(&host)));
         match Hostname::parse(&host) {
             Ok(host) if delete => {
                 let ask = dns::Ask {
@@ -1144,11 +1166,11 @@ async fn after_delete(
                     host: &host,
                     server_host: &server.host,
                 };
-                body.push_str(&dns::on_remove(st, cx, actor, &ask, &created).await);
+                body.push(&dns::on_remove(st, cx, actor, &ask, &created).await);
             }
-            _ => body.push_str(&format!("<p>{}</p>", esc(&t(l, "dns.delete_manually")))),
+            _ => body.push(html!("<p>{}</p>", esc(&t(l, "dns.delete_manually")))),
         }
     }
-    body.push_str("<p><a href=\"/stacks\">&larr;</a></p>");
+    body.push("<p><a href=\"/stacks\">&larr;</a></p>");
     page(l, StatusCode::OK, "stacks.title", &nav(cx), &body)
 }

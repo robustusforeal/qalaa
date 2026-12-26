@@ -5,6 +5,8 @@
 //! rules. Rollbacks are not held back: they are how a bad release is undone. Every request,
 //! approval, refusal, override and refused deploy is audited.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -149,9 +151,9 @@ const DAYS: [&str; 7] = [
     "gate.day.sun",
 ];
 
-fn pending_box(cx: &Ctx, app: &AppRecord, p: &Approval, me: Uuid, can_manage: bool) -> String {
+fn pending_box(cx: &Ctx, app: &AppRecord, p: &Approval, me: Uuid, can_manage: bool) -> Markup {
     let l = cx.locale;
-    let mut out = format!(
+    let mut out = html!(
         "<p>{} <span class=\"mono\">{}</span> ({}: {}, {}: {})</p>",
         esc(&t(l, "gate.pending")),
         esc(short(&p.digest)),
@@ -166,15 +168,15 @@ fn pending_box(cx: &Ctx, app: &AppRecord, p: &Approval, me: Uuid, can_manage: bo
     let own = !deploy_gate::may_approve(p.requested_by, me);
     let base = format!("/apps/{}/approvals/{}", app.id, p.id);
     if own {
-        out.push_str(&format!("<p>{}</p>", esc(&t(l, "gate.own_wait"))));
+        out.push(html!("<p>{}</p>", esc(&t(l, "gate.own_wait"))));
     } else {
-        out.push_str(&form(
+        out.push(form(
             &format!("{base}/approve"),
             &cx.csrf,
             &submit(l, "gate.approve"),
         ));
     }
-    out.push_str(&form(
+    out.push(form(
         &format!("{base}/refuse"),
         &cx.csrf,
         &submit(l, "gate.refuse"),
@@ -182,13 +184,13 @@ fn pending_box(cx: &Ctx, app: &AppRecord, p: &Approval, me: Uuid, can_manage: bo
     out
 }
 
-fn policy_form(cx: &Ctx, app: &AppRecord, p: &Policy) -> String {
+fn policy_form(cx: &Ctx, app: &AppRecord, p: &Policy) -> Markup {
     let l = cx.locale;
-    let days: String = DAYS
+    let days: Markup = DAYS
         .iter()
         .enumerate()
         .map(|(i, key)| {
-            format!(
+            html!(
                 "<label><input type=\"checkbox\" name=\"d{i}\" value=\"on\"{}> {}</label> ",
                 if p.freeze_days & (1 << i) != 0 {
                     " checked"
@@ -196,9 +198,10 @@ fn policy_form(cx: &Ctx, app: &AppRecord, p: &Policy) -> String {
                     ""
                 },
                 esc(&t(l, key)),
+                i = i,
             )
         })
-        .collect();
+        .collect::<Markup>();
     let times = (p.freeze_days != 0).then(|| {
         (
             deploy_gate::clock_text(p.freeze_start),
@@ -206,7 +209,7 @@ fn policy_form(cx: &Ctx, app: &AppRecord, p: &Policy) -> String {
         )
     });
     let (start, end) = times.unwrap_or_else(|| ("16:00".to_owned(), "24:00".to_owned()));
-    let inner = format!(
+    let inner = html!(
         "<p><label><input type=\"checkbox\" name=\"require\" value=\"on\"{}> {}</label></p>{}\
          <p>{}<br>{days}</p>{}{}{}",
         if p.require_approval { " checked" } else { "" },
@@ -237,6 +240,7 @@ fn policy_form(cx: &Ctx, app: &AppRecord, p: &Policy) -> String {
             "maxlength=\"5\" dir=\"ltr\""
         ),
         submit(l, "gate.save"),
+        days = days,
     );
     form(&format!("/apps/{}/deploy-policy", app.id), &cx.csrf, &inner)
 }
@@ -248,7 +252,7 @@ pub(in crate::web) async fn frozen_now(st: &AppState, app: Uuid) -> Result<bool,
     Ok(deploy_gate::frozen(&p, now_secs()))
 }
 
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, me: &Authed) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, me: &Authed) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "gate.title"));
     let (policy, pending) = match (
@@ -258,26 +262,34 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, me: &Authed) -> S
         (Ok(p), Ok(w)) => (p, w),
         (Err(e), _) | (_, Err(e)) => {
             tracing::error!("deploy rules of app {} unavailable: {e}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let can_manage = policy::allowed(me.info.role, Action::ManageApps);
-    let mut out = format!("<h2>{title}</h2><p>{}</p>", esc(&t(l, "gate.intro")));
+    let mut out = html!(
+        "<h2>{title}</h2><p>{}</p>",
+        esc(&t(l, "gate.intro")),
+        title = title
+    );
     if deploy_gate::frozen(&policy, now_secs()) {
-        out.push_str(&alert(l, "gate.frozen_now"));
+        out.push(alert(l, "gate.frozen_now"));
     }
     if let Some(p) = &pending {
-        out.push_str(&pending_box(cx, app, p, me.info.user_id, can_manage));
+        out.push(pending_box(cx, app, p, me.info.user_id, can_manage));
     }
     if policy::allowed(me.info.role, Action::ManageDeployPolicy) {
-        out.push_str(&policy_form(cx, app, &policy));
+        out.push(policy_form(cx, app, &policy));
     } else {
         let state = if policy.require_approval {
             t(l, "gate.state.approval")
         } else {
             t(l, "gate.state.open")
         };
-        out.push_str(&format!("<p>{}</p>", esc(&state)));
+        out.push(html!("<p>{}</p>", esc(&state)));
     }
     out
 }

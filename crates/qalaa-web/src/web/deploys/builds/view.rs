@@ -1,8 +1,10 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
-pub(super) fn status_label(l: qalaa_core::i18n::Locale, s: &str) -> String {
+pub(super) fn status_label(l: qalaa_core::i18n::Locale, s: &str) -> Markup {
     esc(&t(l, &format!("builds.status.{s}")))
 }
 
@@ -13,7 +15,7 @@ pub(super) fn builds_table(
     rows: &[BuildRow],
     can_manage: bool,
     next: Option<(&str, &str)>,
-) -> String {
+) -> Markup {
     let l = cx.locale;
     if rows.is_empty() {
         let (href, action) = next.unwrap_or(("", ""));
@@ -26,40 +28,40 @@ pub(super) fn builds_table(
             action,
         );
     }
-    let body: String = rows
+    let body: Markup = rows
         .iter()
         .map(|b| {
             let result = match &b.error_code {
                 Some(code) => esc(&t(l, &format!("builds.code.{code}"))),
-                None => "-".to_owned(),
+                None => html!("-"),
             };
             let logs = match (&b.logs, can_manage) {
-                (Some(text), true) => format!(
+                (Some(text), true) => html!(
                     "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
                     esc(&t(l, "builds.logs")),
                     esc(text)
                 ),
-                _ => String::new(),
+                _ => Markup::default(),
             };
             let mig = b.migration_result.as_deref().map_or_else(
-                || "-".to_owned(),
+                || html!("-"),
                 |m| esc(&t(l, &format!("builds.migration.{m}"))),
             );
             let dep = b.deploy_result.as_deref().map_or_else(
-                || "-".to_owned(),
+                || html!("-"),
                 |d| esc(&t(l, &format!("builds.deploy.{d}"))),
             );
             let digest = b
                 .image_digest
                 .as_deref()
-                .map_or_else(|| "-".to_owned(), |d| esc(crate::web::apps::app_pages::short(d)));
+                .map_or_else(|| html!("-"), |d| esc(crate::web::apps::app_pages::short(d)));
             let cancel = if can_manage && b.status == BuildStatus::Queued {
                 let action = format!("/apps/{}/builds/{}/cancel", b.app_id, b.id);
                 form(&action, &cx.csrf, &submit_quiet(l, "builds.cancel"))
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td>\
                  <td class=\"mono\">{}</td><td>{result}{logs}{cancel}</td></tr>",
                 time(&b.created_at),
@@ -74,11 +76,11 @@ pub(super) fn builds_table(
                 ),
                 mig,
                 dep,
-                digest,
+                digest, result = result, logs = logs, cancel = cancel,
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "apps.col.time")),
         esc(&t(l, "builds.col.commit")),
@@ -87,21 +89,22 @@ pub(super) fn builds_table(
         esc(&t(l, "builds.col.deploy")),
         esc(&t(l, "apps.col.digest")),
         esc(&t(l, "apps.col.result")),
+        body = body,
     )
 }
 
 /// The fields that say what to build inside the repository.
-fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Shown) -> String {
+fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Shown) -> Markup {
     // The detected command is shown as the hint of its field, so an empty field reads as
     // "this one".
     let detected = cfg.and_then(source_plan_of);
     let hint = |pick: fn(&SourcePlan) -> String| {
         detected
             .as_ref()
-            .map(|p| format!(" placeholder=\"{}\"", esc(&pick(p))))
+            .map(|p| html!(" placeholder=\"{}\"", esc(&pick(p))))
             .unwrap_or_default()
     };
-    let plan_fields = format!(
+    let plan_fields = html!(
         "{}{}{}",
         field(
             l,
@@ -109,7 +112,7 @@ fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Sho
             "plan_install",
             "text",
             &v.plan_install,
-            &format!(
+            html!(
                 "maxlength=\"500\" dir=\"ltr\"{}",
                 hint(|p| p.install.clone())
             )
@@ -120,7 +123,7 @@ fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Sho
             "plan_build",
             "text",
             &v.plan_build,
-            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.build.clone()))
+            html!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.build.clone()))
         ),
         field(
             l,
@@ -128,10 +131,10 @@ fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Sho
             "plan_start",
             "text",
             &v.plan_start,
-            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.start.clone()))
+            html!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.start.clone()))
         ),
     );
-    format!(
+    html!(
         "{}{}<p><label><input type=\"checkbox\" name=\"submodules\" value=\"1\"{}> {}</label></p>{plan_fields}",
         field(
             l,
@@ -151,6 +154,7 @@ fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Sho
         ),
         if v.submodules { " checked" } else { "" },
         esc(&t(l, "builds.field.submodules")),
+        plan_fields = plan_fields,
     )
 }
 
@@ -161,9 +165,9 @@ pub(super) fn settings_form(
     cfg: Option<&BuildConfig>,
     builders: &[ServerRecord],
     v: &Shown,
-) -> String {
+) -> Markup {
     let l = cx.locale;
-    let options: String = builders
+    let options: Markup = builders
         .iter()
         .map(|s| {
             let sel = if s.id.to_string() == v.builder {
@@ -171,12 +175,18 @@ pub(super) fn settings_form(
             } else {
                 ""
             };
-            format!("<option value=\"{}\"{sel}>{}</option>", s.id, esc(&s.name))
+            html!(
+                "<option value=\"{}\"{sel}>{}</option>",
+                s.id,
+                esc(&s.name),
+                sel = sel
+            )
         })
-        .collect();
-    let select = format!(
+        .collect::<Markup>();
+    let select = html!(
         "<p><label>{}<br><select name=\"builder\" required>{options}</select></label></p>",
-        esc(&t(l, "builds.field.builder"))
+        esc(&t(l, "builds.field.builder")),
+        options = options
     );
     let set = |has: bool| {
         esc(&t(
@@ -188,18 +198,18 @@ pub(super) fn settings_form(
             },
         ))
     };
-    let hint_secret = format!(
+    let hint_secret = html!(
         "<p>{}: {}</p>",
         esc(&t(l, "builds.field.hook_secret")),
         set(cfg.is_some())
     );
-    let hint_key = format!(
+    let hint_key = html!(
         "<p>{}: {}</p>",
         esc(&t(l, "builds.field.deploy_key")),
         set(cfg.is_some_and(|c| c.deploy_key_enc.is_some()))
     );
     let extra = source_fields(l, cfg, v);
-    let inner = format!(
+    let inner = html!(
         "{}{}{}{hint_secret}{}{hint_key}{}<p><label><input type=\"checkbox\" name=\"clear_key\" value=\"1\"> {}</label></p>{}{}{}{}<p><label><input type=\"checkbox\" name=\"auto_deploy\" value=\"1\"{}> {}</label></p>{extra}{}",
         field(
             l,
@@ -268,6 +278,9 @@ pub(super) fn settings_form(
         if v.auto_deploy { " checked" } else { "" },
         esc(&t(l, "builds.field.auto_deploy")),
         submit(l, "builds.save"),
+        hint_secret = hint_secret,
+        hint_key = hint_key,
+        extra = extra,
     );
     anchored(
         "build-settings",
@@ -287,9 +300,9 @@ pub(super) fn plan_section(
     app: &AppRecord,
     cfg: &BuildConfig,
     can_manage: bool,
-) -> String {
+) -> Markup {
     let l = cx.locale;
-    let mut out = format!(
+    let mut out = html!(
         "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "builds.plan.title")),
         esc(&t(l, "builds.plan.intro"))
@@ -299,7 +312,7 @@ pub(super) fn plan_section(
         if c.is_empty() {
             none.clone()
         } else {
-            format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(c))
+            html!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(c))
         }
     };
     match (&cfg.detected_plan, source_plan_of(cfg)) {
@@ -310,13 +323,15 @@ pub(super) fn plan_section(
             } else {
                 format!("{} ({})", p.language.label(), p.framework)
             };
-            let row = |label: &str, a: String, b: String| {
-                format!(
+            let row = |label: &str, a: Markup, b: Markup| {
+                html!(
                     "<tr><th scope=\"row\">{}</th><td>{a}</td><td>{b}</td></tr>",
-                    esc(&t(l, label))
+                    esc(&t(l, label)),
+                    a = a,
+                    b = b
                 )
             };
-            out.push_str(&format!(
+            out.push(html!(
                 "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{}{}{}{}{}{}</tbody></table>",
                 esc(&t(l, "builds.plan.item")),
                 esc(&t(l, "builds.plan.detected")),
@@ -328,21 +343,21 @@ pub(super) fn plan_section(
                 row("builds.plan.start", cmd(&p.start), cmd(&used.start)),
                 row(
                     "builds.plan.port",
-                    p.port.to_string(),
-                    used.port.to_string()
+                    html!("{}", p.port),
+                    html!("{}", used.port)
                 ),
             ));
             if used.language != Language::Static && used.start.is_empty() {
-                out.push_str(&format!(
+                out.push(html!(
                     "<p class=\"sub\">{}</p>",
                     esc(&t(l, "builds.plan.need_start"))
                 ));
             }
         }
         (Some(v), None) if v["dockerfile"].as_bool() == Some(true) => {
-            out.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.plan.dockerfile"))));
+            out.push(html!("<p>{}</p>", esc(&t(l, "builds.plan.dockerfile"))));
         }
-        _ => out.push_str(&format!("<p>{}</p>", esc(&t(l, "builds.plan.none")))),
+        _ => out.push(html!("<p>{}</p>", esc(&t(l, "builds.plan.none")))),
     }
     if cfg.detected_plan.is_some()
         && let Some(source) = cfg.plan_source.as_deref()
@@ -354,16 +369,16 @@ pub(super) fn plan_section(
         };
         let commit = cfg.plan_commit.as_deref().unwrap_or("-");
         let short = commit.get(..12).unwrap_or(commit);
-        out.push_str(&format!(
+        out.push(html!(
             "<p class=\"sub\">{}</p>",
-            esc(&t(l, key)).replace(
+            Markup::trusted(esc(&t(l, key)).replace(
                 "{commit}",
-                &format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(short))
-            )
+                &html!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(short))
+            ))
         ));
     }
     if can_manage {
-        out.push_str(&form_l(
+        out.push(form_l(
             l,
             &format!("/apps/{}/builds/detect", app.id),
             &cx.csrf,
@@ -373,11 +388,11 @@ pub(super) fn plan_section(
     out
 }
 
-pub(super) fn run_form(cx: &Ctx, app: &AppRecord, last: Option<&BuildRow>) -> String {
+pub(super) fn run_form(cx: &Ctx, app: &AppRecord, last: Option<&BuildRow>) -> Markup {
     let l = cx.locale;
     // A fresh key per page view: a double click replays it and queues one build only.
     let key = new_token().unwrap_or_default();
-    let inner = format!(
+    let inner = html!(
         "{}{}{}",
         field(
             l,

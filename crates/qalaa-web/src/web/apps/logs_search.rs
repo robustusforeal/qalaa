@@ -6,6 +6,8 @@
 //! the tasks live in a `JoinSet`, so a closed browser tab or a timeout aborts every SSH read.
 //! Each search is audited with its bounds and the length of the text, never the text itself.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::time::Duration;
 
 use axum::Form;
@@ -139,30 +141,33 @@ async fn search(
     }
 }
 
-fn options(l: Locale, items: &[(Uuid, &str)], chosen: Option<Uuid>) -> String {
-    let mut out = format!(
+fn options(l: Locale, items: &[(Uuid, &str)], chosen: Option<Uuid>) -> Markup {
+    let mut out = html!(
         "<option value=\"\">{}</option>",
         esc(&t(l, "logsearch.all"))
     );
     for (id, name) in items {
         let sel = if chosen == Some(*id) { " selected" } else { "" };
-        out.push_str(&format!(
+        out.push(html!(
             "<option value=\"{id}\"{sel}>{}</option>",
-            esc(name)
+            esc(name),
+            id = id,
+            sel = sel
         ));
     }
     out
 }
 
-fn range_options(l: Locale, window: Window) -> String {
+fn range_options(l: Locale, window: Window) -> Markup {
     Window::ALL
         .iter()
         .map(|w| {
             let sel = if *w == window { " selected" } else { "" };
-            format!(
+            html!(
                 "<option value=\"{}\"{sel}>{}</option>",
                 w.as_str(),
-                esc(&t(l, &format!("logsearch.range.{}", w.as_str())))
+                esc(&t(l, &format!("logsearch.range.{}", w.as_str()))),
+                sel = sel
             )
         })
         .collect()
@@ -175,7 +180,7 @@ fn form_html(
     servers: &[ServerRecord],
     csrf: &str,
     (app, server, window): (Option<Uuid>, Option<Uuid>, Window),
-) -> String {
+) -> Markup {
     let app_items: Vec<_> = apps.iter().map(|a| (a.id, a.name.as_str())).collect();
     let server_ids: Vec<Uuid> = apps.iter().map(|a| a.server_id).collect();
     let server_items: Vec<_> = servers
@@ -183,7 +188,7 @@ fn form_html(
         .filter(|s| server_ids.contains(&s.id))
         .map(|s| (s.id, s.name.as_str()))
         .collect();
-    format!(
+    html!(
         "<form method=\"post\" action=\"/logs/search\" role=\"search\" autocomplete=\"off\">{csrf_field}\
          <p><label>{text_l}<br><input type=\"search\" name=\"q\" value=\"{text}\" maxlength=\"{max}\" required autofocus></label></p>\
          <p><label>{app_l} <select name=\"app\">{apps}</select></label> \
@@ -204,41 +209,41 @@ fn form_html(
     )
 }
 
-fn results_html(l: Locale, f: &Found, shown: &[Hit], more: bool) -> String {
-    let mut out = String::new();
+fn results_html(l: Locale, f: &Found, shown: &[Hit], more: bool) -> Markup {
+    let mut out = Markup::default();
     if f.capped {
-        out.push_str(&format!("<p>{}</p>", esc(&t(l, "logsearch.capped"))));
+        out.push(html!("<p>{}</p>", esc(&t(l, "logsearch.capped"))));
     }
     if f.truncated > 0 {
-        out.push_str(&format!(
+        out.push(html!(
             "<p role=\"status\">{}: {}</p>",
             esc(&t(l, "logsearch.truncated")),
             f.truncated
         ));
     }
     if f.unread > 0 {
-        out.push_str(&format!(
+        out.push(html!(
             "<p role=\"status\">{}: {}</p>",
             esc(&t(l, "logsearch.unread")),
             f.unread
         ));
     }
     if shown.is_empty() {
-        out.push_str(&format!("<p>{}</p>", esc(&t(l, "logsearch.empty"))));
+        out.push(html!("<p>{}</p>", esc(&t(l, "logsearch.empty"))));
         return out;
     }
     if more {
-        out.push_str(&format!("<p>{}</p>", esc(&t(l, "logsearch.more"))));
+        out.push(html!("<p>{}</p>", esc(&t(l, "logsearch.more"))));
     }
-    out.push_str("<table><tbody>");
+    out.push("<table><tbody>");
     for h in shown {
-        out.push_str(&format!(
+        out.push(html!(
             "<tr><td>{}</td><td><code dir=\"ltr\">{}</code></td></tr>",
             esc(&h.app),
             esc(&h.line)
         ));
     }
-    out.push_str("</tbody></table>");
+    out.push("</tbody></table>");
     out
 }
 
@@ -273,15 +278,17 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
                 return internal(l, format_args!("log search: lists not read: {e}"));
             }
         };
-    let head = format!(
+    let head = html!(
         "<p>{}</p><p class=\"banner\" role=\"status\">{}</p>",
         esc(&t(l, "logsearch.intro")),
         esc(&t(l, "logsearch.banner"))
     );
-    let shown = |status: StatusCode, text: &str, sel, inner: &str| {
-        let body = format!(
+    let shown = |status: StatusCode, text: &str, sel, inner: &Markup| {
+        let body = html!(
             "{head}{}{inner}",
-            form_html(l, text, &visible, &servers, &cx.csrf, sel)
+            form_html(l, text, &visible, &servers, &cx.csrf, sel),
+            head = head,
+            inner = inner
         );
         page(l, status, "logsearch.title", &nav(&cx), &body)
     };
@@ -301,7 +308,7 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
     let sel = (app, server, window);
     let text = p.q.as_deref().filter(|_| searching);
     let Some(text) = text.and_then(logsearch::normalize_text) else {
-        return shown(StatusCode::OK, "", sel, "");
+        return shown(StatusCode::OK, "", sel, &Markup::default());
     };
     // A chosen app outside the user's limit is simply not in `visible`, so it finds nothing.
     let targets: Vec<AppRecord> = visible

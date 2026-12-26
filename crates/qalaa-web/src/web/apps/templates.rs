@@ -2,6 +2,8 @@
 //! info page per app. Picking one opens the normal new-app form pre-filled (see
 //! `apps::new_get`); nothing is created here, so an install is exactly the manual path.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -62,19 +64,19 @@ pub(in crate::web) fn matches(
         )
 }
 
-fn filter_form(l: Locale, q: &str, cat: Option<Category>) -> String {
-    let options: String = Category::ALL
+fn filter_form(l: Locale, q: &str, cat: Option<Category>) -> Markup {
+    let options: Markup = Category::ALL
         .iter()
         .map(|c| {
-            format!(
+            html!(
                 "<option value=\"{}\"{}>{}</option>",
                 c.as_str(),
                 if Some(*c) == cat { " selected" } else { "" },
                 esc(&t(l, c.key()))
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<form method=\"get\" action=\"/apps/templates\" role=\"search\">\
          <p><label>{}<br><input type=\"search\" name=\"q\" value=\"{}\" maxlength=\"{MAX_QUERY_CHARS}\" \
          autocomplete=\"off\"></label></p>\
@@ -84,6 +86,8 @@ fn filter_form(l: Locale, q: &str, cat: Option<Category>) -> String {
         esc(&t(l, "store.category")),
         esc(&t(l, "store.all")),
         submit(l, "store.filter"),
+        MAX_QUERY_CHARS = MAX_QUERY_CHARS,
+        options = options,
     )
 }
 
@@ -99,11 +103,11 @@ pub async fn list_get(
     let q: String = query.q.trim().chars().take(MAX_QUERY_CHARS).collect();
     let needle = q.to_lowercase();
     let cat = Category::parse(&query.category);
-    let rows: String = TEMPLATES
+    let rows: Markup = TEMPLATES
         .iter()
         .filter(|x| matches(l, x, &needle, cat))
         .map(|x| {
-            format!(
+            html!(
                 "<tr><td><a href=\"/apps/templates/{id}\">{name}</a></td><td>{cat}</td><td>{desc}</td>\
                  <td class=\"mono\" dir=\"ltr\">{repo}:{tag}</td>\
                  <td><a href=\"/apps/new?template={id}\">{use_}</a></td></tr>",
@@ -116,11 +120,11 @@ pub async fn list_get(
                 use_ = esc(&t(l, "templates.use")),
             )
         })
-        .collect();
+        .collect::<Markup>();
     // The databases are created by the managed database path, which gives each a
     // persistent volume and a generated password; the form there is pre-selected. They have
     // no category, so a category filter hides them.
-    let db_rows: String = Engine::ALL
+    let db_rows: Markup = Engine::ALL
         .iter()
         .filter(|e| {
             cat.is_none()
@@ -134,7 +138,7 @@ pub async fn list_get(
                 )
         })
         .map(|e| {
-            format!(
+            html!(
                 "<tr><td>{name}</td><td></td><td>{desc}</td><td class=\"mono\" dir=\"ltr\">{repo}:{tag}</td>\
                  <td><a href=\"/databases/new?engine={id}\">{use_}</a></td></tr>",
                 name = esc(&t(l, &format!("databases.engine.{}", e.as_str()))),
@@ -145,8 +149,8 @@ pub async fn list_get(
                 use_ = esc(&t(l, "templates.use")),
             )
         })
-        .collect();
-    let head = format!(
+        .collect::<Markup>();
+    let head = html!(
         "<tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th>\
          <th scope=\"col\">{}</th><th scope=\"col\"></th></tr>",
         esc(&t(l, "apps.col.name")),
@@ -154,78 +158,89 @@ pub async fn list_get(
         esc(&t(l, "templates.image")),
     );
     let apps = if rows.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!("<table><thead>{head}</thead><tbody>{rows}</tbody></table>")
+        html!(
+            "<table><thead>{head}</thead><tbody>{rows}</tbody></table>",
+            head = head,
+            rows = rows
+        )
     };
     let dbs = if db_rows.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!(
+        html!(
             "<h2>{}</h2><p>{}</p><table><thead>{head}</thead><tbody>{db_rows}</tbody></table>",
             esc(&t(l, "templates.databases")),
             esc(&t(l, "templates.databases_note")),
+            head = head,
+            db_rows = db_rows,
         )
     };
     let none = if rows.is_empty() && db_rows.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "store.none")))
+        html!("<p>{}</p>", esc(&t(l, "store.none")))
     } else {
-        String::new()
+        Markup::default()
     };
-    let body = format!(
+    let body = html!(
         "<p>{}</p>{}{apps}{dbs}{none}",
         esc(&t(l, "templates.intro")),
         filter_form(l, &q, cat),
+        apps = apps,
+        dbs = dbs,
+        none = none,
     );
     page(l, StatusCode::OK, "templates.title", &nav(&cx), &body)
 }
 
-fn info_row(l: Locale, key: &str, value: &str) -> String {
-    format!(
+fn info_row(l: Locale, key: &str, value: &Markup) -> Markup {
+    html!(
         "<tr><th scope=\"row\">{}</th><td>{value}</td></tr>",
-        esc(&t(l, key))
+        esc(&t(l, key)),
+        value = value
     )
 }
 
 /// One line per environment variable: its name and what fills it.
-fn env_list(l: Locale, tpl: &Template) -> String {
+fn env_list(l: Locale, tpl: &Template) -> Markup {
     if tpl.env.is_empty() {
-        return "-".to_owned();
+        return html!("-");
     }
-    let items: String = tpl
+    let items: Markup = tpl
         .env
         .iter()
         .map(|v| {
             let how = match v.kind {
-                EnvKind::Plain(d) => format!("= {}", esc(d)),
+                EnvKind::Plain(d) => html!("= {}", esc(d)),
                 EnvKind::Secret => esc(&t(l, "store.env.secret")),
                 EnvKind::Generated => esc(&t(l, "store.env.generated")),
             };
-            format!(
+            html!(
                 "<li><span class=\"mono\" dir=\"ltr\">{}</span> {how}</li>",
-                esc(v.key)
+                esc(v.key),
+                how = how
             )
         })
-        .collect();
-    format!("<ul>{items}</ul>")
+        .collect::<Markup>();
+    html!("<ul>{items}</ul>", items = items)
 }
 
-fn volume_list(tpl: &Template) -> String {
+fn volume_list(tpl: &Template) -> Markup {
     if tpl.volumes.is_empty() {
-        return "-".to_owned();
+        return html!("-");
     }
-    let items: String = tpl
+    let items: Markup = tpl
         .volumes
         .iter()
         .map(|(name, path)| {
-            format!(
+            html!(
                 "<li><span class=\"mono\" dir=\"ltr\">{} : {}</span></li>",
                 esc(name),
                 esc(path)
             )
         })
-        .collect();
-    format!("<ul>{items}</ul>")
+        .collect::<Markup>();
+    html!("<ul>{items}</ul>", items = items)
 }
 
 /// The info page of one app: image and version, resources, port, volumes, variables,
@@ -242,7 +257,7 @@ pub async fn detail_get(
     let Some(tpl) = templates::find(&id) else {
         return not_found(l);
     };
-    let mono = |s: &str| format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(s));
+    let mono = |s: &str| html!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(s));
     let rows = [
         info_row(l, "store.category", &esc(&t(l, tpl.category.key()))),
         info_row(
@@ -255,7 +270,7 @@ pub async fn detail_get(
         info_row(
             l,
             "store.resources",
-            &format!(
+            &html!(
                 "{} {} MB, {} {} MB",
                 esc(&t(l, "store.ram")),
                 tpl.min_ram_mb,
@@ -269,14 +284,15 @@ pub async fn detail_get(
         info_row(
             l,
             "store.upstream",
-            &format!(
+            &html!(
                 "<a href=\"{u}\" rel=\"noopener noreferrer\" dir=\"ltr\">{u}</a>",
                 u = esc(tpl.url)
             ),
         ),
     ]
-    .concat();
-    let body = format!(
+    .into_iter()
+    .collect::<Markup>();
+    let body = html!(
         "<h2>{}</h2><p>{}</p><table><tbody>{rows}</tbody></table>\
          <p><a href=\"/apps/new?template={}\">{}</a> <a href=\"/apps/templates\">{}</a></p>",
         esc(tpl.name),
@@ -284,6 +300,7 @@ pub async fn detail_get(
         esc(tpl.id),
         esc(&t(l, "store.install")),
         esc(&t(l, "store.back")),
+        rows = rows,
     );
     page(l, StatusCode::OK, "store.detail", &nav(&cx), &body)
 }
@@ -339,7 +356,7 @@ mod tests {
         assert!(umami.contains("DATABASE_URL") && umami.contains("APP_SECRET"));
         let grafana = env_list(l, tpl("grafana"));
         assert!(grafana.contains("GF_USERS_ALLOW_SIGN_UP") && grafana.contains("= false"));
-        assert_eq!(env_list(l, tpl("whoami")), "-");
+        assert_eq!(env_list(l, tpl("whoami")), Markup::trusted("-"));
         assert!(volume_list(tpl("gitea")).contains("data : /var/lib/gitea"));
     }
 }

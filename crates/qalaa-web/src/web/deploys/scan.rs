@@ -4,6 +4,8 @@
 //! finding reaches the threshold or when the scan cannot run. Only an Owner sets the rule or
 //! deploys past a refusal, and both are audited. The scan itself is in `deploy_flow`.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -38,64 +40,70 @@ fn mode_label(l: Locale, m: Mode) -> String {
     )
 }
 
-fn options(current: &str, items: &[(&str, String)]) -> String {
+fn options(current: &str, items: &[(&'static str, String)]) -> Markup {
     items
         .iter()
         .map(|(value, label)| {
             let sel = if *value == current { " selected" } else { "" };
-            format!("<option value=\"{value}\"{sel}>{}</option>", esc(label))
+            html!(
+                "<option value=\"{value}\"{sel}>{}</option>",
+                esc(label),
+                value = value,
+                sel = sel
+            )
         })
         .collect()
 }
 
-fn counts_line(l: Locale, s: &StoredScan) -> String {
-    Severity::ALL
+fn counts_line(l: Locale, s: &StoredScan) -> Markup {
+    let counts = Severity::ALL
         .iter()
-        .map(|sev| format!("{} {}", esc(&t(l, sev.label_key())), s.report.count(*sev)))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .map(|sev| html!("{} {}", esc(&t(l, sev.label_key())), s.report.count(*sev)))
+        .collect::<Vec<_>>();
+    Markup::join(&counts, ", ")
 }
 
 /// A short mark for a row of the deployment history.
-pub fn badge(l: Locale, s: &StoredScan) -> String {
+pub fn badge(l: Locale, s: &StoredScan) -> Markup {
     let over = if s.overridden {
-        format!(", {}", esc(&t(l, "scan.overridden")))
+        html!(", {}", esc(&t(l, "scan.overridden")))
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<br><small>{}: {}{over}</small>",
         esc(&t(l, s.status.label_key())),
-        counts_line(l, s)
+        counts_line(l, s),
+        over = over
     )
 }
 
-fn findings_table(l: Locale, s: &StoredScan) -> String {
+fn findings_table(l: Locale, s: &StoredScan) -> Markup {
     if s.report.findings.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let rows: String = s
+    let rows: Markup = s
         .report
         .findings
         .iter()
         .take(SHOWN)
         .map(|f| {
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",
                 esc(&f.id),
                 esc(&t(l, f.severity.label_key())),
                 esc(&f.package),
                 esc(&f.installed),
-                if f.fixed.is_empty() { "-".to_owned() } else { esc(&f.fixed) },
+                if f.fixed.is_empty() { html!("-") } else { esc(&f.fixed) },
             )
         })
-        .collect();
+        .collect::<Markup>();
     let more = if s.report.truncated || s.report.findings.len() > SHOWN {
-        format!("<p>{}</p>", esc(&t(l, "scan.truncated")))
+        html!("<p>{}</p>", esc(&t(l, "scan.truncated")))
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<details><summary>{}</summary><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>{more}</details>",
         esc(&t(l, "scan.findings")),
         esc(&t(l, "scan.col.id")),
@@ -103,22 +111,25 @@ fn findings_table(l: Locale, s: &StoredScan) -> String {
         esc(&t(l, "scan.col.package")),
         esc(&t(l, "scan.col.installed")),
         esc(&t(l, "scan.col.fixed")),
+        rows = rows,
+        more = more,
     )
 }
 
-fn latest(l: Locale, s: &StoredScan) -> String {
+fn latest(l: Locale, s: &StoredScan) -> Markup {
     let note = if s.status == Status::Unavailable {
-        format!("<p>{}</p>", esc(&s.note))
+        html!("<p>{}</p>", esc(&s.note))
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<h3>{}</h3><p>{}: {}</p><p>{}</p>{note}{}",
         esc(&t(l, "scan.latest")),
         time(&s.scanned),
         esc(&t(l, s.status.label_key())),
         counts_line(l, s),
         findings_table(l, s),
+        note = note,
     )
 }
 
@@ -129,21 +140,25 @@ pub async fn section(
     app: &AppRecord,
     can_set: bool,
     scans: &[StoredScan],
-) -> String {
+) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "scan.title"));
     let p = match scan_store::get_policy(&st.pool, app.id).await {
         Ok(p) => p,
         Err(e) => {
             tracing::error!("scan rule of app {} unavailable: {e}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let intro = esc(&t(l, "scan.intro"));
     let no_scanner = if p.mode != Mode::Off && st.cfg.scanner_image.is_none() {
-        format!("<p>{}</p>", esc(&t(l, "scan.no_scanner")))
+        html!("<p>{}</p>", esc(&t(l, "scan.no_scanner")))
     } else {
-        String::new()
+        Markup::default()
     };
     let last = scans.first().map(|s| latest(l, s)).unwrap_or_default();
     let rule = if can_set {
@@ -164,22 +179,30 @@ pub async fn section(
         .iter()
         .map(|s| (s.as_str(), t(l, s.label_key())))
         .collect();
-        let inner = format!(
+        let inner = html!(
             "<p><label>{}<br><select name=\"mode\">{modes}</select></label></p><p><label>{}<br><select name=\"threshold\">{}</select></label></p>{}",
             esc(&t(l, "scan.field.mode")),
             esc(&t(l, "scan.field.threshold")),
             options(p.threshold.as_str(), &levels),
             submit(l, "scan.save"),
+            modes = modes,
         );
         form(&format!("/apps/{}/scan-policy", app.id), &cx.csrf, &inner)
     } else {
-        format!(
+        html!(
             "<p>{}: {}</p>",
             esc(&mode_label(l, p.mode)),
             esc(&t(l, p.threshold.label_key()))
         )
     };
-    format!("<h2>{title}</h2><p>{intro}</p>{no_scanner}{rule}{last}")
+    html!(
+        "<h2>{title}</h2><p>{intro}</p>{no_scanner}{rule}{last}",
+        title = title,
+        intro = intro,
+        no_scanner = no_scanner,
+        rule = rule,
+        last = last
+    )
 }
 
 #[derive(Deserialize)]
@@ -232,8 +255,8 @@ pub async fn policy_post(
 }
 
 /// The checkbox of the deploy form that lets an Owner deploy past a refusal.
-pub fn override_box(l: Locale) -> String {
-    format!(
+pub fn override_box(l: Locale) -> Markup {
+    html!(
         "<p><label><input type=\"checkbox\" name=\"override_scan\" value=\"on\"> {}</label></p>",
         esc(&t(l, "scan.override"))
     )
@@ -301,7 +324,7 @@ mod tests {
         assert!(h.contains("CVE-1"));
         assert_eq!(
             findings_table(Locale::En, &stored(Status::Clean, vec![], false)),
-            ""
+            Markup::trusted("")
         );
     }
 
@@ -310,7 +333,7 @@ mod tests {
         let s = stored(Status::Blocked, vec![finding("CVE-1")], true);
         let h = badge(Locale::En, &s);
         assert!(h.contains("Critical 1") && h.contains("High 0"), "{h}");
-        assert!(h.contains(&esc(&t(Locale::En, "scan.overridden"))));
+        assert!(h.contains(&*esc(&t(Locale::En, "scan.overridden"))));
     }
 
     #[test]

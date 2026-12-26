@@ -1,6 +1,8 @@
 //! The home page: a greeting, four stat cards, what needs attention, and the setup guide.
 //! Every number comes from rows the panel already stores. Nothing here talks to a server.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 
 use axum::Form;
@@ -112,8 +114,8 @@ pub async fn dismiss_post(
     redirect("/home")
 }
 
-fn card(l: Locale, label: &str, value: &str, sub: &str) -> String {
-    format!(
+fn card(l: Locale, label: &str, value: &Markup, sub: &Markup) -> Markup {
+    html!(
         "<div class=\"card\"><h2>{}</h2><p class=\"big\">{}</p><p class=\"sub\">{}</p></div>",
         esc(&t(l, label)),
         value,
@@ -121,7 +123,7 @@ fn card(l: Locale, label: &str, value: &str, sub: &str) -> String {
     )
 }
 
-fn no_data(l: Locale) -> String {
+fn no_data(l: Locale) -> Markup {
     esc(&t(l, "home.card.no_data"))
 }
 
@@ -133,12 +135,12 @@ fn ratio(
     bad: usize,
     all_ok: &str,
     bad_key: &str,
-) -> (String, String) {
+) -> (Markup, Markup) {
     let Some(n) = on else {
-        return (no_data(l), String::new());
+        return (no_data(l), Markup::default());
     };
     let line = if bad > 0 {
-        format!("{bad} {}", esc(&t(l, bad_key)))
+        html!("{bad} {}", esc(&t(l, bad_key)), bad = bad)
     } else if total == 0 {
         esc(&t(l, "home.card.none_yet"))
     } else if n == total {
@@ -146,10 +148,10 @@ fn ratio(
     } else {
         no_data(l)
     };
-    (format!("{n}/{total}"), line)
+    (html!("{n}/{total}", n = n, total = total), line)
 }
 
-fn cards_html(l: Locale, c: &Cards) -> String {
+fn cards_html(l: Locale, c: &Cards) -> Markup {
     let (sv, sl) = ratio(
         l,
         c.servers_online,
@@ -168,11 +170,11 @@ fn cards_html(l: Locale, c: &Cards) -> String {
     );
     let uptime = c
         .uptime_pct
-        .map_or_else(|| no_data(l), |p| format!("{p:.2}%"));
+        .map_or_else(|| no_data(l), |p| html!("{p:.2}%", p = p));
     let monitors = if c.monitors == 0 {
         esc(&t(l, "home.card.no_monitors"))
     } else {
-        format!(
+        html!(
             "{} {}, {} {}",
             c.monitors,
             esc(&t(l, "home.card.monitors")),
@@ -180,57 +182,72 @@ fn cards_html(l: Locale, c: &Cards) -> String {
             esc(&t(l, "home.card.monitors_up"))
         )
     };
-    let cpu = c.cpu_pct.map_or_else(|| no_data(l), |p| format!("{p:.0}%"));
-    format!(
+    let cpu = c
+        .cpu_pct
+        .map_or_else(|| no_data(l), |p| html!("{p:.0}%", p = p));
+    html!(
         "<div class=\"cards\">{}{}{}{}</div>",
         card(l, "home.card.servers", &sv, &sl),
         card(l, "home.card.apps", &av, &al),
         card(l, "home.card.uptime", &uptime, &monitors),
-        card(l, "home.card.cpu", &cpu, ""),
+        card(l, "home.card.cpu", &cpu, &Markup::default()),
     )
 }
 
-fn item_html(l: Locale, csrf: &str, p: &Problem) -> String {
+fn item_html(l: Locale, csrf: &str, p: &Problem) -> Markup {
     let who = if p.subject.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!("<strong>{}</strong> ", esc(&p.subject))
+        html!("<strong>{}</strong> ", esc(&p.subject))
     };
     let metric = if p.metric.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!(" ({})", esc(&t(l, &home_cards::metric_key(&p.metric))))
+        html!(" ({})", esc(&t(l, &home_cards::metric_key(&p.metric))))
     };
     let dismiss = form(
         "/home/dismiss",
         csrf,
-        &format!(
+        &html!(
             "{}{}",
             hidden("key", &p.key()),
             submit_quiet(l, "home.dismiss")
         ),
     );
-    format!(
+    html!(
         "<li class=\"attn-item\"><span>{who}{}{metric}</span>\
          <span class=\"attn-act\"><a href=\"{}\">{}</a>{dismiss}</span></li>",
         esc(&t(l, p.kind.key())),
         esc(&p.href()),
-        esc(&t(l, "home.review"))
+        esc(&t(l, "home.review")),
+        who = who,
+        metric = metric,
+        dismiss = dismiss
     )
 }
 
-fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table: &str) -> String {
+fn render(
+    l: Locale,
+    name: &str,
+    csrf: &str,
+    f: &Facts,
+    items: &[Problem],
+    table: &Markup,
+) -> Markup {
     let (key, with_number) = home_cards::summary_key(l, items.len());
     let line = if with_number {
-        format!("{} {}", items.len(), esc(&t(l, key)))
+        html!("{} {}", items.len(), esc(&t(l, key)))
     } else {
         esc(&t(l, key))
     };
     let attn = if items.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "home.nothing")))
+        html!("<p>{}</p>", esc(&t(l, "home.nothing")))
     } else {
-        let li: String = items.iter().map(|p| item_html(l, csrf, p)).collect();
-        format!("<ul class=\"attn\">{li}</ul>")
+        let li: Markup = items
+            .iter()
+            .map(|p| item_html(l, csrf, p))
+            .collect::<Markup>();
+        html!("<ul class=\"attn\">{li}</ul>", li = li)
     };
 
     let setup = HomeSummary {
@@ -241,7 +258,7 @@ fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table
     };
     let steps = setup_steps(&setup);
     let done = steps.iter().filter(|x| x.done).count();
-    let guide: String = steps
+    let guide: Markup = steps
         .iter()
         .map(|x| {
             let mark = if x.done {
@@ -249,16 +266,16 @@ fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table
             } else {
                 "home.setup_todo"
             };
-            format!(
+            html!(
                 "<li><a href=\"{}\">{}</a> - {}</li>",
                 x.href,
                 esc(&t(l, x.key)),
                 esc(&t(l, mark))
             )
         })
-        .collect();
+        .collect::<Markup>();
 
-    format!(
+    html!(
         "<section><h2>{}, {}</h2><p class=\"sum\">{line}</p></section>\
          {}\
          <section><h2>{}</h2>{attn}</section>{table}\
@@ -269,6 +286,11 @@ fn render(l: Locale, name: &str, csrf: &str, f: &Facts, items: &[Problem], table
         esc(&t(l, "home.attention")),
         esc(&t(l, "home.setup")),
         steps.len(),
+        line = line,
+        attn = attn,
+        table = table,
+        done = done,
+        guide = guide,
     )
 }
 
@@ -299,7 +321,14 @@ mod tests {
             users: 1,
             ..Facts::default()
         };
-        let html = render(Locale::En, "owner", "tok", &f, &problems(&f), "");
+        let html = render(
+            Locale::En,
+            "owner",
+            "tok",
+            &f,
+            &problems(&f),
+            &Markup::trusted(""),
+        );
         assert!(html.contains("href=\"/servers/new\""));
         assert!(html.contains("(0/4)"));
     }
@@ -308,7 +337,14 @@ mod tests {
     fn an_item_has_a_review_link_and_a_dismiss_form_with_csrf() {
         let f = down_server();
         let items = problems(&f);
-        let html = render(Locale::En, "owner", "tok123", &f, &items, "");
+        let html = render(
+            Locale::En,
+            "owner",
+            "tok123",
+            &f,
+            &items,
+            &Markup::trusted(""),
+        );
         assert!(html.contains("<strong>edge</strong>"));
         assert!(html.contains("action=\"/home/dismiss\""));
         assert!(html.contains("name=\"csrf\" value=\"tok123\""));
@@ -321,7 +357,14 @@ mod tests {
     fn the_attention_section_comes_before_the_servers_table() {
         let f = down_server();
         let table = "<section class=\"srv-table\">T</section>";
-        let html = render(Locale::En, "owner", "tok", &f, &problems(&f), table);
+        let html = render(
+            Locale::En,
+            "owner",
+            "tok",
+            &f,
+            &problems(&f),
+            &Markup::trusted(table),
+        );
         let cards = html.find("class=\"cards\"").unwrap_or(usize::MAX);
         let attn = html.find("Needs attention").unwrap_or(usize::MAX);
         let tbl = html.find(table).unwrap_or(usize::MAX);
@@ -338,7 +381,7 @@ mod tests {
             users: 2,
             ..Facts::default()
         };
-        let html = render(Locale::En, "owner", "tok", &f, &[], "");
+        let html = render(Locale::En, "owner", "tok", &f, &[], &Markup::trusted(""));
         assert!(html.contains("All good"));
         assert!(html.contains("Nothing needs your attention"));
     }
@@ -352,14 +395,28 @@ mod tests {
 
     #[test]
     fn the_name_is_escaped() {
-        let html = render(Locale::En, "<b>x</b>", "t", &Facts::default(), &[], "");
+        let html = render(
+            Locale::En,
+            "<b>x</b>",
+            "t",
+            &Facts::default(),
+            &[],
+            &Markup::trusted(""),
+        );
         assert!(!html.contains("<b>x</b>"));
     }
 
     #[test]
     fn arabic_renders_without_missing_keys() {
         let f = down_server();
-        let html = render(Locale::Ar, "owner", "t", &f, &problems(&f), "");
+        let html = render(
+            Locale::Ar,
+            "owner",
+            "t",
+            &f,
+            &problems(&f),
+            &Markup::trusted(""),
+        );
         let key_prefix = ["home", "."].concat();
         assert!(!html.contains(&key_prefix));
     }

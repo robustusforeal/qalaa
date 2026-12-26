@@ -4,6 +4,8 @@
 //! hold secrets and its output may print them, which is why logs are limited the same way.
 //! A job never overlaps itself, which the database enforces (see `jobs_store`).
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -42,7 +44,7 @@ pub struct JobForm {
     command: String,
 }
 
-fn status_label(l: Locale, status: &str) -> String {
+fn status_label(l: Locale, status: &str) -> Markup {
     let key = match status {
         "succeeded" => "jobs.status.succeeded",
         "failed" => "jobs.status.failed",
@@ -52,7 +54,7 @@ fn status_label(l: Locale, status: &str) -> String {
     esc(&t(l, key))
 }
 
-fn run_row(l: Locale, r: &RunRow) -> String {
+fn run_row(l: Locale, r: &RunRow) -> Markup {
     let exit = r
         .exit_code
         .map_or_else(|| "-".to_owned(), |c| c.to_string());
@@ -62,29 +64,31 @@ fn run_row(l: Locale, r: &RunRow) -> String {
         .map(|c| esc(&t(l, &format!("jobs.code.{c}"))))
         .unwrap_or_default();
     let output = if r.output.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!(
+        html!(
             "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
             esc(&t(l, "jobs.output")),
             esc(&r.output)
         )
     };
-    format!(
+    html!(
         "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{why}{output}</td></tr>",
         time(&utc_text(r.created_at)),
         esc(&t(l, &format!("jobs.trigger.{}", r.trigger))),
         status_label(l, &r.status),
         esc(&exit),
+        why = why,
+        output = output,
     )
 }
 
-fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
+fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> Markup {
     let l = cx.locale;
     let last = runs.first().map_or_else(
         || esc(&t(l, "jobs.never")),
         |r| {
-            format!(
+            html!(
                 "{} ({})",
                 status_label(l, &r.status),
                 time(&utc_text(r.finished_at.unwrap_or(r.created_at)))
@@ -96,7 +100,7 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
     } else {
         esc(&t(l, "jobs.disabled"))
     };
-    let post = |tail: &str, inner: &str| {
+    let post = |tail: &str, inner: &Markup| {
         form(
             &format!("/apps/{app}/jobs/{}/{tail}", j.id),
             &cx.csrf,
@@ -105,7 +109,7 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
     };
     let toggle = post(
         "toggle",
-        &format!(
+        &html!(
             "{}{}",
             hidden("on", if j.enabled { "0" } else { "1" }),
             submit_quiet(
@@ -119,10 +123,10 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
         ),
     );
     let history = if runs.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        let rows: String = runs.iter().map(|r| run_row(l, r)).collect();
-        format!(
+        let rows: Markup = runs.iter().map(|r| run_row(l, r)).collect::<Markup>();
+        html!(
             "<details><summary>{}</summary><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>\
              <th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table></details>",
             esc(&t(l, "jobs.recent")),
@@ -130,9 +134,10 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
             esc(&t(l, "jobs.col.trigger")),
             esc(&t(l, "apps.col.status")),
             esc(&t(l, "jobs.col.exit")),
+            rows = rows,
         )
     };
-    format!(
+    html!(
         "<tr><td>{}</td><td class=\"mono\">{} {}</td><td><code>{}</code></td><td>{next}</td><td>{last}</td>\
          <td>{}{toggle}{}</td></tr><tr><td colspan=\"6\">{history}</td></tr>",
         esc(&j.name),
@@ -141,13 +146,17 @@ fn job_block(cx: &Ctx, app: Uuid, j: &JobRow, runs: &[RunRow]) -> String {
         esc(&j.command),
         post("run", &submit_quiet(l, "jobs.run_now")),
         post("delete", &submit_danger(l, "jobs.delete")),
+        next = next,
+        last = last,
+        toggle = toggle,
+        history = history,
     )
 }
 
 /// The section of the app page. Empty for anyone who may not manage the app.
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     if !can_manage {
-        return String::new();
+        return Markup::default();
     }
     let l = cx.locale;
     let title = esc(&t(l, "jobs.title"));
@@ -155,13 +164,14 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         Ok(v) => v,
         Err(e) => {
             tracing::error!("jobs of app {} unavailable: {e}", app.id);
-            return format!(
+            return html!(
                 "<h2>{title}</h2>{}",
-                crate::web::html::alert(l, "error.internal")
+                crate::web::html::alert(l, "error.internal"),
+                title = title
             );
         }
     };
-    let mut blocks = String::new();
+    let mut blocks = Markup::default();
     for j in &list {
         let runs = jobs_store::list_runs(&st.pool, j.id, RUNS_SHOWN)
             .await
@@ -169,7 +179,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
                 tracing::error!("runs of job {} unavailable: {e}", j.id);
                 Vec::new()
             });
-        blocks.push_str(&job_block(cx, app.id, j, &runs));
+        blocks.push(job_block(cx, app.id, j, &runs));
     }
     let table = if list.is_empty() {
         empty_section(
@@ -181,7 +191,7 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             "jobs.add",
         )
     } else {
-        format!(
+        html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead>\
              <tbody>{blocks}</tbody></table>",
             esc(&t(l, "jobs.col.name")),
@@ -189,19 +199,22 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
             esc(&t(l, "jobs.col.command")),
             esc(&t(l, "jobs.col.next")),
             esc(&t(l, "jobs.col.last")),
+            blocks = blocks,
         )
     };
     let add = add_form(l, &cx.csrf, app.id, &JobForm::default(), None);
-    format!(
+    html!(
         "<h2>{title}</h2><p>{}</p>{table}{}",
         esc(&t(l, "jobs.intro")),
         anchored("add-job", &add),
+        title = title,
+        table = table,
     )
 }
 
 /// The new-job form, filled with `v`. `error` is the key of what was wrong with it, shown
 /// beside the field it is about.
-fn add_form(l: Locale, csrf: &str, app: Uuid, v: &JobForm, error: Option<&str>) -> String {
+fn add_form(l: Locale, csrf: &str, app: Uuid, v: &JobForm, error: Option<&str>) -> Markup {
     let at = |part: &str| error.filter(|k| k.ends_with(part));
     let name_err = error.filter(|k| k.ends_with("name") || k.ends_with("duplicate"));
     let timezone = if error.is_none() {
@@ -213,7 +226,7 @@ fn add_form(l: Locale, csrf: &str, app: Uuid, v: &JobForm, error: Option<&str>) 
         l,
         &format!("/apps/{app}/jobs"),
         csrf,
-        &format!(
+        &html!(
             "{}{}{}{}{}",
             field_err(
                 l,
@@ -259,7 +272,7 @@ fn add_form(l: Locale, csrf: &str, app: Uuid, v: &JobForm, error: Option<&str>) 
 fn refused_add(cx: &Ctx, status: StatusCode, app: Uuid, v: &JobForm, key: &str) -> Response {
     let l = cx.locale;
     let form = add_form(l, &cx.csrf, app, v, Some(key));
-    let body = format!("{}{form}", alert(l, key));
+    let body = html!("{}{form}", alert(l, key), form = form);
     page(l, status, "error.title", &nav(cx), &body)
 }
 
@@ -498,7 +511,7 @@ mod tests {
     #[test]
     fn a_run_with_an_error_code_shows_the_reason() {
         let h = run_row(Locale::En, &run("failed", None, "", Some("no_container")));
-        assert!(h.contains(&esc(&t(Locale::En, "jobs.code.no_container"))));
+        assert!(h.contains(&*esc(&t(Locale::En, "jobs.code.no_container"))));
         // A missing key would show as itself, so look for the key prefix (built, not a literal).
         assert!(
             !h.contains(&format!("{}.code.", "jobs")),

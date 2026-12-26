@@ -1,6 +1,7 @@
 //! Changing a backup target in place (schedule, retention, drill) and pausing it. The
 //! source of a target never changes here, so its history stays what it says it is.
 
+use crate::html;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -66,13 +67,13 @@ async fn edit_page(
     let mut drill_srv = vec![(String::new(), t(l, "backups.field.same_server"))];
     drill_srv.extend(servers.iter().map(|s| (s.id.to_string(), s.name.clone())));
     let mut inner = fieldset(l, "backups.legend.schedule", &schedule_fields(l, Some(tg)));
-    inner.push_str(&fieldset(
+    inner.push(fieldset(
         l,
         "backups.legend.drill",
         &drill_fields(l, &drill_srv, Some(tg), tg.kind.as_str()),
     ));
-    inner.push_str(&submit(l, "backups.edit.save"));
-    let body = format!(
+    inner.push(submit(l, "backups.edit.save"));
+    let body = html!(
         "{}<p><strong>{} / {}</strong></p>{}<p><a href=\"/backups\">&larr;</a></p>",
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         esc(&tg.app_name),

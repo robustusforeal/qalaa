@@ -1,14 +1,16 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
 /// Shown on the confirmation page when the login or Docker does not work. Saving is still
 /// allowed, but only with the box ticked.
-pub(super) fn problem_box(l: Locale, problem: Option<&Status>) -> String {
+pub(super) fn problem_box(l: Locale, problem: Option<&Status>) -> Markup {
     let Some(p) = problem else {
-        return String::new();
+        return Markup::default();
     };
-    format!(
+    html!(
         "<p role=\"alert\"><strong>{}</strong></p><p>{}</p><p><label><input type=\"checkbox\" name=\"save_anyway\" value=\"1\" required> {}</label></p>",
         status_cell(l, p),
         esc(&t(l, "servers.check.failed")),
@@ -16,9 +18,9 @@ pub(super) fn problem_box(l: Locale, problem: Option<&Status>) -> String {
     )
 }
 
-pub(super) fn status_cell(l: Locale, s: &Status) -> String {
+pub(super) fn status_cell(l: Locale, s: &Status) -> Markup {
     match s {
-        Status::Online(v) => format!("{} ({})", esc(&t(l, "servers.status.online")), esc(v)),
+        Status::Online(v) => html!("{} ({})", esc(&t(l, "servers.status.online")), esc(v)),
         Status::HostKeyRefused => esc(&t(l, "servers.status.hostkey")),
         Status::KeyNeedsPassphrase => esc(&t(l, "servers.status.key_passphrase_missing")),
         Status::KeyWrongPassphrase => esc(&t(l, "servers.status.key_passphrase_wrong")),
@@ -31,22 +33,23 @@ pub(super) fn status_cell(l: Locale, s: &Status) -> String {
 }
 
 /// The pinned key as a short prefix, with the whole value in the tooltip. The edit page shows it whole.
-pub(super) fn fingerprint_cell(fp: &str) -> String {
+pub(super) fn fingerprint_cell(fp: &str) -> Markup {
     let short = crate::web::apps::app_pages::short(fp);
     let dots = if short.len() < fp.len() {
         "\u{2026}"
     } else {
         ""
     };
-    format!(
+    html!(
         "<td class=\"mono nw\" title=\"{}\">{}{dots}</td>",
         esc(fp),
-        esc(short)
+        esc(short),
+        dots = dots
     )
 }
 
 /// Every header cell has a label, the last column included.
-pub(super) fn table_head(l: Locale) -> String {
+pub(super) fn table_head(l: Locale) -> Markup {
     let cols = [
         "servers.col.name",
         "servers.col.host",
@@ -55,11 +58,11 @@ pub(super) fn table_head(l: Locale) -> String {
         "servers.col.fingerprint",
         "servers.col.actions",
     ];
-    let th: String = cols
+    let th: Markup = cols
         .iter()
-        .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
-        .collect();
-    format!("<thead><tr>{th}</tr></thead>")
+        .map(|k| html!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
+        .collect::<Markup>();
+    html!("<thead><tr>{th}</tr></thead>", th = th)
 }
 
 pub(super) fn new_form(
@@ -71,7 +74,7 @@ pub(super) fn new_form(
 ) -> Response {
     let l = cx.locale;
     let g = |f: fn(&NewServer) -> &str| v.map_or("", f);
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p><p><a href=\"/servers/key\">{}</a></p>{}{}{}{}{}{}{}",
         esc(&t(l, "servers.add_intro")),
         esc(&t(l, "servers.key_link")),
@@ -146,7 +149,7 @@ pub(super) fn confirm_page(
     problem: Option<&Status>,
 ) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p>{}{}{}{}{}{}{}{}",
         esc(&t(l, "servers.confirm_intro")),
         esc(fp),
@@ -180,7 +183,7 @@ pub(super) fn edit_form(
     let host = v.map_or(old.host.as_str(), |f| f.host.as_str());
     let port = v.map_or_else(|| old.port.to_string(), |f| f.port.clone());
     let user = v.map_or(old.ssh_user.as_str(), |f| f.user.as_str());
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p><p>{} <code class=\"mono\" dir=\"ltr\">{}</code></p>{}{}{}{}{}",
         esc(&t(l, "servers.edit.intro")),
         esc(&t(l, "servers.edit.current_key")),
@@ -215,7 +218,7 @@ pub(super) fn edit_form(
         ),
         submit(l, "servers.connect"),
     );
-    let body = format!(
+    let body = html!(
         "<h2>{}: {}</h2>{}",
         esc(&t(l, "servers.edit.title")),
         esc(&old.name),
@@ -238,7 +241,7 @@ pub(super) fn edit_confirm_page(
     } else {
         "servers.edit.changed_key"
     };
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><code dir=\"ltr\">{}</code></p><p><strong>{}</strong></p><p>{}</p>{}{}{}{}{}{}",
         esc(&t(l, "servers.confirm_intro")),
         esc(&t(l, "servers.edit.current_key")),

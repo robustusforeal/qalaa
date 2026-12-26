@@ -1,6 +1,8 @@
 //! Per-request context: locale, session, client IP and CSRF. One middleware does all
 //! of it so no route can forget the CSRF check.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::net::{IpAddr, SocketAddr};
 
 use axum::body::Body;
@@ -255,13 +257,13 @@ fn is_confirmed(body: &[u8]) -> bool {
 /// A request the middleware itself refuses, as a page in the visitor's language: the reason
 /// under `key` and one link onward.
 fn refusal(locale: Locale, status: StatusCode, key: &str, href: &str, link: &str) -> Response {
-    let body = format!(
+    let body = html!(
         "<p role=\"alert\" class=\"err\">{}</p><p><a href=\"{}\">{}</a></p>",
         esc(&t(locale, key)),
         esc(href),
         esc(&t(locale, link)),
     );
-    let mut r = page(locale, status, "error.title", "", &body);
+    let mut r = page(locale, status, "error.title", &Markup::default(), &body);
     harden(&mut r);
     r
 }

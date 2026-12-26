@@ -4,6 +4,8 @@
 //! on save and never shown again. A registry with no user needs no login (the plain
 //! `registry:2` image, see docs/builds.md).
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -69,13 +71,13 @@ async fn render(
             return internal(l, format_args!("list registries failed: {e}"));
         }
     };
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!("<p>{}</p>", esc(&t(l, "registries.intro"))));
+    body.push(html!("<p>{}</p>", esc(&t(l, "registries.intro"))));
     if list.is_empty() {
-        body.push_str(&if can_manage {
+        body.push(&if can_manage {
             empty_state(
                 l,
                 "registries.empty_title",
@@ -84,10 +86,10 @@ async fn render(
                 "registries.add",
             )
         } else {
-            format!("<p>{}</p>", esc(&t(l, "registries.empty")))
+            html!("<p>{}</p>", esc(&t(l, "registries.empty")))
         });
     } else {
-        let rows: String = list
+        let rows: Markup = list
             .iter()
             .map(|r| {
                 let remove = if can_manage {
@@ -97,23 +99,24 @@ async fn render(
                         &named(submit_danger(l, "registries.remove"), &r.host),
                     )
                 } else {
-                    String::new()
+                    Markup::default()
                 };
-                format!(
+                html!(
                     "<tr><td class=\"mono\">{}</td><td>{}</td><td>{remove}</td></tr>",
                     esc(&r.host),
-                    r.username.as_deref().map_or_else(|| "-".to_owned(), esc),
+                    r.username.as_deref().map_or_else(|| html!("-"), esc),
+                    remove = remove,
                 )
             })
-            .collect();
-        body.push_str(&format!(
+            .collect::<Markup>();
+        body.push(html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "registries.col.host")),
-            esc(&t(l, "registries.col.user")),
+            esc(&t(l, "registries.col.user")), rows = rows,
         ));
     }
     if can_manage {
-        let inner = format!(
+        let inner = html!(
             "{}{}{}{}",
             field_err(
                 l,
@@ -147,9 +150,9 @@ async fn render(
             ),
             submit(l, "registries.add"),
         );
-        body.push_str(&anchored(
+        body.push(anchored(
             "add-registry",
-            &format!(
+            &html!(
                 "<h2>{}</h2>{}",
                 esc(&t(l, "registries.add")),
                 form_l(l, "/registries", &cx.csrf, &inner)

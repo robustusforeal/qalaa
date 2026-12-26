@@ -4,6 +4,8 @@
 //! that runs in one environment to the twin app (same project, same component, other
 //! environment) without a rebuild. See docs/projects.md.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -74,29 +76,29 @@ async fn render_list(
         }
     };
     let counts: HashMap<Uuid, i64> = counts.into_iter().collect();
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!("<p>{}</p>", esc(&t(l, "projects.intro"))));
-    let rows: String = list
+    body.push(html!("<p>{}</p>", esc(&t(l, "projects.intro"))));
+    let rows: Markup = list
         .iter()
         .map(|p| {
-            format!(
+            html!(
                 "<tr><td><a href=\"/projects/{}\">{}</a></td><td>{}</td></tr>",
                 p.id,
                 esc(&p.name),
                 counts.get(&p.id).copied().unwrap_or(0),
             )
         })
-        .collect();
-    body.push_str(&format!(
+        .collect::<Markup>();
+    body.push(html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
         esc(&t(l, "projects.col.name")),
-        esc(&t(l, "projects.col.apps")),
+        esc(&t(l, "projects.col.apps")), rows = rows,
     ));
     if can_manage {
-        let inner = format!(
+        let inner = html!(
             "{}{}",
             field_err(
                 l,
@@ -112,9 +114,9 @@ async fn render_list(
             ),
             submit(l, "projects.create"),
         );
-        body.push_str(&anchored(
+        body.push(anchored(
             "add-project",
-            &format!(
+            &html!(
                 "<h2>{}</h2>{}",
                 esc(&t(l, "projects.create")),
                 form_l(l, "/projects", &cx.csrf, &inner)
@@ -192,68 +194,69 @@ async fn render_detail(
         }
     };
     let env_name: HashMap<Uuid, &str> = envs.iter().map(|e| (e.id, e.name.as_str())).collect();
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!(
+    body.push(html!(
         "<h2>{}</h2><p><a href=\"/projects\">{}</a></p>",
         esc(&proj.name),
         esc(&t(l, "projects.back")),
     ));
-    let env_list: String = envs
+    let env_list: Markup = envs
         .iter()
-        .map(|e| format!("<li class=\"mono\">{}</li>", esc(&e.name)))
-        .collect();
-    body.push_str(&format!(
+        .map(|e| html!("<li class=\"mono\">{}</li>", esc(&e.name)))
+        .collect::<Markup>();
+    body.push(html!(
         "<h3>{}</h3><ul>{env_list}</ul>",
-        esc(&t(l, "projects.environments"))
+        esc(&t(l, "projects.environments")),
+        env_list = env_list
     ));
-    let rows: String = members
+    let rows: Markup = members
         .iter()
         .map(|m| {
             let promote = if can_manage && m.running {
                 envs.iter()
                     .filter(|e| e.id != m.environment_id)
                     .map(|e| promote_form(cx, m.app_id, e.id, &e.name))
-                    .collect::<String>()
+                    .collect::<Markup>()
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td><a href=\"/apps/{}\">{}</a></td><td>{}</td><td class=\"mono\">{}</td><td>{promote}</td></tr>",
                 esc(&m.component),
                 esc(env_name.get(&m.environment_id).copied().unwrap_or("-")),
                 m.app_id,
                 esc(&m.app_name),
                 esc(&m.server_name),
-                esc(short(&m.digest)),
+                esc(short(&m.digest)), promote = promote,
             )
         })
-        .collect();
+        .collect::<Markup>();
     if members.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "projects.no_apps"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "projects.no_apps"))));
     } else {
-        body.push_str(&format!(
+        body.push(html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{rows}</tbody></table>",
             esc(&t(l, "projects.col.component")),
             esc(&t(l, "projects.col.environment")),
             esc(&t(l, "projects.col.app")),
             esc(&t(l, "apps.col.server")),
             esc(&t(l, "apps.col.digest")),
-            esc(&t(l, "projects.col.promote")),
+            esc(&t(l, "projects.col.promote")), rows = rows,
         ));
     }
     if can_manage {
-        body.push_str(&forms(cx, error_key, project, &envs, &all_apps));
+        body.push(forms(cx, error_key, project, &envs, &all_apps));
     }
     page(l, status, "projects.title", &nav(cx), &body)
 }
 
 /// One promote button. Ticking the box is the confirmation; the server checks it again.
-fn promote_form(cx: &Ctx, app: Uuid, target: Uuid, target_name: &str) -> String {
+fn promote_form(cx: &Ctx, app: Uuid, target: Uuid, target_name: &str) -> Markup {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "{}{}<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {}</label>{}",
         hidden("target", &target.to_string()),
         hidden("key", &Uuid::new_v4().to_string()),
@@ -269,9 +272,9 @@ fn forms(
     project: Uuid,
     envs: &[store_p::Environment],
     all_apps: &[(Uuid, String)],
-) -> String {
+) -> Markup {
     let l = cx.locale;
-    let env_inner = format!(
+    let env_inner = html!(
         "{}{}",
         field_err(
             l,
@@ -287,15 +290,15 @@ fn forms(
         ),
         submit(l, "projects.env.add"),
     );
-    let env_opts: String = envs
+    let env_opts: Markup = envs
         .iter()
-        .map(|e| format!("<option value=\"{}\">{}</option>", e.id, esc(&e.name)))
-        .collect();
-    let app_opts: String = all_apps
+        .map(|e| html!("<option value=\"{}\">{}</option>", e.id, esc(&e.name)))
+        .collect::<Markup>();
+    let app_opts: Markup = all_apps
         .iter()
-        .map(|(id, name)| format!("<option value=\"{id}\">{}</option>", esc(name)))
-        .collect();
-    let assign_inner = format!(
+        .map(|(id, name)| html!("<option value=\"{id}\">{}</option>", esc(name), id = id))
+        .collect::<Markup>();
+    let assign_inner = html!(
         "<p><label>{} <select name=\"app\" required>{app_opts}</select></label></p>\
          <p><label>{} <select name=\"environment\" required>{env_opts}</select></label></p>{}{}",
         esc(&t(l, "projects.assign.app")),
@@ -313,12 +316,14 @@ fn forms(
             )
         ),
         submit(l, "projects.assign.button"),
+        app_opts = app_opts,
+        env_opts = env_opts,
     );
-    format!(
+    html!(
         "{}{}",
         anchored(
             "add-environment",
-            &format!(
+            &html!(
                 "<h3>{}</h3>{}",
                 esc(&t(l, "projects.env.add")),
                 form_l(
@@ -331,7 +336,7 @@ fn forms(
         ),
         anchored(
             "assign-app",
-            &format!(
+            &html!(
                 "<h3>{}</h3><p>{}</p>{}",
                 esc(&t(l, "projects.assign.title")),
                 esc(&t(l, "projects.assign.help")),

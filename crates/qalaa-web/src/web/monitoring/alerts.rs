@@ -211,6 +211,7 @@ fn rule_section(l: Locale, a: &RuleAlertText, link: &str) -> String {
             &t(l, &format!("severity.{}", a.severity))
         ),
         line("mail.field.link", link),
+        why = why,
     )
 }
 

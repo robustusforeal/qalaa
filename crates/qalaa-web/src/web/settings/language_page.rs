@@ -2,6 +2,8 @@
 //! the account. A saved language is used before the cookie and `Accept-Language` on every
 //! page (see `ctx::locale_of`); `?lang=` still wins for one request and replaces it.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -27,13 +29,13 @@ pub struct LanguageForm {
 
 fn language_page(cx: &Ctx, status: StatusCode, error_key: Option<&str>, saved: bool) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}<p><label>{}<br><select name=\"language\">{}</select></label></p>{}",
         esc(&t(l, "language.intro")),
         if saved {
-            format!("<p>{}</p>", esc(&t(l, "language.saved")))
+            html!("<p>{}</p>", esc(&t(l, "language.saved")))
         } else {
-            String::new()
+            Markup::default()
         },
         error_key.map(|k| alert(l, k)).unwrap_or_default(),
         esc(&t(l, "language.label")),

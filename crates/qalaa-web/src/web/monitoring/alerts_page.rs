@@ -2,6 +2,8 @@
 //! and the webhook. The mail settings come only from environment variables, so nothing
 //! here can change them. The webhook address and its signing secret are stored sealed.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -31,8 +33,8 @@ use crate::web::monitoring::monitoring_pages::utc_text;
 use crate::web::state::AppState;
 use qalaa_core::monitor::outbox;
 
-fn flag(l: Locale, key: &str) -> String {
-    format!("<p>{}</p>", esc(&t(l, key)))
+fn flag(l: Locale, key: &str) -> Markup {
+    html!("<p>{}</p>", esc(&t(l, key)))
 }
 
 /// The address without its path: the path of a webhook address is often a token.
@@ -43,10 +45,10 @@ pub(in crate::web) fn shown_address(url: &str) -> String {
     )
 }
 
-fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> String {
+fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Markup {
     let k = kind.as_str();
     let current = views.iter().find(|v| v.kind == kind);
-    let mut out = format!("<h3>{}</h3>", esc(&t(l, &format!("channel.kind.{k}"))));
+    let mut out = html!("<h3>{}</h3>", esc(&t(l, &format!("channel.kind.{k}"))));
     let (secret_key, chat) = (
         if kind.is_token() {
             "channel.secret.token"
@@ -57,9 +59,9 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
         },
         current.map_or("", |v| v.chat_id.as_str()),
     );
-    out.push_str(&match current {
-        None => format!("<p>{}</p>", esc(&t(l, "channel.state.none"))),
-        Some(v) => format!(
+    out.push(&match current {
+        None => html!("<p>{}</p>", esc(&t(l, "channel.state.none"))),
+        Some(v) => html!(
             "<p>{}</p>",
             esc(&t(
                 l,
@@ -78,16 +80,16 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
         "secret",
         "password",
         "",
-        &format!(
+        html!(
             "autocomplete=\"off\"{}",
             if current.is_none() { " required" } else { "" }
         ),
     );
     if current.is_some() {
-        inner.push_str(&flag(l, "channel.secret.keep"));
+        inner.push(flag(l, "channel.secret.keep"));
     }
     if kind.is_token() {
-        inner.push_str(&field(
+        inner.push(field(
             l,
             "channel.chat_id",
             "chat_id",
@@ -96,12 +98,12 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
             "required autocomplete=\"off\"",
         ));
     }
-    inner.push_str(&format!(
+    inner.push(html!(
         "<p><label>{}<br><select name=\"language\">{}</select></label></p>",
         esc(&t(l, "channel.language")),
         lang_switch::options(current.map_or(REFERENCE, |v| v.language))
     ));
-    inner.push_str(&format!(
+    inner.push(html!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> {}</label></p>",
         if current.is_none_or(|v| v.enabled) {
             " checked"
@@ -110,15 +112,15 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
         },
         esc(&t(l, "channel.enabled"))
     ));
-    inner.push_str(&submit(l, "channel.save"));
-    out.push_str(&form(&format!("/alerts/channels/{k}"), &cx.csrf, &inner));
+    inner.push(submit(l, "channel.save"));
+    out.push(form(&format!("/alerts/channels/{k}"), &cx.csrf, &inner));
     if current.is_some() {
-        out.push_str(&form(
+        out.push(form(
             &format!("/alerts/channels/{k}/test"),
             &cx.csrf,
             &submit(l, "channel.test"),
         ));
-        out.push_str(&form(
+        out.push(form(
             &format!("/alerts/channels/{k}/delete"),
             &cx.csrf,
             &submit_danger(l, "channel.delete"),
@@ -127,23 +129,23 @@ fn channel_block(l: Locale, cx: &Ctx, views: &[ChannelView], kind: Kind) -> Stri
     out
 }
 
-async fn channels_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
+async fn channels_block(st: &AppState, cx: &Ctx) -> Result<Markup, ()> {
     let l = cx.locale;
     let views = channels::list_views(&st.pool).await.map_err(|e| {
         tracing::error!("alert channels not read: {e}");
     })?;
-    let mut out = format!(
+    let mut out = html!(
         "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "channel.title")),
         esc(&t(l, "channel.intro"))
     );
     for kind in Kind::ALL {
-        out.push_str(&channel_block(l, cx, &views, kind));
+        out.push(channel_block(l, cx, &views, kind));
     }
     Ok(out)
 }
 
-async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
+async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<Markup, ()> {
     let l = cx.locale;
     let current = mstore::webhook_view(&st.pool).await.map_err(|e| {
         tracing::error!("webhook settings not read: {e}");
@@ -156,25 +158,30 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
         "",
         "required autocomplete=\"off\" placeholder=\"https://\"",
     );
-    let enabled = "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\" checked> "
-        .to_owned()
-        + &esc(&t(l, "webhook.enabled"))
-        + "</label></p>";
-    let mut out = format!(
+    let enabled = html!(
+        "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\" checked> {}</label></p>",
+        esc(&t(l, "webhook.enabled"))
+    );
+    let mut out = html!(
         "<h2>{}</h2><p>{}</p>",
         esc(&t(l, "webhook.title")),
         esc(&t(l, "webhook.intro")),
     );
     match current {
         None => {
-            out.push_str(&form(
+            out.push(form(
                 "/alerts/webhook",
                 &cx.csrf,
-                &format!("{url_field}{enabled}{}", submit(l, "webhook.save")),
+                &html!(
+                    "{url_field}{enabled}{}",
+                    submit(l, "webhook.save"),
+                    url_field = url_field,
+                    enabled = enabled
+                ),
             ));
         }
         Some(w) => {
-            out.push_str(&format!(
+            out.push(html!(
                 "<p>{}: <code dir=\"ltr\">{}</code> ({})</p>",
                 esc(&t(l, "webhook.current")),
                 esc(&shown_address(&w.url)),
@@ -187,21 +194,27 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
                     }
                 )),
             ));
-            let rotate = format!(
+            let rotate = html!(
                 "<p><label><input type=\"checkbox\" name=\"rotate\" value=\"1\"> {}</label></p>",
                 esc(&t(l, "webhook.rotate"))
             );
-            out.push_str(&form(
+            out.push(form(
                 "/alerts/webhook",
                 &cx.csrf,
-                &format!("{url_field}{enabled}{rotate}{}", submit(l, "webhook.save")),
+                &html!(
+                    "{url_field}{enabled}{rotate}{}",
+                    submit(l, "webhook.save"),
+                    url_field = url_field,
+                    enabled = enabled,
+                    rotate = rotate
+                ),
             ));
-            out.push_str(&form(
+            out.push(form(
                 "/alerts/webhook/test",
                 &cx.csrf,
                 &submit(l, "webhook.test"),
             ));
-            out.push_str(&form(
+            out.push(form(
                 "/alerts/webhook/delete",
                 &cx.csrf,
                 &submit_danger(l, "webhook.delete"),
@@ -212,11 +225,11 @@ async fn webhook_block(st: &AppState, cx: &Ctx) -> Result<String, ()> {
 }
 
 /// The notifications that were given up on in the last week. Empty when there are none.
-fn failures_block(l: Locale, rows: &[outbox::Failed]) -> String {
+fn failures_block(l: Locale, rows: &[outbox::Failed]) -> Markup {
     if rows.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let heads: String = [
+    let heads: Markup = [
         "monitoring.col.time",
         "alerts.failed.channel",
         "monitoring.col.event",
@@ -225,12 +238,12 @@ fn failures_block(l: Locale, rows: &[outbox::Failed]) -> String {
         "alerts.failed.reason",
     ]
     .iter()
-    .map(|k| format!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
-    .collect();
-    let body: String = rows
+    .map(|k| html!("<th scope=\"col\">{}</th>", esc(&t(l, k))))
+    .collect::<Markup>();
+    let body: Markup = rows
         .iter()
         .map(|r| {
-            format!(
+            html!(
                 "<tr><td><span dir=\"ltr\">{}</span></td><td>{}</td><td>{}</td><td>{}</td>\
                  <td><code>{}</code></td><td dir=\"ltr\">{}</td></tr>",
                 esc(&utc_text(r.at)),
@@ -241,10 +254,12 @@ fn failures_block(l: Locale, rows: &[outbox::Failed]) -> String {
                 esc(&r.error),
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<h2>{}</h2><table><tr>{heads}</tr>{body}</table>",
-        esc(&t(l, "alerts.failed.title"))
+        esc(&t(l, "alerts.failed.title")),
+        heads = heads,
+        body = body
     )
 }
 
@@ -252,19 +267,19 @@ async fn render(
     st: &AppState,
     cx: &Ctx,
     status: StatusCode,
-    notes: &str,
+    notes: &Markup,
     error: Option<&str>,
 ) -> Response {
     let l = cx.locale;
     let email = if st.alerts.enabled() {
-        format!(
+        html!(
             "<p>{}</p><p>{}</p>{}",
             esc(&t(l, "alerts.intro")),
             esc(&t(l, "alerts.state.on")),
             form("/alerts/test", &cx.csrf, &submit(l, "alerts.test")),
         )
     } else {
-        format!(
+        html!(
             "<p>{}</p>{}",
             esc(&t(l, "alerts.intro")),
             alert(l, "alerts.state.off")
@@ -286,7 +301,15 @@ async fn render(
         status,
         "alerts.title",
         &nav(cx),
-        &format!("{error}{notes}{failed}{email}{hook}{chat}"),
+        &html!(
+            "{error}{notes}{failed}{email}{hook}{chat}",
+            error = error,
+            notes = notes,
+            failed = failed,
+            email = email,
+            hook = hook,
+            chat = chat
+        ),
     )
 }
 
@@ -299,20 +322,20 @@ pub async fn get(
         return r;
     }
     let l = cx.locale;
-    let mut notes = String::new();
+    let mut notes = Markup::default();
     if q.contains_key("sent") {
-        notes.push_str(&flag(l, "alerts.test.queued"));
+        notes.push(flag(l, "alerts.test.queued"));
     }
     match q.get("hook").map(String::as_str) {
-        Some("ok") => notes.push_str(&flag(l, "webhook.test.ok")),
-        Some("off") => notes.push_str(&alert(l, "webhook.test.off")),
-        Some("failed") => notes.push_str(&alert(l, "webhook.test.failed")),
+        Some("ok") => notes.push(flag(l, "webhook.test.ok")),
+        Some("off") => notes.push(alert(l, "webhook.test.off")),
+        Some("failed") => notes.push(alert(l, "webhook.test.failed")),
         _ => {}
     }
     match q.get("chan").map(String::as_str) {
-        Some("ok") => notes.push_str(&flag(l, "channel.test.ok")),
-        Some("off") => notes.push_str(&alert(l, "channel.test.off")),
-        Some("failed") => notes.push_str(&alert(l, "channel.test.failed")),
+        Some("ok") => notes.push(flag(l, "channel.test.ok")),
+        Some("off") => notes.push(alert(l, "channel.test.off")),
+        Some("failed") => notes.push(alert(l, "channel.test.failed")),
         _ => {}
     }
     render(&st, &cx, StatusCode::OK, &notes, None).await
@@ -373,7 +396,7 @@ pub async fn webhook_post(
             &st,
             &cx,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "",
+            &Markup::default(),
             Some(e.key()),
         )
         .await;
@@ -421,7 +444,7 @@ pub async fn webhook_post(
         // Shown once, here, and never again: the page only keeps the sealed copy.
         Some(secret) => {
             let l = cx.locale;
-            let body = format!(
+            let body = html!(
                 "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/alerts\">{}</a></p>",
                 esc(&t(l, "webhook.secret.intro")),
                 esc(&secret),
@@ -560,7 +583,7 @@ pub async fn channel_post(
             &st,
             &cx,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "",
+            &Markup::default(),
             Some(e.key()),
         )
         .await;

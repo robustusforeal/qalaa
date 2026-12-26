@@ -4,6 +4,8 @@
 //! old key active. Every step needs the Owner and a recent re-authentication. No key
 //! material reaches a log, an audit row or an error: only counts do.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -159,62 +161,66 @@ fn lock<'a>(st: &'a AppState, cx: &Ctx) -> Result<MutexGuard<'a, ()>, Response> 
         .map_err(|_| refused(cx, StatusCode::CONFLICT, "servers.key_rotate.err_busy"))
 }
 
-fn results_list(l: qalaa_core::i18n::Locale, results: &[(String, Verdict)]) -> String {
-    let items: String = results
+fn results_list(l: qalaa_core::i18n::Locale, results: &[(String, Verdict)]) -> Markup {
+    let items: Markup = results
         .iter()
-        .map(|(name, v)| format!("<li>{}: {}</li>", esc(name), esc(&t(l, v.label_key()))))
-        .collect();
-    format!("<ul>{items}</ul>")
+        .map(|(name, v)| html!("<li>{}: {}</li>", esc(name), esc(&t(l, v.label_key()))))
+        .collect::<Markup>();
+    html!("<ul>{items}</ul>", items = items)
 }
 
-fn done_page(cx: &Ctx, status: StatusCode, message_key: &str, extra: &str) -> Response {
+fn done_page(cx: &Ctx, status: StatusCode, message_key: &str, extra: &Markup) -> Response {
     let l = cx.locale;
-    let body = format!(
+    let body = html!(
         "<p>{}</p>{extra}<p><a href=\"{KEY_PAGE}\">{}</a></p>",
         esc(&t(l, message_key)),
         esc(&t(l, "servers.key_title")),
+        extra = extra,
+        KEY_PAGE = KEY_PAGE,
     );
     page(l, status, TITLE, &nav(cx), &body)
 }
 
 /// The rotation block of the key page. `servers` is how many servers use the active key;
 /// `staged` is the public line of the waiting key, if there is one.
-pub(in crate::web) fn section(cx: &Ctx, servers: usize, staged: Option<&str>) -> String {
+pub(in crate::web) fn section(cx: &Ctx, servers: usize, staged: Option<&str>) -> Markup {
     let l = cx.locale;
-    let mut out = format!(
+    let mut out = html!(
         "<h2>{}</h2><p>{}</p><p>{} {servers}</p>",
         esc(&t(l, TITLE)),
         esc(&t(l, "servers.key_rotate.intro")),
         esc(&t(l, "servers.key_rotate.servers")),
+        servers = servers,
     );
     let Some(line) = staged else {
-        let confirm = format!(
+        let confirm = html!(
             "<p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {} {servers}</label></p>{}",
             esc(&t(l, "servers.key_rotate.confirm")),
             submit(l, "servers.key_rotate.create"),
+            servers = servers,
         );
-        out.push_str(&form("/servers/key/new", &cx.csrf, &confirm));
+        out.push(form("/servers/key/new", &cx.csrf, &confirm));
         return out;
     };
-    out.push_str(&format!(
+    out.push(html!(
         "<h2>{}</h2><p>{}</p><p><code dir=\"ltr\">{}</code></p><pre dir=\"ltr\"><code>{}</code></pre>",
         esc(&t(l, "servers.key_rotate.staged_title")),
         esc(&t(l, "servers.key_rotate.staged_intro")),
         esc(line),
         esc(&authorize_command(line)),
     ));
-    out.push_str(&form(
+    out.push(form(
         "/servers/key/test",
         &cx.csrf,
         &submit(l, "servers.key_rotate.test"),
     ));
-    let switch = format!(
+    let switch = html!(
         "<p><label><input type=\"checkbox\" name=\"force\" value=\"yes\"> {}</label></p>{}",
         esc(&t(l, "servers.key_rotate.force")),
         submit(l, "servers.key_rotate.switch"),
     );
-    out.push_str(&form("/servers/key/switch", &cx.csrf, &switch));
-    out.push_str(&form(
+    out.push(form("/servers/key/switch", &cx.csrf, &switch));
+    out.push(form(
         "/servers/key/discard",
         &cx.csrf,
         &submit(l, "servers.key_rotate.discard"),
@@ -223,7 +229,7 @@ pub(in crate::web) fn section(cx: &Ctx, servers: usize, staged: Option<&str>) ->
 }
 
 /// What the key page needs for the Owner: the affected count and the waiting key.
-pub(in crate::web) async fn section_for(st: &AppState, cx: &Ctx) -> String {
+pub(in crate::web) async fn section_for(st: &AppState, cx: &Ctx) -> Markup {
     let count = affected(st).await.map_or(0, |v| v.len());
     let staged = staged_line(st.cfg.ssh_key_path.clone())
         .await

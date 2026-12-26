@@ -4,6 +4,8 @@
 //! rate limit and security headers, answers an unknown slug and a switched off page the same
 //! way, and prints only what `PublicPage` holds, every value escaped.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -56,63 +58,75 @@ fn state_key(s: Health) -> (&'static str, &'static str) {
     }
 }
 
-fn incident_line(l: Locale, i: &Incident) -> String {
+fn incident_line(l: Locale, i: &Incident) -> Markup {
     let end = i
         .end
         .map_or_else(|| t(l, "status.incident.ongoing"), format_utc);
-    format!(
+    html!(
         "<li><span dir=\"ltr\">{} - {}</span></li>",
         esc(&format_utc(i.start)),
         esc(&end)
     )
 }
 
-fn monitor_html(l: Locale, m: &PublicMonitor) -> String {
+fn monitor_html(l: Locale, m: &PublicMonitor) -> Markup {
     let (class, key) = state_key(m.state);
     let uptime = m
         .uptime_pct
         .map_or_else(|| t(l, "status.uptime.none"), |p| format!("{p:.2}%"));
     let incidents = if m.incidents.is_empty() {
-        format!(
+        html!(
             "<p><small>{}</small></p>",
             esc(&t(l, "status.incident.none"))
         )
     } else {
-        let items: String = m.incidents.iter().map(|i| incident_line(l, i)).collect();
-        format!(
+        let items: Markup = m
+            .incidents
+            .iter()
+            .map(|i| incident_line(l, i))
+            .collect::<Markup>();
+        html!(
             "<p><small>{}</small></p><ul>{items}</ul>",
-            esc(&t(l, "status.incident.recent"))
+            esc(&t(l, "status.incident.recent")),
+            items = items
         )
     };
-    format!(
+    html!(
         "<section class=\"m\"><h2>{name}</h2><p class=\"s {class}\">{state}</p>\
          <p>{label} <span dir=\"ltr\">{uptime}</span></p>{incidents}</section>",
         name = esc(&m.name),
         state = esc(&t(l, key)),
         label = esc(&t(l, "status.uptime")),
         uptime = esc(&uptime),
+        class = class,
+        incidents = incidents,
     )
 }
 
 /// The whole public document. Pure, so a test can read it.
-pub fn render_public(l: Locale, p: &PublicPage) -> String {
-    let monitors: String = p.monitors.iter().map(|m| monitor_html(l, m)).collect();
-    format!(
+pub fn render_public(l: Locale, p: &PublicPage) -> Markup {
+    let monitors: Markup = p
+        .monitors
+        .iter()
+        .map(|m| monitor_html(l, m))
+        .collect::<Markup>();
+    html!(
         "<!DOCTYPE html><html lang=\"{lang}\" dir=\"{dir}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
          <title>{title}</title><style>{css}</style></head><body><h1>{title}</h1>{monitors}\
          <p><small>{note}</small></p>{switch}</body></html>",
-        css = crate::style::public_stylesheet(
+        css = Markup::trusted(crate::style::public_stylesheet(
             &crate::web::html::LOOK
                 .try_with(Clone::clone)
                 .unwrap_or_default()
-        ),
+        )),
         lang = l.code(),
         dir = l.dir(),
         title = esc(&p.title),
         note = esc(&t(l, "status.note")),
         switch = crate::web::lang_switch::links(l),
+        monitors = monitors,
     )
 }
 
@@ -216,7 +230,7 @@ pub async fn public_get(
     let (body, content_type) = if json {
         (render_json(&data), "application/json")
     } else {
-        (render_public(l, &data), "text/html; charset=utf-8")
+        (render_public(l, &data).into(), "text/html; charset=utf-8")
     };
     let csp = crate::web::html::page_csp(&body, "", "'none'");
     let mut r = (StatusCode::OK, body).into_response();
@@ -251,20 +265,20 @@ async fn admin_page(
         slug: "status".into(),
         title: t(l, "status.default_title"),
     });
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(key) = error {
-        body.push_str(&alert(l, key));
+        body.push(alert(l, key));
     }
-    body.push_str(&format!("<p>{}</p>", esc(&t(l, "status.intro"))));
+    body.push(html!("<p>{}</p>", esc(&t(l, "status.intro"))));
     if cfg.enabled {
-        body.push_str(&format!(
+        body.push(html!(
             "<p>{} <a href=\"/status/{s}\" dir=\"ltr\">/status/{s}</a></p>",
             esc(&t(l, "status.link")),
             s = esc(&cfg.slug)
         ));
     }
     let dis = if can_manage { "" } else { " disabled" };
-    let mut inner = format!(
+    let mut inner = html!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}{dis}> {}</label></p>{}{}",
         if cfg.enabled { " checked" } else { "" },
         esc(&t(l, "status.enabled")),
@@ -274,7 +288,10 @@ async fn admin_page(
             "slug",
             "text",
             &cfg.slug,
-            &format!("required maxlength=\"40\" dir=\"ltr\" spellcheck=\"false\"{dis}")
+            html!(
+                "required maxlength=\"40\" dir=\"ltr\" spellcheck=\"false\"{dis}",
+                dis = dis
+            )
         ),
         field(
             l,
@@ -282,13 +299,14 @@ async fn admin_page(
             "title",
             "text",
             &cfg.title,
-            &format!("required maxlength=\"80\"{dis}")
+            html!("required maxlength=\"80\"{dis}", dis = dis)
         ),
+        dis = dis,
     );
-    inner.push_str(&format!("<h2>{}</h2>", esc(&t(l, "status.monitors"))));
+    inner.push(html!("<h2>{}</h2>", esc(&t(l, "status.monitors"))));
     for a in &all {
         let name = chosen.iter().find(|(id, _)| *id == a.id).map(|(_, n)| n);
-        inner.push_str(&format!(
+        inner.push(html!(
             "<p><label><input type=\"checkbox\" name=\"app_{id}\" value=\"on\"{chk}{dis}> \
              <span dir=\"ltr\">{app}</span></label><br>{pub_name}</p>",
             id = a.id,
@@ -300,15 +318,16 @@ async fn admin_page(
                 &format!("name_{}", a.id),
                 "text",
                 name.map_or(a.name.as_str(), String::as_str),
-                &format!("maxlength=\"60\"{dis}")
+                html!("maxlength=\"60\"{dis}", dis = dis)
             ),
+            dis = dis,
         ));
     }
     if can_manage {
-        inner.push_str(&submit(l, "status.save"));
-        body.push_str(&form("/status", &cx.csrf, &inner));
+        inner.push(submit(l, "status.save"));
+        body.push(form("/status", &cx.csrf, &inner));
     } else {
-        body.push_str(&inner);
+        body.push(&inner);
     }
     page(l, code, "status.title", &nav(cx), &body)
 }
@@ -447,10 +466,10 @@ mod tests {
         for (j, m) in list.iter().zip(&p.monitors) {
             // Every name is on the page, and the state word is the one the page's class
             // and text come from.
-            assert!(html.contains(&esc(j["name"].as_str().unwrap())));
+            assert!(html.contains(&*esc(j["name"].as_str().unwrap())));
             let (class, key) = state_key(m.state);
             assert_eq!(j["state"], class);
-            assert!(html.contains(&esc(&t(Locale::En, key))));
+            assert!(html.contains(&*esc(&t(Locale::En, key))));
             // Only these two fields per monitor.
             assert_eq!(j.as_object().unwrap().len(), 2);
         }

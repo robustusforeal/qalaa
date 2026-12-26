@@ -2,6 +2,8 @@
 //! healthy and how long a new version gets. Owner and Admin edit them; everyone with
 //! access to the app sees them. A change applies from the next deploy.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -42,20 +44,24 @@ fn validate(f: &HealthForm) -> Result<HealthSettings, &'static str> {
     })
 }
 
-pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
+pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> Markup {
     let l = cx.locale;
     let title = esc(&t(l, "health.title"));
     let s = match health_store::get(&st.pool, app.id).await {
         Ok(Some(s)) => s,
         other => {
             tracing::error!("health settings of app {} unavailable: {other:?}", app.id);
-            return format!("<h2>{title}</h2>{}", alert(l, "error.internal"));
+            return html!(
+                "<h2>{title}</h2>{}",
+                alert(l, "error.internal"),
+                title = title
+            );
         }
     };
     let intro = esc(&t(l, "health.intro"));
     if !can_manage {
         let state = if s.enabled {
-            format!(
+            html!(
                 "{} <span class=\"mono\" dir=\"ltr\">{}</span>, {}, {}",
                 esc(&t(l, "health.state.on")),
                 esc(&s.path),
@@ -65,17 +71,22 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         } else {
             esc(&t(l, "health.state.off"))
         };
-        return format!("<h2>{title}</h2><p>{intro}</p><p>{state}</p>");
+        return html!(
+            "<h2>{title}</h2><p>{intro}</p><p>{state}</p>",
+            title = title,
+            intro = intro,
+            state = state
+        );
     }
     let option = |e: Expect| {
-        format!(
+        html!(
             "<option value=\"{v}\"{sel}>{label}</option>",
             v = e.as_str(),
             sel = if e == s.expect { " selected" } else { "" },
             label = esc(&t(l, &format!("health.expect.{}", e.as_str()))),
         )
     };
-    let inner = format!(
+    let inner = html!(
         "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"on\"{}> {}</label></p>{}\
          <p><label>{}<br><select name=\"expect\">{}{}</select></label></p>{}{}",
         if s.enabled { " checked" } else { "" },
@@ -101,9 +112,11 @@ pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool)
         ),
         submit(l, "health.save"),
     );
-    format!(
+    html!(
         "<h2>{title}</h2><p>{intro}</p>{}",
-        form(&format!("/apps/{}/health", app.id), &cx.csrf, &inner)
+        form(&format!("/apps/{}/health", app.id), &cx.csrf, &inner),
+        title = title,
+        intro = intro
     )
 }
 

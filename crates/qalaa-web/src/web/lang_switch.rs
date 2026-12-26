@@ -1,16 +1,18 @@
 //! The language switcher: a plain GET form with a `select` of every interface language by
 //! its own name. It works without script, and it keeps the page and the rest of the query.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::i18n::{Locale, t};
 
 use crate::web::html::esc;
 
 /// One `<option>` per interface language, by its own name, with `chosen` selected.
-pub fn options(chosen: Locale) -> String {
+pub fn options(chosen: Locale) -> Markup {
     Locale::ALL
         .iter()
         .map(|o| {
-            format!(
+            html!(
                 "<option value=\"{code}\" lang=\"{code}\"{sel}>{name}</option>",
                 code = o.code(),
                 sel = if *o == chosen { " selected" } else { "" },
@@ -22,40 +24,43 @@ pub fn options(chosen: Locale) -> String {
 
 /// `path` is the page the form returns to (empty for "this document") and `query` the other
 /// query pairs of the request, which travel as hidden fields so the page stays the same.
-pub fn switcher(l: Locale, path: &str, query: &[(String, String)]) -> String {
+pub fn switcher(l: Locale, path: &str, query: &[(String, String)]) -> Markup {
     let options = options(l);
-    let hidden: String = query
+    let hidden: Markup = query
         .iter()
         .map(|(k, v)| {
-            format!(
+            html!(
                 "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
                 esc(k),
                 esc(v)
             )
         })
-        .collect();
+        .collect::<Markup>();
     let action = if path.is_empty() {
-        String::new()
+        Markup::default()
     } else {
-        format!(" action=\"{}\"", esc(path))
+        html!(" action=\"{}\"", esc(path))
     };
-    format!(
+    html!(
         "<form method=\"get\"{action} class=\"lang\">{hidden}\
          <label for=\"lang-sel\">{label}</label>\
          <select id=\"lang-sel\" name=\"lang\">{options}</select>\
          <button type=\"submit\">{apply}</button></form>",
         label = esc(&t(l, "nav.language")),
         apply = esc(&t(l, "nav.language_apply")),
+        action = action,
+        hidden = hidden,
+        options = options,
     )
 }
 
 /// Plain links to `?lang=xx` for the public status page, which may carry no form (its policy
 /// is `form-action 'none'`). The current language is marked.
-pub fn links(l: Locale) -> String {
-    let items: String = Locale::ALL
+pub fn links(l: Locale) -> Markup {
+    let items: Markup = Locale::ALL
         .iter()
         .map(|o| {
-            format!(
+            html!(
                 " <a href=\"?lang={code}\" lang=\"{code}\" hreflang=\"{code}\"{cur}>{name}</a>",
                 code = o.code(),
                 cur = if *o == l {
@@ -66,8 +71,8 @@ pub fn links(l: Locale) -> String {
                 name = esc(o.endonym()),
             )
         })
-        .collect();
-    format!("<p><small>{items}</small></p>")
+        .collect::<Markup>();
+    html!("<p><small>{items}</small></p>", items = items)
 }
 
 #[cfg(test)]
@@ -78,7 +83,7 @@ mod tests {
     fn the_public_links_name_every_language_and_hold_no_form() {
         let h = links(Locale::En);
         for o in Locale::ALL {
-            assert!(h.contains(&format!("href=\"?lang={}\"", o.code())), "{h}");
+            assert!(h.contains(&format!("href=\"?lang={}\"", o.code())));
         }
         assert!(h.contains("hreflang=\"en\" aria-current=\"true\""));
         assert!(!h.contains("<form"));
@@ -92,7 +97,7 @@ mod tests {
                 h.contains(&format!("<option value=\"{}\"", o.code())),
                 "{h}"
             );
-            assert!(h.contains(&esc(o.endonym())), "{h}");
+            assert!(h.contains(&*esc(o.endonym())));
         }
         assert!(h.contains("<option value=\"en\" lang=\"en\" selected>"));
         assert!(!h.contains("<option value=\"ar\" lang=\"ar\" selected>"));

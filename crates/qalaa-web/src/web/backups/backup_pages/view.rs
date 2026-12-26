@@ -1,6 +1,8 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
 /// `2026-12-09 03:30` in UTC.
 pub(in crate::web) fn when(secs: i64) -> String {
@@ -27,23 +29,31 @@ pub(in crate::web) fn human_size(bytes: i64) -> String {
     }
 }
 
-pub(super) fn select(name: &str, options: &[(String, String)], selected: &str) -> String {
-    let opts: String = options
+pub(super) fn select(name: &str, options: &[(String, String)], selected: &str) -> Markup {
+    let opts: Markup = options
         .iter()
         .map(|(v, label)| {
-            format!(
+            html!(
                 "<option value=\"{}\"{}>{}</option>",
                 esc(v),
                 if v == selected { " selected" } else { "" },
                 esc(label)
             )
         })
-        .collect();
-    format!("<select name=\"{}\">{opts}</select>", esc(name))
+        .collect::<Markup>();
+    html!(
+        "<select name=\"{}\">{opts}</select>",
+        esc(name),
+        opts = opts
+    )
 }
 
-pub(super) fn labelled(l: Locale, key: &str, control: &str) -> String {
-    format!("<p><label>{}<br>{control}</label></p>", esc(&t(l, key)))
+pub(super) fn labelled(l: Locale, key: &str, control: &Markup) -> Markup {
+    html!(
+        "<p><label>{}<br>{control}</label></p>",
+        esc(&t(l, key)),
+        control = control
+    )
 }
 
 pub(super) fn schedule_text(l: Locale, tg: &Target) -> String {
@@ -87,7 +97,7 @@ pub(super) fn backups_table(
     rows: &[BackupRow],
     postgres: &[Uuid],
     to_targets: bool,
-) -> String {
+) -> Markup {
     let l = v.cx.locale;
     if rows.is_empty() {
         return empty_section(
@@ -99,40 +109,40 @@ pub(super) fn backups_table(
             "backups.list.empty_action",
         );
     }
-    let body: String = rows
+    let body: Markup = rows
         .iter()
         .map(|b| {
             let dl = if v.can_download && b.status == "succeeded" {
-                format!(
+                html!(
                     "<a href=\"/backups/files/{}/download\">{}</a>",
                     b.id,
                     esc(&t(l, "backups.download"))
                 )
             } else {
-                String::new()
+                Markup::default()
             };
             let restore = if v.can_restore && b.status == "succeeded" && postgres.contains(&b.target_id)
             {
-                format!(
+                html!(
                     " <a href=\"/backups/files/{}/restore\">{}</a>",
                     b.id,
                     esc(&t(l, "backups.restore"))
                 )
             } else {
-                String::new()
+                Markup::default()
             };
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{dl}{restore}</td></tr>",
                 time(&when(b.created_at)),
                 esc(&format!("{} / {}", b.app_name, b.target_name)),
                 esc(&status_text(l, "backups.status", &b.status, b.error_code.as_deref())),
                 esc(&t(l, &format!("backups.trigger.{}", b.trigger))),
                 esc(&b.size_bytes.map_or_else(|| "-".to_owned(), human_size)),
-                esc(&b.sha256.as_deref().map_or_else(|| "-".to_owned(), |s| s[..16].to_owned())),
+                esc(&b.sha256.as_deref().map_or_else(|| "-".to_owned(), |s| s[..16].to_owned())), dl = dl, restore = restore,
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "backups.col.time")),
         esc(&t(l, "backups.col.target")),
@@ -140,18 +150,19 @@ pub(super) fn backups_table(
         esc(&t(l, "backups.col.trigger")),
         esc(&t(l, "backups.col.size")),
         esc(&t(l, "backups.col.sha256")),
+        body = body,
     )
 }
 
 /// Backups of apps and databases that were deleted with their records kept.
-pub(super) fn kept_table(l: Locale, rows: &[KeptBackup]) -> String {
+pub(super) fn kept_table(l: Locale, rows: &[KeptBackup]) -> Markup {
     if rows.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let body: String = rows
+    let body: Markup = rows
         .iter()
         .map(|b| {
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td><a href=\"/backups/files/{}/download\">{}</a></td></tr>",
                 time(&when(b.created_at)),
                 esc(&format!("{} / {}", b.app_name, b.target_name)),
@@ -160,17 +171,18 @@ pub(super) fn kept_table(l: Locale, rows: &[KeptBackup]) -> String {
                 esc(&t(l, "backups.download"))
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<h2>{}</h2><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "backups.kept")),
         esc(&t(l, "backups.col.time")),
         esc(&t(l, "backups.col.target")),
         esc(&t(l, "backups.col.size")),
+        body = body,
     )
 }
 
-pub(super) fn drills_table(l: Locale, rows: &[DrillRow], to_targets: bool) -> String {
+pub(super) fn drills_table(l: Locale, rows: &[DrillRow], to_targets: bool) -> Markup {
     if rows.is_empty() {
         return empty_section(
             l,
@@ -181,10 +193,10 @@ pub(super) fn drills_table(l: Locale, rows: &[DrillRow], to_targets: bool) -> St
             "backups.drills.empty_action",
         );
     }
-    let body: String = rows
+    let body: Markup = rows
         .iter()
         .map(|d| {
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 time(&when(d.created_at)),
                 esc(&format!("{} / {}", d.app_name, d.target_name)),
@@ -195,24 +207,26 @@ pub(super) fn drills_table(l: Locale, rows: &[DrillRow], to_targets: bool) -> St
                     d.error_code.as_deref()
                 )),
                 esc(&t(l, &format!("backups.trigger.{}", d.trigger))),
-                d.rows_checked
-                    .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                esc(&d
+                    .rows_checked
+                    .map_or_else(|| "-".to_owned(), |n| n.to_string())),
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{body}</tbody></table>",
         esc(&t(l, "backups.col.time")),
         esc(&t(l, "backups.col.target")),
         esc(&t(l, "backups.col.status")),
         esc(&t(l, "backups.col.trigger")),
         esc(&t(l, "backups.col.rows")),
+        body = body,
     )
 }
 
 /// The fields that describe where the data lives. They differ by kind, so only the ones
 /// of the chosen kind are drawn.
-pub(super) fn source_fields(l: Locale, kind: &str) -> String {
+pub(super) fn source_fields(l: Locale, kind: &str) -> Markup {
     let ltr = "dir=\"ltr\"";
     let text = |key: &str, name: &str, max: u32| {
         field(
@@ -221,11 +235,11 @@ pub(super) fn source_fields(l: Locale, kind: &str) -> String {
             name,
             "text",
             "",
-            &format!("maxlength=\"{max}\" {ltr}"),
+            html!("maxlength=\"{max}\" {ltr}", max = max, ltr = ltr),
         )
     };
     if kind == "volume" {
-        return format!(
+        return html!(
             "{}<p><label><input type=\"checkbox\" name=\"pause_app\" value=\"1\"> {}</label> <small>{}</small></p>",
             text("backups.field.volume", "volume", 128),
             esc(&t(l, "backups.field.pause_app")),
@@ -237,21 +251,22 @@ pub(super) fn source_fields(l: Locale, kind: &str) -> String {
         text("backups.field.db_name", "db_name", 63),
         text("backups.field.db_user", "db_user", 63),
     ]
-    .concat();
+    .into_iter()
+    .collect::<Markup>();
     if kind == "mysql" {
-        out.push_str(&field(
+        out.push(field(
             l,
             "backups.field.password_env",
             "password_env",
             "text",
             "MYSQL_ROOT_PASSWORD",
-            &format!("maxlength=\"63\" {ltr}"),
+            html!("maxlength=\"63\" {ltr}", ltr = ltr),
         ));
     }
     out
 }
 
-pub(in crate::web) fn schedule_fields(l: Locale, tg: Option<&Target>) -> String {
+pub(in crate::web) fn schedule_fields(l: Locale, tg: Option<&Target>) -> Markup {
     let (freq, hour, minute, retention) = tg.map_or(("daily", 3, 0, 7), |t| {
         (
             t.schedule.frequency.as_str(),
@@ -295,7 +310,8 @@ pub(in crate::web) fn schedule_fields(l: Locale, tg: Option<&Target>) -> String 
             "min=\"1\" max=\"365\" required",
         ),
     ]
-    .concat()
+    .into_iter()
+    .collect::<Markup>()
 }
 
 pub(in crate::web) fn drill_fields(
@@ -303,7 +319,7 @@ pub(in crate::web) fn drill_fields(
     drill_srv: &[(String, String)],
     tg: Option<&Target>,
     kind: &str,
-) -> String {
+) -> Markup {
     let checked = if tg.is_none_or(|t| t.drill_enabled) {
         " checked"
     } else {
@@ -314,9 +330,9 @@ pub(in crate::web) fn drill_fields(
         .map_or_else(String::new, |s| s.to_string());
     let ltr = "dir=\"ltr\"";
     [
-        format!(
+        html!(
             "<p><label><input type=\"checkbox\" name=\"drill_enabled\" value=\"1\"{checked}> {}</label></p>",
-            esc(&t(l, "backups.field.drill_enabled"))
+            esc(&t(l, "backups.field.drill_enabled")), checked = checked
         ),
         field(
             l,
@@ -336,7 +352,7 @@ pub(in crate::web) fn drill_fields(
             tg.map(|t| t.drill_image.as_str())
                 .filter(|i| kind != "mysql" || !i.starts_with("postgres:"))
                 .unwrap_or(drill_image_of(kind)),
-            &format!("maxlength=\"200\" {ltr}"),
+            html!("maxlength=\"200\" {ltr}", ltr = ltr),
         ),
         field(
             l,
@@ -344,10 +360,11 @@ pub(in crate::web) fn drill_fields(
             "drill_table",
             "text",
             tg.and_then(|t| t.drill_table.as_deref()).unwrap_or(""),
-            &format!("maxlength=\"127\" {ltr}"),
+            html!("maxlength=\"127\" {ltr}", ltr = ltr),
         ),
     ]
-    .concat()
+        .into_iter()
+        .collect::<Markup>()
 }
 
 /// Step one asks for the type with a plain GET form, step two draws the fields of that
@@ -358,7 +375,7 @@ pub(super) fn target_form(
     apps: &[qalaa_core::apps::AppRecord],
     servers: &[store::ServerRecord],
     kind: &str,
-) -> String {
+) -> Markup {
     let app_opts: Vec<(String, String)> = apps
         .iter()
         .map(|a| (a.id.to_string(), a.name.clone()))
@@ -373,7 +390,7 @@ pub(super) fn target_form(
         .iter()
         .map(|k| ((*k).to_owned(), t(l, &format!("backups.kind.{k}"))))
         .collect();
-    let chooser = format!(
+    let chooser = html!(
         "<form method=\"get\" action=\"/backups#add-target\">{}{}</form>",
         labelled(l, "backups.field.kind", &select("kind", &kinds, kind)),
         submit_quiet(l, "backups.kind.choose"),
@@ -392,7 +409,7 @@ pub(super) fn target_form(
                 "",
                 "required maxlength=\"100\"",
             ),
-            format!(
+            html!(
                 "{}<p>{}: <strong>{}</strong></p>",
                 hidden("kind", kind),
                 esc(&t(l, "backups.field.kind")),
@@ -400,7 +417,8 @@ pub(super) fn target_form(
             ),
             source_fields(l, kind),
         ]
-        .concat(),
+        .into_iter()
+        .collect::<Markup>(),
     );
     let schedule = fieldset(l, "backups.legend.schedule", &schedule_fields(l, None));
     let drill = fieldset(
@@ -408,24 +426,31 @@ pub(super) fn target_form(
         "backups.legend.drill",
         &drill_fields(l, &drill_srv, None, kind),
     );
-    let inner = format!("{target}{schedule}{drill}{}", submit(l, "backups.add"));
+    let inner = html!(
+        "{target}{schedule}{drill}{}",
+        submit(l, "backups.add"),
+        target = target,
+        schedule = schedule,
+        drill = drill
+    );
     anchored(
         "add-target",
-        &format!(
+        &html!(
             "<h2>{}</h2><p>{}</p>{chooser}{}",
             esc(&t(l, "backups.add")),
             esc(&t(l, "backups.add.hint")),
-            form_l(l, "/backups/targets", csrf, &inner)
+            form_l(l, "/backups/targets", csrf, &inner),
+            chooser = chooser
         ),
     )
 }
 
 /// Shown while there are backups that a change of endpoint or bucket would leave behind.
-pub(super) fn move_warning(l: Locale, stored: i64) -> String {
+pub(super) fn move_warning(l: Locale, stored: i64) -> Markup {
     if stored == 0 {
-        return String::new();
+        return Markup::default();
     }
-    format!(
+    html!(
         "<p>{}</p><p><label><input type=\"checkbox\" name=\"move_ack\" value=\"1\"> {}</label></p>",
         esc(&t(l, "backups.storage.move_warning")),
         esc(&t(l, "backups.storage.move_ack")),
@@ -441,11 +466,11 @@ pub(super) fn file_name(id: Uuid, kind: Kind) -> String {
     format!("qalaa-backup-{id}.{ext}")
 }
 
-pub(in crate::web) fn lost_backups_line(l: Locale, n: i64) -> String {
+pub(in crate::web) fn lost_backups_line(l: Locale, n: i64) -> Markup {
     if n == 0 {
-        return String::new();
+        return Markup::default();
     }
-    format!(
+    html!(
         "<p role=\"alert\" class=\"err\">{}</p>\
          <p><label><input type=\"checkbox\" name=\"drop_backups\" value=\"yes\"> {}</label></p>",
         esc(&t(l, "backups.delete.lost").replace("{n}", &n.to_string())),

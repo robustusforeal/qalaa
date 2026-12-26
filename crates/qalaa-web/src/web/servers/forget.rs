@@ -1,6 +1,8 @@
 //! "Forget without contacting the server" (issue #326), Owner only: for a server that is
 //! gone, whose apps cannot be deleted the normal way. The typed name is the confirmation.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -44,11 +46,11 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(ServerRecord, Vec<Le
     }
 }
 
-fn left_list(l: Locale, left: &[Left]) -> String {
+fn left_list(l: Locale, left: &[Left]) -> Markup {
     if left.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let items: String = left
+    let items: Markup = left
         .iter()
         .map(|a| {
             let kind = if a.is_db {
@@ -58,20 +60,21 @@ fn left_list(l: Locale, left: &[Left]) -> String {
             } else {
                 "servers.forget.app"
             };
-            let more: String = a
+            let more: Markup = a
                 .volumes
                 .iter()
                 .chain(&a.domains)
-                .map(|v| format!(" <code dir=\"ltr\">{}</code>", esc(v)))
-                .collect();
-            format!(
+                .map(|v| html!(" <code dir=\"ltr\">{}</code>", esc(v)))
+                .collect::<Markup>();
+            html!(
                 "<li>{}: <strong class=\"mono\">{}</strong>{more}</li>",
                 esc(&t(l, kind)),
-                esc(&a.name)
+                esc(&a.name),
+                more = more
             )
         })
-        .collect();
-    format!("<ul>{items}</ul>")
+        .collect::<Markup>();
+    html!("<ul>{items}</ul>", items = items)
 }
 
 fn forget_page(
@@ -83,14 +86,14 @@ fn forget_page(
 ) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
-    body.push_str(&format!(
+    body.push(html!(
         "<p><strong class=\"mono\">{}</strong></p><p role=\"alert\" class=\"err\">{}</p><p>{}</p>{}",
         esc(&server.name),
         esc(&t(l, "servers.forget.warning")),
         esc(&t(l, "servers.forget.left")),
         left_list(l, left),
     ));
-    let inner = format!(
+    let inner = html!(
         "{}<p><label><input type=\"checkbox\" name=\"drop_backups\" value=\"yes\"> {}</label></p>{}",
         field(
             l,
@@ -103,7 +106,7 @@ fn forget_page(
         esc(&t(l, "backups.delete.drop")),
         submit_danger(l, "servers.forget.submit"),
     );
-    body.push_str(&form(
+    body.push(form(
         &format!("/servers/{}/forget", server.id),
         &cx.csrf,
         &inner,

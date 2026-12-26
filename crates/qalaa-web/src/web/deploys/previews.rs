@@ -6,6 +6,8 @@
 //! request closes. Everything in the webhook body is untrusted and is read by
 //! `qalaa_core::previews` before it is used.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -565,11 +567,12 @@ impl Shown {
     }
 }
 
-fn checkbox(name: &str, on: bool, label: &str) -> String {
-    format!(
+fn checkbox(name: &'static str, on: bool, label: &str) -> Markup {
+    html!(
         "<p><label><input type=\"checkbox\" name=\"{name}\" value=\"1\"{}> {}</label></p>",
         if on { " checked" } else { "" },
-        esc(label)
+        esc(label),
+        name = name
     )
 }
 
@@ -596,18 +599,18 @@ async fn render(
             );
         }
     };
-    let mut body = format!(
+    let mut body = html!(
         "<h2>{}</h2><p>{}</p><p>{}</p>",
         esc(&app.name),
         esc(&t(l, "previews.intro")),
         esc(&t(l, "previews.hint.events")),
     );
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
     if can_manage {
         let v = shown.map_or_else(|| Shown::stored(&cfg), Shown::from_form);
-        let inner = format!(
+        let inner = html!(
             "{}{}<p>{}</p>{}{}<p>{}</p>{}<p>{}</p>{}",
             checkbox("enabled", v.enabled, &t(l, "previews.field.enabled")),
             field(
@@ -639,7 +642,7 @@ async fn render(
             esc(&t(l, "previews.hint.secrets")),
             submit(l, "previews.save"),
         );
-        body.push_str(&anchored(
+        body.push(anchored(
             "preview-settings",
             &form_l(
                 l,
@@ -654,28 +657,28 @@ async fn render(
         } else {
             "previews.off"
         };
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, state))));
+        body.push(html!("<p>{}</p>", esc(&t(l, state))));
     }
-    body.push_str(&format!("<h2>{}</h2>", esc(&t(l, "previews.list.title"))));
+    body.push(html!("<h2>{}</h2>", esc(&t(l, "previews.list.title"))));
     if rows.is_empty() {
-        body.push_str(&format!("<p>{}</p>", esc(&t(l, "previews.none"))));
+        body.push(html!("<p>{}</p>", esc(&t(l, "previews.none"))));
     } else {
-        let trs: String = rows
+        let trs: Markup = rows
             .iter()
             .map(|p| {
-                let mut last = String::new();
+                let mut last = Markup::default();
                 if p.closing {
-                    last.push_str(&format!("<p>{}</p>", esc(&t(l, "previews.closing"))));
+                    last.push(html!("<p>{}</p>", esc(&t(l, "previews.closing"))));
                 }
                 if can_manage {
                     let action = format!("/apps/{}/previews/{}/remove", app.id, p.pr_number);
-                    last.push_str(&form(
+                    last.push(form(
                         &action,
                         &cx.csrf,
                         &named(submit_danger(l, "previews.remove"), &format!("#{}", p.pr_number)),
                     ));
                 }
-                format!(
+                html!(
                     "<tr><td><a href=\"/apps/{}\">#{}</a></td><td class=\"mono\" dir=\"ltr\">{}</td>\
                      <td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}{last}</td></tr>",
                     p.preview_app_id,
@@ -683,17 +686,17 @@ async fn render(
                     esc(&p.host),
                     esc(p.head_sha.get(..12).unwrap_or(&p.head_sha)),
                     esc(&p.head_branch),
-                    time(&p.updated),
+                    time(&p.updated), last = last,
                 )
             })
-            .collect();
-        body.push_str(&format!(
+            .collect::<Markup>();
+        body.push(html!(
             "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th></tr></thead><tbody>{trs}</tbody></table>",
             esc(&t(l, "previews.col.pr")),
             esc(&t(l, "previews.col.host")),
             esc(&t(l, "builds.col.commit")),
             esc(&t(l, "previews.col.branch")),
-            esc(&t(l, "previews.col.updated")),
+            esc(&t(l, "previews.col.updated")), trs = trs,
         ));
     }
     page(l, status, "previews.title", &nav(cx), &body)

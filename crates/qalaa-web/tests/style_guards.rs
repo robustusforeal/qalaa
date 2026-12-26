@@ -125,3 +125,43 @@ fn every_listed_page_renders_its_timestamps_through_the_one_helper() {
         assert!(source(file).contains(call), "{file}: {call}");
     }
 }
+
+/// `Markup::trusted` turns escaping off, so each use is listed here with its count. Add one
+/// only for text that holds nothing a person typed, or that was escaped on the way in.
+#[test]
+fn markup_is_trusted_only_in_known_places() {
+    const ALLOWED: [(&str, usize); 8] = [
+        ("auth/login/view.rs", 1),                  // the QR code
+        ("deploys/builds/view.rs", 1), // an escaped sentence with an escaped commit in it
+        ("home/home_table.rs", 1),     // a sort link built from fixed words and a number
+        ("html.rs", 7),                // the helpers themselves
+        ("markup.rs", 1),              // the `html!` macro
+        ("monitoring/activity.rs", 2), // a filter limited to safe characters
+        ("monitoring/monitoring_pages/view.rs", 1), // escaped markup with attributes added
+        ("monitoring/status.rs", 1),   // the stylesheet
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web");
+    let mut folders = vec![root.clone()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("read folder") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source");
+            // A Windows checkout has CRLF line ends and `\\` between folders.
+            let text = text.replace("\r\n", "\n");
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+            let count = code.matches("Markup::trusted(").count();
+            if count > 0 {
+                let name = path.strip_prefix(&root).expect("inside web");
+                found.push((name.to_string_lossy().replace('\\', "/"), count));
+            }
+        }
+    }
+    found.sort();
+    let allowed: Vec<(String, usize)> = ALLOWED.map(|(f, n)| (f.to_owned(), n)).to_vec();
+    assert_eq!(found, allowed);
+}

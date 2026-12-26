@@ -2,6 +2,8 @@
 //! flow is the authorization code flow with PKCE (S256), `state` and `nonce`. A verified
 //! login creates the same session as a password plus second factor login; see docs/oidc.md.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -408,12 +410,12 @@ pub async fn callback_get(
 /// refresh is a same-site navigation and carries it.
 fn signed_in(st: &AppState, cx: &Ctx, session: String) -> Response {
     let l = cx.locale;
-    let body = format!(
+    let body = html!(
         "<p>{}</p><p><a href=\"/\">{}</a></p>",
         esc(&t(l, "login.oidc_done")),
         esc(&t(l, "recovery.continue")),
     );
-    let mut r = page(l, StatusCode::OK, "login.title", "", &body);
+    let mut r = page(l, StatusCode::OK, "login.title", &Markup::default(), &body);
     r.headers_mut()
         .insert(header::REFRESH, HeaderValue::from_static("0; url=/"));
     with_cookies(r, &[session, flow_cookie("", st.cfg.cookie_secure, 0)])

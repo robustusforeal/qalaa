@@ -1,5 +1,7 @@
 //! Small line charts as inline SVG, drawn on the server. No script and no chart library.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::i18n::{Locale, t};
 
 use crate::web::html::esc;
@@ -43,9 +45,9 @@ fn describe(l: Locale, name: &str, values: &[f64], top: f64) -> String {
 /// `values` are drawn left to right against 0..`top` (values outside are clamped).
 /// `label` is the metric name; the screen reader text adds the newest value and the range.
 /// Fewer than two points draw a dash.
-pub fn sparkline(l: Locale, values: &[f64], top: f64, label: &str) -> String {
+pub fn sparkline(l: Locale, values: &[f64], top: f64, label: &str) -> Markup {
     if values.len() < 2 || !top.is_finite() || top <= 0.0 {
-        return "-".to_owned();
+        return html!("-");
     }
     let label = describe(l, label, values, top);
     let step = values.len().div_ceil(MAX_POINTS);
@@ -69,12 +71,14 @@ pub fn sparkline(l: Locale, values: &[f64], top: f64, label: &str) -> String {
             format!("{x:.1},{y:.1}")
         })
         .collect();
-    format!(
+    html!(
         "<svg role=\"img\" aria-label=\"{}\" width=\"{WIDTH}\" height=\"{HEIGHT}\" \
          viewBox=\"0 0 {WIDTH} {HEIGHT}\"><polyline fill=\"none\" stroke=\"currentColor\" \
          stroke-width=\"1.5\" points=\"{}\"/></svg>",
         esc(&label),
-        points.join(" ")
+        esc(&points.join(" ")),
+        WIDTH = WIDTH,
+        HEIGHT = HEIGHT
     )
 }
 
@@ -86,27 +90,30 @@ mod tests {
 
     #[test]
     fn too_few_points_draw_a_dash() {
-        assert_eq!(sparkline(EN, &[], 100.0, "x"), "-");
-        assert_eq!(sparkline(EN, &[5.0], 100.0, "x"), "-");
-        assert_eq!(sparkline(EN, &[1.0, 2.0], 0.0, "x"), "-");
-        assert_eq!(sparkline(EN, &[1.0, 2.0], f64::NAN, "x"), "-");
+        let dash = Markup::trusted("-");
+        let cases: [(&[f64], f64); 4] = [
+            (&[], 100.0),
+            (&[5.0], 100.0),
+            (&[1.0, 2.0], 0.0),
+            (&[1.0, 2.0], f64::NAN),
+        ];
+        for (values, top) in cases {
+            assert!(sparkline(EN, values, top, "x") == dash, "{values:?} {top}");
+        }
     }
 
     #[test]
     fn the_line_runs_from_edge_to_edge_and_is_scaled() {
         let s = sparkline(EN, &[0.0, 100.0], 100.0, "cpu");
         assert!(s.starts_with("<svg role=\"img\" aria-label=\"cpu: "));
-        assert!(s.contains("points=\"0.0,27.0 120.0,1.0\""), "{s}");
+        assert!(s.contains("points=\"0.0,27.0 120.0,1.0\""));
         assert!(!s.contains("<script"));
     }
 
     #[test]
     fn the_label_has_the_newest_value_and_the_range() {
         let s = sparkline(EN, &[3.4, 41.0, 12.2], 100.0, "CPU");
-        assert!(
-            s.contains("aria-label=\"CPU: 12 percent now, 3 to 41 over the period\""),
-            "{s}"
-        );
+        assert!(s.contains("aria-label=\"CPU: 12 percent now, 3 to 41 over the period\""));
         let ar = sparkline(Locale::Ar, &[3.4, 41.0, 12.2], 100.0, "CPU");
         assert!(ar.contains("CPU: 12 ") && !ar.contains("{last}") && !ar.contains("{name}"));
     }
@@ -114,21 +121,15 @@ mod tests {
     #[test]
     fn a_flat_series_says_it_was_steady() {
         let s = sparkline(EN, &[7.0, 7.2, 6.9], 100.0, "RAM");
-        assert!(
-            s.contains("aria-label=\"RAM: 7 percent, steady over the period\""),
-            "{s}"
-        );
+        assert!(s.contains("aria-label=\"RAM: 7 percent, steady over the period\""));
         assert!(!s.contains("{min}"));
     }
 
     #[test]
     fn out_of_range_and_broken_values_stay_inside_the_box() {
         let s = sparkline(EN, &[-50.0, 500.0, f64::NAN], 100.0, "x");
-        assert!(
-            s.contains("0.0,27.0") && s.contains("60.0,1.0") && s.contains("120.0,27.0"),
-            "{s}"
-        );
-        assert!(s.contains("0 percent now, 0 to 100 over"), "{s}");
+        assert!(s.contains("0.0,27.0") && s.contains("60.0,1.0") && s.contains("120.0,27.0"));
+        assert!(s.contains("0 percent now, 0 to 100 over"));
     }
 
     #[test]
@@ -140,11 +141,11 @@ mod tests {
             .nth(1)
             .and_then(|r| r.split('"').next())
         else {
-            panic!("no points in {s}");
+            panic!("no points");
         };
         let n = pts.split(' ').count();
         assert!(n <= MAX_POINTS + 1 && n > 10, "{n}");
-        assert!(pts.ends_with("120.0,1.0"), "{pts}");
+        assert!(pts.ends_with("120.0,1.0"));
     }
 
     #[test]

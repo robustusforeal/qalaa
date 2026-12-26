@@ -5,6 +5,8 @@
 //! and no published port. The generated password is sealed like any app secret and is
 //! shown once, on the page that answers the create form. Nothing else ever prints it.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::time::Duration;
 
 use axum::Form;
@@ -45,7 +47,7 @@ use qalaa_core::clock::now_secs;
 const READY_ATTEMPTS: u32 = 45;
 const READY_INTERVAL: Duration = Duration::from_secs(2);
 
-fn engine_label(l: Locale, e: Engine) -> String {
+fn engine_label(l: Locale, e: Engine) -> Markup {
     esc(&t(l, &format!("databases.engine.{}", e.as_str())))
 }
 
@@ -55,7 +57,7 @@ fn error_page(cx: &Ctx, status: StatusCode, key: &str) -> Response {
         status,
         "databases.title",
         &nav(cx),
-        &format!(
+        &html!(
             "{}<p><a href=\"/databases\">&larr;</a></p>",
             alert(cx.locale, key)
         ),
@@ -80,17 +82,17 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let can_manage = policy::allowed(role, Action::ManageApps);
     let can_backup = policy::allowed(role, Action::ManageBackups);
     let add = if can_manage {
-        format!(
+        html!(
             "<p><a href=\"/databases/new\">{}</a></p>",
             esc(&t(l, "databases.add"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    let rows: String = list
+    let rows: Markup = list
         .iter()
         .map(|d| row(&cx, d, can_manage, can_backup))
-        .collect();
+        .collect::<Markup>();
     let body = if list.is_empty() && can_manage {
         empty_state(
             l,
@@ -100,9 +102,9 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             "databases.add",
         )
     } else if list.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "databases.empty")))
+        html!("<p>{}</p>", esc(&t(l, "databases.empty")))
     } else {
-        format!(
+        html!(
             "<p>{}</p><table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th>\
              <th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>{add}",
             esc(&t(l, "databases.intro")),
@@ -112,22 +114,24 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             esc(&t(l, "apps.col.status")),
             esc(&t(l, "databases.col.connection")),
             esc(&t(l, "databases.col.backup")),
+            rows = rows,
+            add = add,
         )
     };
     page(l, StatusCode::OK, "databases.title", &nav(&cx), &body)
 }
 
-fn row(cx: &Ctx, d: &DatabaseRow, can_manage: bool, can_backup: bool) -> String {
+fn row(cx: &Ctx, d: &DatabaseRow, can_manage: bool, can_backup: bool) -> Markup {
     let l = cx.locale;
     let mut status = esc(&t(l, &format!("databases.status.{}", d.status.as_str())));
     if let (Status::Failed, Some(code)) = (d.status, d.error_code.as_deref()) {
-        status.push_str(&format!(
+        status.push(html!(
             "<br>{}",
             esc(&t(l, &format!("databases.code.{code}")))
         ));
         // The captured output can name paths and versions: managers only.
         if can_manage && let Some(detail) = d.error.as_deref().filter(|s| !s.is_empty()) {
-            status.push_str(&format!(
+            status.push(html!(
                 "<details><summary>{}</summary><pre class=\"mono\" dir=\"ltr\">{}</pre></details>",
                 esc(&t(l, "deploy.logs")),
                 esc(detail)
@@ -136,7 +140,7 @@ fn row(cx: &Ctx, d: &DatabaseRow, can_manage: bool, can_backup: bool) -> String 
     }
     let backup = match (d.engine.backup_kind(), d.has_backup) {
         (None, _) => esc(&t(l, "databases.backup.unsupported")),
-        (Some(_), true) => format!(
+        (Some(_), true) => html!(
             "<a href=\"/backups\">{}</a>",
             esc(&t(l, "databases.backup.scheduled"))
         ),
@@ -148,21 +152,24 @@ fn row(cx: &Ctx, d: &DatabaseRow, can_manage: bool, can_backup: bool) -> String 
         (Some(_), false) => esc(&t(l, "databases.backup.none")),
     };
     let delete = if can_manage {
-        format!(
+        html!(
             "<a href=\"/databases/{}/delete\">{}</a>",
             d.id,
             esc(&t(l, "databases.delete"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    format!(
+    html!(
         "<tr><td>{name}</td><td>{engine}</td><td>{server}</td><td>{status}</td>\
          <td class=\"mono\" dir=\"ltr\">{conn}</td><td>{backup}</td><td>{delete}</td></tr>",
         name = esc(&d.name),
         engine = engine_label(l, d.engine),
         server = esc(&d.server_name),
         conn = esc(&database::connection_string(d.engine, &d.name, None)),
+        status = status,
+        backup = backup,
+        delete = delete,
     )
 }
 
@@ -185,7 +192,7 @@ fn new_form(
     let l = cx.locale;
     let chosen_server = v.map_or("", |f| f.server.as_str());
     let chosen_engine = v.map_or(Engine::Postgres.as_str(), |f| f.engine.as_str());
-    let servers: String = servers
+    let servers: Markup = servers
         .iter()
         .map(|s| {
             let sel = if s.id.to_string() == chosen_server {
@@ -193,10 +200,15 @@ fn new_form(
             } else {
                 ""
             };
-            format!("<option value=\"{}\"{sel}>{}</option>", s.id, esc(&s.name))
+            html!(
+                "<option value=\"{}\"{sel}>{}</option>",
+                s.id,
+                esc(&s.name),
+                sel = sel
+            )
         })
-        .collect();
-    let engines: String = Engine::ALL
+        .collect::<Markup>();
+    let engines: Markup = Engine::ALL
         .iter()
         .map(|e| {
             let sel = if e.as_str() == chosen_engine {
@@ -204,14 +216,15 @@ fn new_form(
             } else {
                 ""
             };
-            format!(
+            html!(
                 "<option value=\"{}\"{sel}>{}</option>",
                 e.as_str(),
-                engine_label(l, *e)
+                engine_label(l, *e),
+                sel = sel
             )
         })
-        .collect();
-    let inner = format!(
+        .collect::<Markup>();
+    let inner = html!(
         "<p>{}</p>{}<p><label>{}<br><select name=\"server\" required>{servers}</select></label></p>\
          <p><label>{}<br><select name=\"engine\" required>{engines}</select></label></p>{}{}",
         esc(&t(l, "databases.add_intro")),
@@ -231,6 +244,8 @@ fn new_form(
             )
         ),
         submit(l, "databases.create"),
+        servers = servers,
+        engines = engines,
     );
     page(
         l,
@@ -365,7 +380,7 @@ pub async fn new_post(
 /// The only place the password is shown.
 fn created_page(cx: &Ctx, engine: Engine, name: &str, password: &str) -> Response {
     let l = cx.locale;
-    let body = format!(
+    let body = html!(
         "<p>{}</p><p role=\"alert\" class=\"err\">{}</p>\
          <p>{}</p><pre class=\"mono\" dir=\"ltr\">{}</pre>\
          <p>{}</p><p><a href=\"/databases\">{}</a></p>",
@@ -595,13 +610,13 @@ pub struct DeleteForm {
 fn delete_page(
     cx: &Ctx,
     d: &DatabaseRow,
-    lost: &str,
+    lost: &Markup,
     status: StatusCode,
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
     let mut body = error_key.map(|k| alert(l, k)).unwrap_or_default();
-    body.push_str(&format!(
+    body.push(html!(
         "<p>{}: <strong class=\"mono\">{}</strong></p>\
          <p role=\"alert\" class=\"err\">{}</p><p>{}</p>",
         esc(&t(l, "databases.delete.title")),
@@ -609,7 +624,7 @@ fn delete_page(
         esc(&t(l, "databases.delete.warning")),
         esc(&t(l, "databases.delete.keep_volume")),
     ));
-    let volume = format!(
+    let volume = html!(
         "<p><label><input type=\"checkbox\" name=\"remove_volume\" value=\"yes\"> {}</label></p>",
         esc(&t(l, "databases.delete.remove_volume"))
     );
@@ -623,13 +638,13 @@ fn delete_page(
     ) + &volume
         + lost
         + &submit_danger(l, "databases.delete.submit");
-    body.push_str(&form_l(
+    body.push(form_l(
         l,
         &format!("/databases/{}/delete", d.id),
         &cx.csrf,
         &inner,
     ));
-    body.push_str("<p><a href=\"/databases\">&larr;</a></p>");
+    body.push("<p><a href=\"/databases\">&larr;</a></p>");
     page(l, status, "databases.title", &nav(cx), &body)
 }
 
@@ -859,7 +874,7 @@ mod tests {
         let h = html(delete_page(
             &cx(),
             &row_of(Engine::Mysql, Status::Running),
-            "",
+            &Markup::trusted(""),
             StatusCode::OK,
             None,
         ))

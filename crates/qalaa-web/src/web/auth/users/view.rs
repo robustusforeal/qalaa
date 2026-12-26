@@ -1,46 +1,51 @@
 //! HTML of the page: values in, markup out.
 
 use super::*;
+use crate::html;
+use crate::web::markup::Markup;
 
 /// `of` names the user of a row select; the invite select is named by its visible label.
 pub(super) fn role_select(
     l: Locale,
-    name: &str,
+    name: &'static str,
     current: Option<Role>,
     of: Option<&str>,
-) -> String {
+) -> Markup {
     let opt = |r: Role| {
         let sel = if current == Some(r) { " selected" } else { "" };
-        format!(
+        html!(
             "<option value=\"{}\"{sel}>{}</option>",
             r.as_str(),
-            esc(&t(l, &format!("role.{}", r.as_str())))
+            esc(&t(l, &format!("role.{}", r.as_str()))),
+            sel = sel
         )
     };
-    let label = of.map_or_else(String::new, |user| {
-        format!(
+    let label = of.map_or_else(Markup::default, |user| {
+        html!(
             " aria-label=\"{} {}\"",
             esc(&t(l, "users.col.role")),
             esc(user)
         )
     });
-    format!(
+    html!(
         "<select name=\"{name}\"{label}>{}{}</select>",
         opt(Role::Admin),
-        opt(Role::Viewer)
+        opt(Role::Viewer),
+        name = name,
+        label = label
     )
 }
 
 /// The invite links that still work, each with a button that cancels it.
-pub(super) fn pending_invites(cx: &Ctx, invites: &[store::PendingInvite]) -> String {
+pub(super) fn pending_invites(cx: &Ctx, invites: &[store::PendingInvite]) -> Markup {
     let l = cx.locale;
     if invites.is_empty() {
-        return String::new();
+        return Markup::default();
     }
-    let rows: String = invites
+    let rows: Markup = invites
         .iter()
         .map(|i| {
-            format!(
+            html!(
                 "<tr><td>{}</td><td>{}</td><td dir=\"ltr\">{}</td><td>{}</td></tr>",
                 esc(&t(l, &format!("role.{}", i.role.as_str()))),
                 esc(&i.created_by),
@@ -54,35 +59,36 @@ pub(super) fn pending_invites(cx: &Ctx, invites: &[store::PendingInvite]) -> Str
                 ),
             )
         })
-        .collect();
-    format!(
+        .collect::<Markup>();
+    html!(
         "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr></thead>\
          <tbody>{rows}</tbody></table>",
         esc(&t(l, "users.invite_pending")),
         esc(&t(l, "users.col.role")),
         esc(&t(l, "users.invite_by")),
         esc(&t(l, "users.invite_expires")),
+        rows = rows,
     )
 }
 
 /// The address that links the account to the company sign-in, with a form to change it.
 /// The Owner stays a local account, so it has none.
-pub(super) fn email_cell(cx: &Ctx, u: &store::UserListItem) -> String {
+pub(super) fn email_cell(cx: &Ctx, u: &store::UserListItem) -> Markup {
     if u.role == Role::Owner {
-        return "-".to_owned();
+        return html!("-");
     }
     let l = cx.locale;
     form(
         &format!("/users/{}/email", u.id),
         &cx.csrf,
-        &format!(
+        &html!(
             "<input type=\"email\" name=\"email\" value=\"{}\" maxlength=\"254\" dir=\"ltr\" \
              aria-label=\"{} {}\" autocomplete=\"off\">{}",
             esc(u.email.as_deref().unwrap_or("")),
             esc(&t(l, "users.col.email")),
             esc(&u.username),
             named(
-                format!(
+                html!(
                     "<button type=\"submit\">{}</button>",
                     esc(&t(l, "users.email_save"))
                 ),
@@ -94,7 +100,7 @@ pub(super) fn email_cell(cx: &Ctx, u: &store::UserListItem) -> String {
 
 /// "All apps", or "Limited (n)" with a link to the page that changes it. The Owner has no
 /// limit and no link.
-pub(super) fn apps_cell(l: Locale, u: &store::UserListItem) -> String {
+pub(super) fn apps_cell(l: Locale, u: &store::UserListItem) -> Markup {
     if u.role == Role::Owner {
         return esc(&t(l, "users.apps_all"));
     }
@@ -102,7 +108,7 @@ pub(super) fn apps_cell(l: Locale, u: &store::UserListItem) -> String {
         None => t(l, "users.apps_all"),
         Some(ids) => format!("{} ({})", t(l, "users.apps_limited"), ids.len()),
     };
-    format!(
+    html!(
         "{} <a href=\"/users/{}/apps\">{}</a>",
         esc(&state),
         u.id,
@@ -128,7 +134,7 @@ pub(super) fn accept_page(
     error_key: Option<&str>,
 ) -> Response {
     let l = cx.locale;
-    let inner = format!(
+    let inner = html!(
         "<p>{}</p>{}{}{}{}{}{}",
         esc(&t(l, "invite.intro")),
         required_note(l),
@@ -176,7 +182,7 @@ pub(super) fn invalid_invite(l: Locale) -> Response {
         l,
         StatusCode::NOT_FOUND,
         "invite.title",
-        "",
+        &Markup::default(),
         &alert(l, "invite.invalid"),
     )
 }

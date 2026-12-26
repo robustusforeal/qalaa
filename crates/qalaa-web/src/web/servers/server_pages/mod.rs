@@ -4,6 +4,8 @@
 mod rules;
 mod view;
 
+use crate::html;
+use crate::web::markup::Markup;
 pub use rules::validate;
 use rules::*;
 pub use view::authorize_command;
@@ -94,7 +96,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             tokio::spawn(check_status(r, docker))
         })
         .collect();
-    let mut rows = String::new();
+    let mut rows = Markup::default();
     for (rec, task) in records.iter().zip(tasks) {
         let status = task.await.unwrap_or(Status::Unreachable);
         let is_builder = builder_ids.contains(&rec.id);
@@ -102,7 +104,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             let toggle = form(
                 &format!("/servers/{}/builder", rec.id),
                 &cx.csrf,
-                &format!(
+                &html!(
                     "{}{}",
                     hidden("on", if is_builder { "0" } else { "1" }),
                     submit_quiet(
@@ -120,43 +122,43 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
                 &cx.csrf,
                 &submit_danger(l, "servers.remove"),
             );
-            format!("{toggle}{remove}")
+            html!("{toggle}{remove}", toggle = toggle, remove = remove)
         } else {
-            String::new()
+            Markup::default()
         };
         let edit = if can_manage {
-            format!(
+            html!(
                 " <a href=\"/servers/{}/edit\">{}</a>",
                 rec.id,
                 esc(&t(l, "servers.edit.link"))
             )
         } else {
-            String::new()
+            Markup::default()
         };
         let badge = if is_builder {
-            format!(" ({})", esc(&t(l, "servers.builder_badge")))
+            html!(" ({})", esc(&t(l, "servers.builder_badge")))
         } else {
-            String::new()
+            Markup::default()
         };
         let recover = if policy::allowed(a.info.role, Action::RestoreBackups) {
-            format!(
+            html!(
                 " <a href=\"/servers/{}/recover\">{}</a>",
                 rec.id,
                 esc(&t(l, "recover.open"))
             )
         } else {
-            String::new()
+            Markup::default()
         };
         let forget = if policy::allowed(a.info.role, Action::ForgetServers) {
-            format!(
+            html!(
                 " <a href=\"/servers/{}/forget\">{}</a>",
                 rec.id,
                 esc(&t(l, "servers.forget.link"))
             )
         } else {
-            String::new()
+            Markup::default()
         };
-        rows.push_str(&format!(
+        rows.push(html!(
             "<tr><td class=\"nw\">{}{badge}</td><td class=\"mono nw\">{}</td><td class=\"mono nw\">{}</td><td>{}</td>{}<td><a href=\"/servers/{}/containers\">{}</a> <a href=\"/servers/{}/cleanup\">{}</a> <a href=\"/servers/{}/security\">{}</a>{recover}{edit}{forget} {remove}</td></tr>",
             esc(&rec.name),
             esc(&rec.host),
@@ -168,16 +170,16 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             rec.id,
             esc(&t(l, "servers.cleanup")),
             rec.id,
-            esc(&t(l, "servers.security")),
+            esc(&t(l, "servers.security")), badge = badge, recover = recover, edit = edit, forget = forget, remove = remove,
         ));
     }
     let add = if can_manage {
-        format!(
+        html!(
             "<p><a href=\"/servers/new\">{}</a></p>",
             esc(&t(l, "servers.add"))
         )
     } else {
-        String::new()
+        Markup::default()
     };
     let body = if records.is_empty() && can_manage {
         empty_state(
@@ -188,9 +190,14 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             "servers.add",
         )
     } else if records.is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "servers.empty")))
+        html!("<p>{}</p>", esc(&t(l, "servers.empty")))
     } else {
-        format!("<table>{}<tbody>{rows}</tbody></table>{add}", table_head(l))
+        html!(
+            "<table>{}<tbody>{rows}</tbody></table>{add}",
+            table_head(l),
+            rows = rows,
+            add = add
+        )
     };
     page(l, StatusCode::OK, "servers.title", &nav(&cx), &body)
 }
@@ -527,15 +534,16 @@ pub async fn key_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) 
     let rotation = if policy::allowed(a.info.role, Action::RestoreBackups) {
         crate::web::servers::key_rotate::section_for(&st, &cx).await
     } else {
-        String::new()
+        Markup::default()
     };
-    let body = format!(
+    let body = html!(
         "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><pre dir=\"ltr\"><code>{}</code></pre><p><a href=\"/servers/new\">{}</a></p>{rotation}",
         esc(&t(l, "servers.key_intro")),
         esc(&key.public_line),
         esc(&t(l, "servers.key_command")),
         esc(&authorize_command(&key.public_line)),
         esc(&t(l, "servers.add")),
+        rotation = rotation,
     );
     page(l, StatusCode::OK, "servers.key_title", &nav(&cx), &body)
 }
@@ -682,8 +690,8 @@ mod tests {
         for locale in [Locale::En, Locale::Ar] {
             let h = table_head(locale);
             assert_eq!(h.matches("<th scope=\"col\">").count(), 6);
-            assert!(!h.contains("<th scope=\"col\"></th>"), "{h}");
-            assert!(h.contains(&esc(&t(locale, "servers.col.actions"))));
+            assert!(!h.contains("<th scope=\"col\"></th>"));
+            assert!(h.contains(&*esc(&t(locale, "servers.col.actions"))));
         }
     }
 

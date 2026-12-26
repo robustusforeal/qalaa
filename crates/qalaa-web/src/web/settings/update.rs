@@ -6,6 +6,8 @@
 //! the same guarded client as the sign-in code (public addresses only, no redirects, size
 //! and time caps). The check runs in the background, so no page waits for the network.
 
+use crate::html;
+use crate::web::markup::Markup;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -205,29 +207,34 @@ async fn publish_request(releases: Arc<Releases>, id: Uuid, text: String) -> std
     .map_err(std::io::Error::other)?
 }
 
-fn row(l: qalaa_core::i18n::Locale, k: &str, v: &str) -> String {
-    format!(
+fn row(l: qalaa_core::i18n::Locale, k: &str, v: &Markup) -> Markup {
+    html!(
         "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
-        esc(&t(l, k))
+        esc(&t(l, k)),
+        v = v
     )
 }
 
-fn last_result(l: qalaa_core::i18n::Locale, text: Option<String>) -> String {
-    let head = format!("<h2>{}</h2>", esc(&t(l, "update.last.title")));
+fn last_result(l: qalaa_core::i18n::Locale, text: Option<String>) -> Markup {
+    let head = html!("<h2>{}</h2>", esc(&t(l, "update.last.title")));
     let Some(o) = text.as_deref().and_then(update::parse_result) else {
-        return format!("{head}<p>{}</p>", esc(&t(l, "update.last.none")));
+        return html!(
+            "{head}<p>{}</p>",
+            esc(&t(l, "update.last.none")),
+            head = head
+        );
     };
     let backup = if o.backup.is_empty() {
-        "-".to_owned()
+        html!("-")
     } else {
-        format!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(&o.backup))
+        html!("<span class=\"mono\" dir=\"ltr\">{}</span>", esc(&o.backup))
     };
     let signature = if o.signature.is_empty() {
-        "-".to_owned()
+        html!("-")
     } else {
         esc(&t(l, &format!("update.signature.{}", o.signature)))
     };
-    format!(
+    html!(
         "{head}<table>{}{}{}{}{}{}</table>",
         row(l, "update.last.version", &esc(&o.version)),
         row(l, "update.last.status", &esc(&t(l, o.status.key()))),
@@ -239,6 +246,7 @@ fn last_result(l: qalaa_core::i18n::Locale, text: Option<String>) -> String {
         row(l, "update.last.backup", &backup),
         row(l, "update.last.signature", &signature),
         row(l, "update.last.finished", &esc(&o.finished)),
+        head = head,
     )
 }
 
@@ -254,16 +262,16 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
     let installed = updater_installed();
     let stale = older_than(&dir().join("request"), PICKUP_MAX);
     let last = read_result().await;
-    let mut body = String::new();
+    let mut body = Markup::default();
     if let Some(k) = error_key {
-        body.push_str(&alert(l, k));
+        body.push(alert(l, k));
     }
-    body.push_str(&format!("<p>{}</p>", esc(&t(l, "update.intro"))));
-    body.push_str(&format!(
+    body.push(html!("<p>{}</p>", esc(&t(l, "update.intro"))));
+    body.push(html!(
         "<table>{}</table>",
         row(l, "update.current", &esc(update::CURRENT))
     ));
-    let mut apply = String::new();
+    let mut apply = Markup::default();
     let state = match check_now(&st.releases, prereleases) {
         Check::Off => t(l, "update.state.off"),
         Check::BadUrl => t(l, "update.state.bad_url"),
@@ -272,7 +280,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         Check::Done(None) => t(l, "update.state.none"),
         Check::Done(Some(r)) => {
             let newer = update::is_newer(update::CURRENT, &r.version);
-            body.push_str(&format!(
+            body.push(html!(
                 "<table>{}{}</table><h3>{}</h3><pre class=\"mono\" dir=\"auto\">{}</pre>",
                 row(l, "update.latest", &esc(&r.tag)),
                 row(l, "update.published", &esc(&r.published)),
@@ -285,7 +293,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
                 (true, Some(_), true) => t(l, "update.pending"),
                 (true, Some(_), false) if !installed => t(l, "update.no_updater"),
                 (true, Some(_), false) => {
-                    let inner = format!(
+                    let inner = html!(
                         "{}<p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {}</label></p>{}",
                         hidden("tag", &r.tag),
                         esc(&t(l, "update.apply.confirm").replace("{version}", &r.tag)),
@@ -297,9 +305,9 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
             }
         }
     };
-    body.push_str(&format!("<p>{}</p>{apply}", esc(&state)));
+    body.push(html!("<p>{}</p>{apply}", esc(&state), apply = apply));
     if stale {
-        body.push_str(&format!(
+        body.push(html!(
             "<p>{}</p>{}",
             esc(&t(l, "update.stale")),
             form(
@@ -310,12 +318,13 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         ));
     }
     let checked = if prereleases { " checked" } else { "" };
-    let settings = format!(
+    let settings = html!(
         "<p><label><input type=\"checkbox\" name=\"prereleases\" value=\"yes\"{checked}> {}</label></p>{}",
         esc(&t(l, "update.settings.prereleases")),
         submit(l, "update.settings.save"),
+        checked = checked,
     );
-    body.push_str(&format!(
+    body.push(html!(
         "<h2>{}</h2>{}",
         esc(&t(l, "update.settings.title")),
         form("/settings/update", &cx.csrf, &settings)
@@ -324,18 +333,20 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         Ok(d) => d.unwrap_or(0),
         Err(e) => return internal(l, format_args!("read history retention failed: {e}")),
     };
-    let history_form = format!(
+    let history_form = html!(
         "<p><label>{} <input type=\"number\" name=\"days\" min=\"0\" max=\"{MAX_RETENTION_DAYS}\" value=\"{days}\" required></label></p>{}",
         esc(&t(l, "update.history.days")),
         submit(l, "update.settings.save"),
+        MAX_RETENTION_DAYS = MAX_RETENTION_DAYS,
+        days = days,
     );
-    body.push_str(&format!(
+    body.push(html!(
         "<h2>{}</h2><p>{}</p>{}",
         esc(&t(l, "update.history.title")),
         esc(&t(l, "update.history.intro")),
         form("/settings/update/history", &cx.csrf, &history_form)
     ));
-    body.push_str(&last_result(l, last));
+    body.push(last_result(l, last));
     page(l, status, "update.title", &nav(cx), &body)
 }
 

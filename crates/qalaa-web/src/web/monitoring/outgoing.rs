@@ -4,6 +4,8 @@
 //! can be sent again from the page. The address is checked before every attempt (public
 //! addresses only, https only), exactly as for the alert webhook.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 use std::time::Duration;
 
@@ -245,41 +247,43 @@ struct Refused<'a> {
     error: &'a str,
 }
 
-fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView], refused: Option<&Refused>) -> String {
+fn hooks_block(l: Locale, cx: &Ctx, hooks: &[HookView], refused: Option<&Refused>) -> Markup {
     if hooks.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "hooks.none")));
+        return html!("<p>{}</p>", esc(&t(l, "hooks.none")));
     }
-    let mut out = String::from("<ul>");
+    let mut out = html!("<ul>");
     for h in hooks {
         let test = form(
             &format!("/integrations/webhooks/{}/test", h.id),
             &cx.csrf,
-            &format!(
+            &html!(
                 "<p><button type=\"submit\">{}</button></p>",
                 esc(&t(l, "hooks.test"))
             ),
         );
         let edit = edit_form(l, cx, h, refused.filter(|r| r.id == h.id));
-        let names: Vec<String> = h.events.iter().map(|e| esc(&event_name(l, e))).collect();
-        out.push_str(&format!(
+        let names: Vec<Markup> = h.events.iter().map(|e| esc(&event_name(l, e))).collect();
+        out.push(html!(
             "<li><code dir=\"ltr\">{}</code>: {}{test}{edit}{}</li>",
             esc(&shown_address(&h.url)),
-            names.join(", "),
+            Markup::join(&names, ", "),
             form(
                 &format!("/integrations/webhooks/{}/delete", h.id),
                 &cx.csrf,
-                &format!(
+                &html!(
                     "<p><button type=\"submit\">{}</button></p>",
                     esc(&t(l, "hooks.delete"))
                 ),
             ),
+            test = test,
+            edit = edit,
         ));
     }
-    out.push_str("</ul>");
+    out.push("</ul>");
     out
 }
 
-fn event_boxes(l: Locale, chosen: &[String]) -> String {
+fn event_boxes(l: Locale, chosen: &[String]) -> Markup {
     EVENTS
         .iter()
         .map(|e| {
@@ -288,17 +292,17 @@ fn event_boxes(l: Locale, chosen: &[String]) -> String {
             } else {
                 ""
             };
-            format!(
+            html!(
                 "<p><label><input type=\"checkbox\" name=\"events\" value=\"{e}\"{checked}> {}</label></p>",
-                esc(&event_name(l, e))
+                esc(&event_name(l, e)), e = e, checked = checked
             )
         })
         .collect()
 }
 
 /// The stored address is never shown in full, so an empty field keeps it.
-fn edit_form(l: Locale, cx: &Ctx, h: &HookView, refused: Option<&Refused>) -> String {
-    let inner = format!(
+fn edit_form(l: Locale, cx: &Ctx, h: &HookView, refused: Option<&Refused>) -> Markup {
+    let inner = html!(
         "{}<fieldset><legend>{}</legend>{}</fieldset><p><button type=\"submit\">{}</button></p>",
         field_err(
             l,
@@ -313,7 +317,7 @@ fn edit_form(l: Locale, cx: &Ctx, h: &HookView, refused: Option<&Refused>) -> St
         event_boxes(l, refused.map_or(&h.events, |r| &r.events)),
         esc(&t(l, "hooks.edit.save")),
     );
-    format!(
+    html!(
         "<details{}><summary>{}</summary>{}</details>",
         if refused.is_some() { " open" } else { "" },
         esc(&t(l, "hooks.edit")),
@@ -334,9 +338,9 @@ const URL_ERRORS: [&str; 5] = [
     "webhook.invalid.resolve",
 ];
 
-fn add_form(l: Locale, cx: &Ctx, error: Option<&str>) -> String {
+fn add_form(l: Locale, cx: &Ctx, error: Option<&str>) -> Markup {
     let boxes = event_boxes(l, &[]);
-    let inner = format!(
+    let inner = html!(
         "{}<fieldset><legend>{}</legend>{boxes}</fieldset><p><button type=\"submit\">{}</button></p>",
         field_err(
             l,
@@ -349,15 +353,16 @@ fn add_form(l: Locale, cx: &Ctx, error: Option<&str>) -> String {
         ),
         esc(&t(l, "hooks.events")),
         esc(&t(l, "hooks.add")),
+        boxes = boxes,
     );
     form("/integrations/webhooks", &cx.csrf, &inner)
 }
 
-fn deliveries_block(l: Locale, cx: &Ctx, rows: &[DeliveryRow]) -> String {
+fn deliveries_block(l: Locale, cx: &Ctx, rows: &[DeliveryRow]) -> Markup {
     if rows.is_empty() {
-        return format!("<p>{}</p>", esc(&t(l, "hooks.history.empty")));
+        return html!("<p>{}</p>", esc(&t(l, "hooks.history.empty")));
     }
-    let mut out = format!(
+    let mut out = html!(
         "<table><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr>",
         esc(&t(l, "hooks.col.time")),
         esc(&t(l, "hooks.col.address")),
@@ -371,25 +376,25 @@ fn deliveries_block(l: Locale, cx: &Ctx, rows: &[DeliveryRow]) -> String {
             form(
                 &format!("/integrations/webhooks/deliveries/{}/resend", r.id),
                 &cx.csrf,
-                &format!(
+                &html!(
                     "<button type=\"submit\">{}</button>",
                     esc(&t(l, "hooks.resend"))
                 ),
             )
         } else {
-            String::new()
+            Markup::default()
         };
-        out.push_str(&format!(
+        out.push(html!(
             "<tr><td>{}</td><td><code dir=\"ltr\">{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{again}</td></tr>",
             time(&utc_text(r.at)),
             esc(&shown_address(&r.url)),
             esc(&event_name(l, &r.event)),
             esc(&t(l, &format!("hooks.status.{}", r.status))),
             r.attempts,
-            r.code.map_or_else(|| "-".to_owned(), |c| c.to_string()),
+            esc(&r.code.map_or_else(|| "-".to_owned(), |c| c.to_string())), again = again,
         ));
     }
-    out.push_str("</table>");
+    out.push("</table>");
     out
 }
 
@@ -415,7 +420,7 @@ async fn render_page(
             return internal(l, format_args!("outgoing webhooks page failed: {e}"));
         }
     };
-    let body = format!(
+    let body = html!(
         "{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}",
         error
             .or(refused.as_ref().map(|r| r.error))
@@ -491,7 +496,7 @@ pub async fn add_post(
     .await;
     // Shown once, here, and never again: the page only keeps the sealed copy.
     let l = cx.locale;
-    let body = format!(
+    let body = html!(
         "<p>{}</p><p><code dir=\"ltr\">{}</code></p><p>{}</p><p><a href=\"/integrations/webhooks\">{}</a></p>",
         esc(&t(l, "webhook.secret.intro")),
         esc(&secret),
@@ -852,8 +857,8 @@ mod tests {
             session: None,
         };
         let h = deliveries_block(Locale::En, &cx, &rows);
-        assert!(!h.contains("SECRETTOKEN") && !h.contains("k=v"), "{h}");
-        assert!(h.contains("example") && h.contains("/resend"), "{h}");
+        assert!(!h.contains("SECRETTOKEN") && !h.contains("k=v"));
+        assert!(h.contains("example") && h.contains("/resend"));
         let ok = DeliveryRow {
             status: "ok".into(),
             ..rows[0].clone()

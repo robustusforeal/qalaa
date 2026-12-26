@@ -3,6 +3,8 @@
 //! handle derived from its stored hash, so it can neither be used as a credential nor
 //! reveal the cookie. An unknown, foreign or current handle answers exactly like a missing page.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -17,9 +19,9 @@ use crate::web::ctx::Ctx;
 use crate::web::html::{esc, form, page, redirect, submit_danger, time};
 use crate::web::state::AppState;
 
-fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
+fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> Markup {
     let action = if s.current {
-        format!("<strong>{}</strong>", esc(&t(l, "sessions.current")))
+        html!("<strong>{}</strong>", esc(&t(l, "sessions.current")))
     } else {
         form(
             &format!("/settings/sessions/{}/end", s.handle),
@@ -27,7 +29,7 @@ fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
             &submit_danger(l, "sessions.end"),
         )
     };
-    format!(
+    html!(
         "<tr><td>{}</td><td>{}</td><td class=\"mono\" dir=\"ltr\">{}</td><td dir=\"ltr\">{}</td>\
          <td class=\"mono\">{}</td><td>{action}</td></tr>",
         time(&s.created_at),
@@ -35,13 +37,14 @@ fn row(l: Locale, cx: &Ctx, s: &SessionItem) -> String {
         esc(s.client_ip.as_deref().unwrap_or("-")),
         esc(s.user_agent.as_deref().unwrap_or("-")),
         esc(&s.handle),
+        action = action,
     )
 }
 
-fn table(cx: &Ctx, items: &[SessionItem]) -> String {
+fn table(cx: &Ctx, items: &[SessionItem]) -> Markup {
     let l = cx.locale;
-    let th = |k: &str| format!("<th scope=\"col\">{}</th>", esc(&t(l, k)));
-    let rows: String = items.iter().map(|s| row(l, cx, s)).collect();
+    let th = |k: &str| html!("<th scope=\"col\">{}</th>", esc(&t(l, k)));
+    let rows: Markup = items.iter().map(|s| row(l, cx, s)).collect::<Markup>();
     let others = if items.iter().any(|s| !s.current) {
         form(
             "/settings/sessions/end-others",
@@ -49,15 +52,17 @@ fn table(cx: &Ctx, items: &[SessionItem]) -> String {
             &submit_danger(l, "sessions.end_others"),
         )
     } else {
-        format!("<p>{}</p>", esc(&t(l, "sessions.empty")))
+        html!("<p>{}</p>", esc(&t(l, "sessions.empty")))
     };
-    format!(
+    html!(
         "<table><thead><tr>{}{}{}{}{}<th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>{others}",
         th("sessions.col.started"),
         th("sessions.col.seen"),
         th("sessions.col.address"),
         th("sessions.col.browser"),
         th("sessions.col.handle"),
+        rows = rows,
+        others = others,
     )
 }
 
@@ -88,12 +93,13 @@ pub async fn get(
     let note = ["ended", "ended_others"]
         .into_iter()
         .find(|k| q.contains_key(*k))
-        .map(|k| format!("<p>{}</p>", esc(&t(l, &format!("sessions.{k}")))))
+        .map(|k| html!("<p>{}</p>", esc(&t(l, &format!("sessions.{k}")))))
         .unwrap_or_default();
-    let body = format!(
+    let body = html!(
         "<p>{}</p>{note}{}",
         esc(&t(l, "sessions.intro")),
-        table(&cx, &items)
+        table(&cx, &items),
+        note = note
     );
     page(l, StatusCode::OK, "sessions.title", &nav(&cx), &body)
 }

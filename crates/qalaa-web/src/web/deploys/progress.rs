@@ -1,6 +1,8 @@
 //! `/apps/{id}/progress`: the latest deploy and build of an app. It refreshes itself with the
 //! `Refresh` header while either is unfinished, so the pages with forms never reload.
 
+use crate::html;
+use crate::web::markup::Markup;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -24,10 +26,11 @@ pub fn building(s: BuildStatus) -> bool {
 }
 
 /// Shown on a page with forms while work is unfinished.
-pub fn follow_link(l: Locale, id: Uuid) -> String {
-    format!(
+pub fn follow_link(l: Locale, id: Uuid) -> Markup {
+    html!(
         "<p><a href=\"/apps/{id}/progress\">{}</a></p>",
-        esc(&t(l, "progress.follow"))
+        esc(&t(l, "progress.follow")),
+        id = id
     )
 }
 
@@ -53,30 +56,30 @@ pub async fn get(
         }
     };
     let row = |label: &str, state: String, at: &str| {
-        format!("<p>{}: {} {}</p>", esc(&t(l, label)), esc(&state), time(at))
+        html!("<p>{}: {} {}</p>", esc(&t(l, label)), esc(&state), time(at))
     };
-    let mut body = format!("<h2>{}</h2>", esc(&app.name));
+    let mut body = html!("<h2>{}</h2>", esc(&app.name));
     let mut busy = false;
     if let Some(d) = deploys.first() {
         busy |= deploying(d.status);
         let state = t(l, &format!("deploy.status.{}", d.status.as_str()));
-        body.push_str(&row("progress.deploy", state, &d.created_at));
+        body.push(row("progress.deploy", state, &d.created_at));
     }
     if let Some(b) = latest.first() {
         busy |= building(b.status);
         let state = t(l, &format!("builds.status.{}", b.status.as_str()));
-        body.push_str(&row("progress.build", state, &b.created_at));
+        body.push(row("progress.build", state, &b.created_at));
     }
     let note = if busy {
         "progress.running"
     } else {
         "progress.idle"
     };
-    body.push_str(&format!(
+    body.push(html!(
         "<p role=\"status\">{}</p><p><a href=\"/apps/{id}\">{}</a> | <a href=\"/apps/{id}/builds\">{}</a></p>",
         esc(&t(l, note)),
         esc(&t(l, "progress.back")),
-        esc(&t(l, "builds.title")),
+        esc(&t(l, "builds.title")), id = id,
     ));
     let mut resp = page(l, StatusCode::OK, "progress.title", &nav(&cx), &body);
     if busy {

@@ -4,6 +4,8 @@
 //! the app and the user, never with the log text. The text is escaped here and shown with
 //! `textContent` in the script.
 
+use crate::html;
+use crate::web::markup::Markup;
 use qalaa_core::clock::now_secs;
 use std::time::{Duration, Instant};
 
@@ -45,14 +47,15 @@ const TICK: Duration = Duration::from_secs(5);
 const BUFFER_CHUNKS: usize = 32;
 
 /// The "Logs" link on the app page, for the roles that may open it.
-pub(in crate::web) fn link(l: Locale, app_id: Uuid, role: Role) -> String {
+pub(in crate::web) fn link(l: Locale, app_id: Uuid, role: Role) -> Markup {
     if policy::allowed(role, Action::ViewLogs) {
-        format!(
+        html!(
             " | <a href=\"/apps/{app_id}/logs\">{}</a>",
-            esc(&t(l, "logs.link"))
+            esc(&t(l, "logs.link")),
+            app_id = app_id
         )
     } else {
-        String::new()
+        Markup::default()
     }
 }
 
@@ -71,14 +74,16 @@ pub struct TailQuery {
     tail: Option<String>,
 }
 
-fn controls(l: Locale, app_id: Uuid, tail: &str) -> String {
-    format!(
+fn controls(l: Locale, app_id: Uuid, tail: &str) -> Markup {
+    html!(
         "<form method=\"get\" action=\"/apps/{app_id}/logs\"><label>{} \
          <input type=\"number\" name=\"tail\" min=\"1\" max=\"{LOG_TAIL_MAX}\" value=\"{}\"></label> \
          <button type=\"submit\">{}</button></form>",
         esc(&t(l, "logs.tail")),
         esc(tail),
         esc(&t(l, "logs.show")),
+        app_id = app_id,
+        LOG_TAIL_MAX = LOG_TAIL_MAX,
     )
 }
 
@@ -110,15 +115,21 @@ pub async fn logs_get(
             return internal(l, format_args!("logs: get app failed: {e}"));
         }
     };
-    let head = format!(
+    let head = html!(
         "<h2>{}: {}</h2><p><a href=\"/apps/{id}\">{}</a></p><p class=\"banner\" role=\"status\">{}</p>",
         esc(&t(l, "logs.title")),
         esc(&app.name),
         esc(&app.name),
         esc(&t(l, "logs.banner")),
+        id = id,
     );
-    let shown = |status: StatusCode, tail: &str, inner: &str| {
-        let body = format!("{head}{}{inner}", controls(l, id, tail));
+    let shown = |status: StatusCode, tail: &str, inner: &Markup| {
+        let body = html!(
+            "{head}{}{inner}",
+            controls(l, id, tail),
+            head = head,
+            inner = inner
+        );
         page(l, status, "logs.title", &nav(&cx), &body)
     };
     let default_tail = LOG_TAIL_DEFAULT.to_string();
@@ -134,7 +145,7 @@ pub async fn logs_get(
         return shown(
             StatusCode::OK,
             &tail_text,
-            &format!("<p>{}</p>", esc(&t(l, "logs.no_container"))),
+            &html!("<p>{}</p>", esc(&t(l, "logs.no_container"))),
         );
     };
     let logs = if st.cfg.demo {
@@ -170,22 +181,24 @@ pub async fn logs_get(
         }
     };
     let note = if logs.truncated {
-        format!("<p>{}</p>", esc(&t(l, "logs.truncated")))
+        html!("<p>{}</p>", esc(&t(l, "logs.truncated")))
     } else if logs.text.trim().is_empty() {
-        format!("<p>{}</p>", esc(&t(l, "logs.empty")))
+        html!("<p>{}</p>", esc(&t(l, "logs.empty")))
     } else {
-        String::new()
+        Markup::default()
     };
     // The demo shows canned logs to a viewer, who may not download real ones.
     let download_link = if policy::allowed(a.info.role, Action::ViewLogs) && !st.cfg.demo {
-        format!(
+        html!(
             "<p><a href=\"/apps/{id}/logs/download?tail={tail_text}\">{}</a></p>",
-            esc(&t(l, "logs.download"))
+            esc(&t(l, "logs.download")),
+            id = id,
+            tail_text = esc(&tail_text)
         )
     } else {
-        String::new()
+        Markup::default()
     };
-    let inner = format!(
+    let inner = html!(
         "{note}{download_link}\
          <p><button type=\"button\" id=\"logs-follow\" hidden data-follow=\"{follow}\" data-stop=\"{stop}\">{follow}</button> \
          <button type=\"button\" id=\"logs-new\" class=\"quiet\" hidden>{new_lines}</button></p>\
@@ -199,6 +212,9 @@ pub async fn logs_get(
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "logs.closed")),
         text = esc(&logs.text),
+        note = note,
+        download_link = download_link,
+        id = id,
     );
     shown(StatusCode::OK, &tail_text, &inner)
 }
