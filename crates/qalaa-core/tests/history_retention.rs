@@ -106,3 +106,14 @@ async fn old_history_goes_and_what_rollback_and_the_running_version_need_stays()
             .unwrap();
     assert_eq!(logged, [running], "only the newest keeps its log");
 }
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn nothing_is_removed_until_a_number_of_days_is_chosen() {
+    let pool = pool().await;
+    history::set_retention_days(&pool, Some(90)).await.unwrap();
+    assert_eq!(history::retention_days(&pool).await.unwrap(), Some(90));
+    history::set_retention_days(&pool, None).await.unwrap();
+    assert_eq!(history::retention_days(&pool).await.unwrap(), None);
+    assert!(history::set_retention_days(&pool, Some(1)).await.is_err());
+}

@@ -23,7 +23,6 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_SESSION_IDLE_MINUTES` | no | `30` | Minutes without a request that end a session. A whole number from 5 to 120. Unset or empty gives the default; anything else (out of range, not a number) stops start up with a message that names the variable and the bounds. Applies to sessions that are already open the next time the panel starts. |
 | `QALAA_SESSION_MAX_HOURS` | no | `12` | Hours after sign-in that end a session, however active. A whole number from 1 to 24. Same rules as above. |
 | `QALAA_RECORDING_RETENTION_DAYS` | no | off | Days to keep terminal recordings. A whole number from 1 to 3650: an hourly cleanup deletes older recordings and keeps the session rows. Unset or empty keeps recordings until an Owner deletes them. Out of range or not a number stops start up. See [monitoring.md](monitoring.md). |
-| `QALAA_HISTORY_RETENTION_DAYS` | no | `180` | Days to keep deploy, build and server cleanup history. An hourly job deletes older rows and clears older logs, for good. It never removes what a rollback, the running version, an open approval or a job in progress needs, and keeps the newest entry of each app and server. `0` keeps everything; otherwise a whole number from 30 to 3650. Anything else stops start up. To keep old history, set it before updating. |
 | `QALAA_SSH_KEY_PATH` | no | `/var/lib/qalaa/ssh/target_ed25519` | Where the panel's own SSH private key lives. Created with mode 600 the first time an Owner or Admin opens the key page. See [install.md](install.md). |
 | `QALAA_SSH_KEY_PASSPHRASE_FILE` | no | none | Path of a file that holds the passphrase of the SSH private keys, for keys stored with one. The file is read when a connection opens the key, a trailing newline is dropped, and the start fails if the file is missing or empty. Keep it mode 600: a warning is logged when other users can read it. One passphrase serves every key the panel uses. A key that needs a passphrase when none is set, or a wrong one, shows a clear status on the server list. The passphrase never appears in a log, an audit row or an error. |
 | `QALAA_BUILD_CONCURRENCY` | no | `2` | Builds that may run at once across apps, from 1 to 8. A value outside the range is clamped, and a value that is not a number falls back to 2. See [builds.md](builds.md). |
@@ -68,6 +67,10 @@ Rotate when the key may have been seen by someone it should not. The panel must 
 6. Keep the old key listed until the last backup made before the rotation has expired. A backup is readable only while the key it was sealed with is the current key or is listed in `QALAA_SECRET_KEY_OLD`. After that, remove it.
 
 Rotation does not cover the SSH keys of the managed servers: the private keys stored in the panel are re-sealed, but the public keys on the servers stay as they are. Replace those separately (see issue 156).
+## Old history
+
+The Owner chooses on Settings, Panel update, how many days deploy, build and server cleanup history is kept: 30 to 3650, or `0` to keep everything, which is the default. An hourly job deletes older rows and clears older logs, for good. It never removes what a rollback, the running version, an open approval or a job in progress needs, and it keeps the newest entry of each app and server.
+
 ## Health check
 
 `GET /healthz` needs no cookie and sets none. It answers `200` with `{"status":"ok"}` when a trivial database query works, and `503` with `{"status":"unavailable"}` otherwise. It shows no version and no host name.

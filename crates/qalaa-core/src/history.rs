@@ -1,11 +1,10 @@
-//! Retention of deploy, build and cleanup history (`QALAA_HISTORY_RETENTION_DAYS`). Rows that
+//! Retention of deploy, build and cleanup history (set on the panel update page). Rows that
 //! rollback, the running version, an open approval or a job in progress need are never removed.
 
 use sqlx::PgPool;
 
 use crate::apps::ROLLBACK_LOOKUP;
 
-pub const DEFAULT_RETENTION_DAYS: u32 = 180;
 pub const MIN_RETENTION_DAYS: u32 = 30;
 pub const MAX_RETENTION_DAYS: u32 = 3650;
 
@@ -83,6 +82,23 @@ const OLD_LOGS: [&str; 2] = [
         AND id NOT IN (SELECT DISTINCT ON (app_id) id FROM builds
                         ORDER BY app_id, created_at DESC)",
 ];
+
+/// The chosen number of days. `None` keeps everything.
+pub async fn retention_days(pool: &PgPool) -> Result<Option<u32>, sqlx::Error> {
+    let days: Option<i32> =
+        sqlx::query_scalar("SELECT history_days FROM update_settings WHERE singleton")
+            .fetch_one(pool)
+            .await?;
+    Ok(days.and_then(|d| u32::try_from(d).ok()))
+}
+
+pub async fn set_retention_days(pool: &PgPool, days: Option<u32>) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE update_settings SET history_days = $1, updated_at = now() WHERE singleton")
+        .bind(days.and_then(|d| i32::try_from(d).ok()))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
 
 /// Removes history older than `days`.
 pub async fn prune(pool: &PgPool, days: u32) -> Result<Pruned, sqlx::Error> {

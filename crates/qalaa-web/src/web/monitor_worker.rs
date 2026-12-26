@@ -95,10 +95,15 @@ async fn worker(st: AppState) {
     }
 }
 
-/// Removes the deploy, build and cleanup history past `QALAA_HISTORY_RETENTION_DAYS`.
+/// Removes the deploy, build and cleanup history past the retention the Owner chose, if any.
 async fn prune_history(st: &AppState) {
-    let Some(days) = st.cfg.history_retention_days else {
-        return;
+    let days = match history::retention_days(&st.pool).await {
+        Ok(Some(days)) => days,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::error!("history retention not read: {e}");
+            return;
+        }
     };
     match history::prune(&st.pool, days).await {
         Ok(p) if p == history::Pruned::default() => {}

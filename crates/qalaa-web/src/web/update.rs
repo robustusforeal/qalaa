@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::history::{self, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
 use qalaa_core::i18n::t;
 use qalaa_core::update::{self, Release, Request, Source};
 use qalaa_core::update_store;
@@ -314,6 +315,21 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         esc(&t(l, "update.settings.title")),
         form("/settings/update", &cx.csrf, &settings)
     ));
+    let days = match history::retention_days(&st.pool).await {
+        Ok(d) => d.unwrap_or(0),
+        Err(e) => return internal(l, format_args!("read history retention failed: {e}")),
+    };
+    let history_form = format!(
+        "<p><label>{} <input type=\"number\" name=\"days\" min=\"0\" max=\"{MAX_RETENTION_DAYS}\" value=\"{days}\" required></label></p>{}",
+        esc(&t(l, "update.history.days")),
+        submit(l, "update.settings.save"),
+    );
+    body.push_str(&format!(
+        "<h2>{}</h2><p>{}</p>{}",
+        esc(&t(l, "update.history.title")),
+        esc(&t(l, "update.history.intro")),
+        form("/settings/update/history", &cx.csrf, &history_form)
+    ));
     body.push_str(&last_result(l, last));
     page(l, status, "update.title", &nav(cx), &body)
 }
@@ -351,6 +367,58 @@ pub async fn settings_post(
         "update",
         Outcome::Success,
         serde_json::json!({ "prereleases": on }),
+    )
+    .await;
+    redirect("/settings/update")
+}
+
+#[derive(Deserialize)]
+pub struct HistoryForm {
+    days: String,
+}
+
+/// `0` keeps everything (`Some(None)`); `None` is a value that is refused.
+fn parse_history_days(value: &str) -> Option<Option<u32>> {
+    let days: u32 = value.trim().parse().ok()?;
+    if days == 0 {
+        return Some(None);
+    }
+    (MIN_RETENTION_DAYS..=MAX_RETENTION_DAYS)
+        .contains(&days)
+        .then_some(Some(days))
+}
+
+pub async fn history_post(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Form(f): Form<HistoryForm>,
+) -> Response {
+    let a = match authorize(&st, &cx, Action::ManageUpdates, "update").await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(days) = parse_history_days(&f.days) else {
+        return render(
+            &st,
+            &cx,
+            StatusCode::BAD_REQUEST,
+            Some("update.history.bad"),
+        )
+        .await;
+    };
+    if let Err(e) = history::set_retention_days(&st.pool, days).await {
+        return internal(
+            cx.locale,
+            format_args!("save history retention failed: {e}"),
+        );
+    }
+    audit(
+        &st,
+        who(a),
+        actions::UPDATE_SETTINGS_SET,
+        "update",
+        Outcome::Success,
+        serde_json::json!({ "history_days": days }),
     )
     .await;
     redirect("/settings/update")
@@ -456,6 +524,16 @@ pub async fn cancel_post(State(st): State<AppState>, Extension(cx): Extension<Ct
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_days_are_zero_or_within_bounds() {
+        assert_eq!(parse_history_days("0"), Some(None));
+        assert_eq!(parse_history_days("30"), Some(Some(30)));
+        assert_eq!(parse_history_days("3650"), Some(Some(3650)));
+        for bad in ["29", "3651", "-1", "", "month"] {
+            assert_eq!(parse_history_days(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn only_an_old_request_counts_as_not_picked_up() {

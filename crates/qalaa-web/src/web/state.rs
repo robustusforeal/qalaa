@@ -27,9 +27,6 @@ pub struct Config {
     /// `QALAA_RECORDING_RETENTION_DAYS`: terminal recordings older than this are deleted.
     /// `None` keeps them until an Owner deletes them.
     pub recording_retention_days: Option<u32>,
-    /// `QALAA_HISTORY_RETENTION_DAYS`: deploy, build and cleanup history older than this is
-    /// removed. `None` (the value `0`) keeps everything.
-    pub history_retention_days: Option<u32>,
     /// Builds that may run at once, across apps. One build per app at a time regardless.
     pub build_concurrency: usize,
     /// The panel's own SSH private key. Created on first need; the one path everything uses.
@@ -53,7 +50,6 @@ impl Default for Config {
             absolute_timeout: Duration::from_secs(12 * 3600),
             invite_ttl: Duration::from_secs(72 * 3600),
             recording_retention_days: None,
-            history_retention_days: Some(qalaa_core::history::DEFAULT_RETENTION_DAYS),
             build_concurrency: 2,
             ssh_key_path: PathBuf::from(qalaa_ssh::DEFAULT_PANEL_KEY),
             ssh_key_passphrase_file: None,
@@ -142,26 +138,6 @@ fn env_bounded(name: &str, default: u64, min: u64, max: u64) -> Result<u64, Stri
         Err(std::env::VarError::NotUnicode(_)) => {
             parse_bounded(name, Some("\u{fffd}"), default, min, max)
         }
-    }
-}
-
-/// Unset or blank gives the default, `0` keeps everything.
-fn history_retention(value: Option<&str>) -> Result<Option<u32>, String> {
-    use qalaa_core::history::{DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
-    match value.map(str::trim) {
-        None | Some("") => Ok(Some(DEFAULT_RETENTION_DAYS)),
-        Some("0") => Ok(None),
-        Some(v) => v
-            .parse()
-            .ok()
-            .filter(|d| (MIN_RETENTION_DAYS..=MAX_RETENTION_DAYS).contains(d))
-            .map(Some)
-            .ok_or_else(|| {
-                format!(
-                    "QALAA_HISTORY_RETENTION_DAYS must be 0 or a whole number from \
-                     {MIN_RETENTION_DAYS} to {MAX_RETENTION_DAYS}"
-                )
-            }),
     }
 }
 
@@ -280,11 +256,6 @@ impl Config {
                 u64::from(qalaa_core::terminal::MAX_RETENTION_DAYS),
             )?
             .and_then(|d| u32::try_from(d).ok()),
-            history_retention_days: history_retention(
-                std::env::var_os("QALAA_HISTORY_RETENTION_DAYS")
-                    .map(|v| v.to_string_lossy().into_owned())
-                    .as_deref(),
-            )?,
             cookie_secure: env_bool("QALAA_COOKIE_SECURE", true)?,
             trust_proxy: env_bool("QALAA_TRUST_PROXY", false)?,
             demo: env_bool("QALAA_DEMO", false)?,
@@ -554,16 +525,6 @@ mod tests {
         assert_eq!(hours("1"), Ok(1));
         assert_eq!(hours("24"), Ok(24));
         assert!(hours("0").is_err() && hours("25").is_err());
-    }
-
-    #[test]
-    fn history_retention_has_a_default_an_off_switch_and_bounds() {
-        assert_eq!(history_retention(None), Ok(Some(180)));
-        assert_eq!(history_retention(Some("0")), Ok(None));
-        assert_eq!(history_retention(Some("30")), Ok(Some(30)));
-        for bad in ["29", "3651", "-1", "month"] {
-            assert!(history_retention(Some(bad)).is_err(), "{bad}");
-        }
     }
 
     #[test]
