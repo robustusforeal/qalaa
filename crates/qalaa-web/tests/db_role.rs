@@ -97,7 +97,8 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
     // A role that is not a panel role keeps what its owner gave it.
     let other = format!("{role}_other");
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE ROLE {other}; GRANT DELETE ON audit_exports TO {other}"
+        "CREATE ROLE {other}; GRANT DELETE ON audit_exports TO {other}; \
+         GRANT INSERT ON audit_log TO {other}"
     )))
     .execute(&owner)
     .await
