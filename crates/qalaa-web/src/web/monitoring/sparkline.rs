@@ -90,13 +90,16 @@ mod tests {
 
     #[test]
     fn too_few_points_draw_a_dash() {
-        assert_eq!(sparkline(EN, &[], 100.0, "x"), Markup::trusted("-"));
-        assert_eq!(sparkline(EN, &[5.0], 100.0, "x"), Markup::trusted("-"));
-        assert_eq!(sparkline(EN, &[1.0, 2.0], 0.0, "x"), Markup::trusted("-"));
-        assert_eq!(
-            sparkline(EN, &[1.0, 2.0], f64::NAN, "x"),
-            Markup::trusted("-")
-        );
+        let dash = Markup::trusted("-");
+        let cases: [(&[f64], f64); 4] = [
+            (&[], 100.0),
+            (&[5.0], 100.0),
+            (&[1.0, 2.0], 0.0),
+            (&[1.0, 2.0], f64::NAN),
+        ];
+        for (values, top) in cases {
+            assert!(sparkline(EN, values, top, "x") == dash, "{values:?} {top}");
+        }
     }
 
     #[test]
