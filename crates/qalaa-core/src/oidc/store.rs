@@ -234,6 +234,28 @@ pub async fn find_user_by_email(
     }))
 }
 
+/// Ties the account to the provider's subject on its first company sign-in and checks it on
+/// later ones: false means the address now belongs to someone else at the provider. A link
+/// made under another issuer is replaced, never compared. One statement, so two first
+/// sign-ins cannot both win.
+pub async fn link_subject(
+    pool: &PgPool,
+    id: Uuid,
+    issuer: &str,
+    subject: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "UPDATE users SET oidc_issuer = $2, oidc_subject = $3 \
+         WHERE id = $1 AND (oidc_issuer IS DISTINCT FROM $2 OR oidc_subject = $3)",
+    )
+    .bind(id)
+    .bind(issuer)
+    .bind(subject)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
 /// `local-xxxxxx`: the sanitised local part plus six hex digits of the address hash, so two
 /// people with the same local part get different names. Always a valid username.
 pub fn username_for(email: &str) -> String {
@@ -272,18 +294,22 @@ pub async fn create_user(
     .await
 }
 
-/// Sets or clears the email of a non-owner user. False when no such user exists or the
+/// Sets or clears the email of a non-owner user and forgets the provider subject, so saving
+/// the address again lets the next company sign-in link afresh. False when no such user exists or the
 /// address belongs to someone else.
 pub async fn set_user_email(
     pool: &PgPool,
     id: Uuid,
     email: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let r = sqlx::query("UPDATE users SET email = $2 WHERE id = $1 AND role <> 'owner'")
-        .bind(id)
-        .bind(email)
-        .execute(pool)
-        .await;
+    let r = sqlx::query(
+        "UPDATE users SET email = $2, oidc_issuer = NULL, oidc_subject = NULL \
+         WHERE id = $1 AND role <> 'owner'",
+    )
+    .bind(id)
+    .bind(email)
+    .execute(pool)
+    .await;
     match r {
         Ok(done) => Ok(done.rows_affected() == 1),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(false),

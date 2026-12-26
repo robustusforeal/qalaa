@@ -81,22 +81,22 @@ async fn the_demo_button_signs_in_a_viewer_who_cannot_write() {
     assert!(
         body.contains("You&#39;re looking at a demo") || body.contains("You're looking at a demo")
     );
-    let csrf = pair(&set, "qalaa_csrf");
+    let csrf = pair(&set, "__Host-qalaa_csrf");
     assert!(!csrf.is_empty());
 
     let (st, set, _) = call(
         &router,
         Method::POST,
         "/demo/enter",
-        &format!("qalaa_csrf={csrf}"),
+        &format!("__Host-qalaa_csrf={csrf}"),
         &csrf,
     )
     .await;
     assert_eq!(st, StatusCode::SEE_OTHER);
-    let session = pair(&set, "qalaa_session");
+    let session = pair(&set, "__Host-qalaa_session");
     assert!(!session.is_empty());
 
-    let jar = format!("qalaa_session={session}");
+    let jar = format!("__Host-qalaa_session={session}");
     let (st, _, body) = call(&router, Method::GET, "/home", &jar, "").await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.contains("Install Qalaa on your own server"));
@@ -137,12 +137,12 @@ async fn outside_demo_mode_the_entry_does_not_exist() {
     let router = app(state(false).await);
     let (_, set, body) = call(&router, Method::GET, "/login", "", "").await;
     assert!(!body.contains("/demo/enter") && !body.contains("looking at a demo"));
-    let csrf = pair(&set, "qalaa_csrf");
+    let csrf = pair(&set, "__Host-qalaa_csrf");
     let (st, _, _) = call(
         &router,
         Method::POST,
         "/demo/enter",
-        &format!("qalaa_csrf={csrf}"),
+        &format!("__Host-qalaa_csrf={csrf}"),
         &csrf,
     )
     .await;

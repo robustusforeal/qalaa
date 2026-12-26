@@ -11,7 +11,7 @@ use qalaa_core::store::{self, Stage};
 use uuid::Uuid;
 
 use super::actions;
-use super::ctx::{Authed, Ctx, SESSION_COOKIE, cookie, expired_cookie};
+use super::ctx::{Authed, Ctx, cookie, expired_cookie, session_cookie_name};
 use super::html::{esc, page, redirect};
 use super::state::AppState;
 
@@ -310,7 +310,7 @@ async fn revoke_previous(st: &AppState, previous: Option<&Authed>) -> Result<(),
 /// The cookie that carries the session id `id`.
 pub fn session_cookie(st: &AppState, id: &str) -> String {
     cookie(
-        SESSION_COOKIE,
+        session_cookie_name(st.cfg.cookie_secure),
         id,
         st.cfg.cookie_secure,
         st.cfg.absolute_timeout.as_secs(),
@@ -318,7 +318,10 @@ pub fn session_cookie(st: &AppState, id: &str) -> String {
 }
 
 pub fn clear_session_cookie(st: &AppState) -> String {
-    expired_cookie(SESSION_COOKIE, st.cfg.cookie_secure)
+    expired_cookie(
+        session_cookie_name(st.cfg.cookie_secure),
+        st.cfg.cookie_secure,
+    )
 }
 
 /// The sidebar for a full session (logout is a POST form with the CSRF token), or just the

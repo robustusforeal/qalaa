@@ -7,7 +7,7 @@ mod common;
 
 use common::{pool, vault};
 use qalaa_core::oidc::store::{
-    create_user, find_user_by_email, load, load_login, save, set_user_email,
+    create_user, find_user_by_email, link_subject, load, load_login, save, set_user_email,
 };
 use qalaa_core::oidc::{SettingsInput, rules::Existing};
 use qalaa_core::role::Role;
@@ -190,4 +190,32 @@ async fn users_are_found_by_email_and_an_owner_is_never_created() {
     .unwrap();
     assert!(!set_user_email(&pool, other, Some(&email)).await.unwrap());
     assert!(set_user_email(&pool, other, None).await.unwrap());
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn an_address_that_changed_hands_does_not_open_the_old_account() {
+    let pool = pool().await;
+    let email = format!("t{}@corp.example", Uuid::new_v4().simple());
+    let id = create_user(&pool, &email, Role::Viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    let link = async |issuer, sub| link_subject(&pool, id, issuer, sub).await.unwrap();
+    assert!(link("https://a.example", "alice").await, "first sign-in");
+    assert!(link("https://a.example", "alice").await, "the same person");
+    assert!(
+        !link("https://a.example", "mallory").await,
+        "a new owner of the address"
+    );
+    assert!(set_user_email(&pool, id, Some(&email)).await.unwrap());
+    assert!(
+        link("https://a.example", "mallory").await,
+        "the Owner cleared the link"
+    );
+    assert!(
+        link("https://b.example", "bob").await,
+        "another issuer links afresh"
+    );
+    assert!(!link("https://b.example", "alice").await);
 }

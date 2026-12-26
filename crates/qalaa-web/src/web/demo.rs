@@ -85,11 +85,7 @@ pub async fn gate_mw(State(st): State<AppState>, req: Request, next: Next) -> Re
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let xff = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
-    let ip = pick_ip(xff, peer, st.cfg.trust_proxy);
+    let ip = pick_ip(req.headers(), peer, st.cfg.trust_proxy);
     if let Acquire::Blocked { .. } = st.demo_limiter.try_acquire(&ip, Instant::now()) {
         let mut r = (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
         r.headers_mut()

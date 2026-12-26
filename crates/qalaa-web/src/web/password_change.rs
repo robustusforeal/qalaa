@@ -173,7 +173,7 @@ pub async fn post(
         }
     }
     match store::change_password(&st.pool, user.id, &user.password_hash, &phc, &a.id_hash).await {
-        Ok(Some(ended)) => {
+        Ok(Some((ended, revoked))) => {
             refund(&st, &ik, &uk);
             audit(
                 &st,
@@ -181,7 +181,7 @@ pub async fn post(
                 actions::PASSWORD_CHANGE,
                 &format!("user:{}", user.id),
                 Outcome::Success,
-                serde_json::json!({ "other_sessions_ended": ended }),
+                serde_json::json!({ "other_sessions_ended": ended, "api_tokens_revoked": revoked }),
             )
             .await;
             redirect("/settings/password?changed=1")

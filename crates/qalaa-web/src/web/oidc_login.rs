@@ -238,12 +238,12 @@ async fn resolve_user(
             tracing::error!("oidc user lookup failed: {e}");
             "database_error"
         })?;
-    match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
-        Decision::Refuse(why) => Err(why.code()),
-        Decision::SignIn(uid) => Ok((
+    let user = match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
+        Decision::Refuse(why) => return Err(why.code()),
+        Decision::SignIn(uid) => (
             uid,
             existing.map_or(Role::Viewer, |Existing { role, .. }| role),
-        )),
+        ),
         Decision::Create(role) => {
             let created = store::create_user(&st.pool, &id.email, role)
                 .await
@@ -261,9 +261,19 @@ async fn resolve_user(
                 serde_json::json!({ "role": role.as_str(), "account": id.email }),
             )
             .await;
-            Ok((uid, role))
+            (uid, role)
         }
+    };
+    let linked = store::link_subject(&st.pool, user.0, &login.stored.issuer, &id.subject)
+        .await
+        .map_err(|e| {
+            tracing::error!("oidc subject link failed: {e}");
+            "database_error"
+        })?;
+    if !linked {
+        return Err("subject_mismatch");
     }
+    Ok(user)
 }
 
 /// GET /login/oidc/callback: checks everything, then starts the session.
