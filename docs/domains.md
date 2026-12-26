@@ -70,7 +70,7 @@ The proxy applies the checks in this order, and a denied client never costs a pa
 
 1. Blocked addresses, or an address outside the allow list: `403`.
 2. Maintenance mode, for clients outside its allow list: `503`.
-3. Basic auth: `401` with a `WWW-Authenticate` challenge. Too many wrong passwords from one address give `429`.
+3. Basic auth: `401` with a `WWW-Authenticate` challenge. Too many wrong passwords from one address give `429`. Only a few new passwords are checked at once; the rest wait their turn.
 
 Rate limits and blocked addresses are in [rate-limits.md](rate-limits.md). A permanent redirect to another domain of the same app, and the HSTS header, are in the **Redirect and HSTS** row. HSTS is offered as 5 minutes, 1 day, 30 days or 1 year, because browsers keep the rule for the whole time and it is hard to undo. Start short.
 

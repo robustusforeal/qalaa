@@ -16,7 +16,7 @@ use crate::acme::Challenges;
 use crate::ratelimit::RateLimiter;
 use crate::router::{
     AUTH_CHALLENGE, AUTH_FAILURE_WINDOW, AuthCache, Client, Decision, Listener, RETRY_AFTER_SECS,
-    decide, finish_auth, hsts_value, throttle,
+    authenticate, decide, hsts_value, throttle,
 };
 use crate::routes::{RouteStore, normalize_host};
 use crate::tls::SniCerts;
@@ -142,13 +142,7 @@ impl ProxyHttp for QalaaProxy {
         } else {
             None
         };
-        if matches!(d, Decision::Authenticate { .. }) {
-            // Argon2 takes tens of milliseconds: keep it off the async workers.
-            let cache = self.auth_cache.clone();
-            d = tokio::task::spawn_blocking(move || finish_auth(d, &cache))
-                .await
-                .unwrap_or(Decision::Unauthorized);
-        }
+        d = authenticate(d, self.auth_cache.clone()).await;
         match d {
             Decision::Forward(up) => {
                 let guarded = self

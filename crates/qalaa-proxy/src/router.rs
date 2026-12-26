@@ -5,9 +5,11 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use tokio::sync::Semaphore;
 
 use qalaa_core::digest::sha256_hex;
 use qalaa_core::proxy::access as proxy_access;
@@ -41,6 +43,8 @@ pub struct Client<'a> {
 /// run Argon2 once per request.
 const AUTH_CACHE_TTL: Duration = Duration::from_secs(60);
 const AUTH_CACHE_MAX: usize = 1024;
+/// Password checks running at once. Each costs about 19 MiB.
+const AUTH_HASH_SLOTS: usize = 4;
 
 /// Wrong-credential attempts one client address may make per window before it is
 /// answered 429 without any hashing.
@@ -61,6 +65,7 @@ pub enum AuthResult {
 pub struct AuthCache {
     ok: Mutex<HashMap<String, Instant>>,
     failures: FailureLimiter,
+    slots: Arc<Semaphore>,
 }
 
 impl Default for AuthCache {
@@ -74,23 +79,30 @@ impl AuthCache {
         Self {
             ok: Mutex::default(),
             failures: FailureLimiter::new(max_failures, window),
+            slots: Arc::new(Semaphore::new(AUTH_HASH_SLOTS)),
         }
+    }
+
+    fn key(auth: &BasicAuth, header: &str) -> String {
+        sha256_hex(format!("{}\0{header}", auth.hash))
+    }
+
+    fn remembered(&self, key: &str, now: Instant) -> bool {
+        let map = self
+            .ok
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(key).is_some_and(|t| *t > now)
     }
 
     pub fn check(&self, ip: Option<IpAddr>, auth: &BasicAuth, header: Option<&str>) -> AuthResult {
         let Some(h) = header else {
             return AuthResult::Bad;
         };
-        let key = sha256_hex(format!("{}\0{h}", auth.hash));
+        let key = Self::key(auth, h);
         let now = Instant::now();
-        {
-            let map = self
-                .ok
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if map.get(&key).is_some_and(|t| *t > now) {
-                return AuthResult::Ok;
-            }
+        if self.remembered(&key, now) {
+            return AuthResult::Ok;
         }
         // The slot is taken before the hash runs, so parallel guesses cannot slip past.
         let who = ip.map_or_else(|| "unknown".to_owned(), |i| i.to_canonical().to_string());
@@ -281,6 +293,26 @@ pub fn finish_auth(d: Decision, cache: &AuthCache) -> Decision {
         },
         other => other,
     }
+}
+
+/// `finish_auth` off the async workers, with only a few hashing at once. A remembered check
+/// does not wait in that queue.
+pub async fn authenticate(d: Decision, cache: Arc<AuthCache>) -> Decision {
+    let Decision::Authenticate { auth, header, .. } = &d else {
+        return d;
+    };
+    let slot = if cache.remembered(&AuthCache::key(auth, header), Instant::now()) {
+        None
+    } else {
+        cache.slots.clone().acquire_owned().await.ok()
+    };
+    // The slot goes with the thread: a request that is dropped does not free it early.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        finish_auth(d, &cache)
+    })
+    .await
+    .unwrap_or(Decision::Unauthorized)
 }
 
 /// `host` is already normalized. `path_and_query` starts with `/`.
@@ -865,6 +897,33 @@ mod tests {
         let p = maintenance_page("  ");
         assert!(p.contains("Under maintenance") && !p.contains("pre-wrap"));
         assert!(maintenance_page("x").contains("pre-wrap"));
+    }
+
+    #[tokio::test]
+    async fn only_new_password_checks_wait_for_a_slot() {
+        let pw = rand_pw();
+        let auth = qalaa_core::proxy::config::BasicAuth {
+            user: "ops".into(),
+            hash: passhash::hash(&pw).unwrap(),
+        };
+        let a = active_with(Access {
+            auth: Some(auth),
+            ..Access::default()
+        });
+        let cache = Arc::new(AuthCache::default());
+        let ask = |h: &str| authenticate(https(&a, &client(ip("1.2.3.4"), Some(h))), cache.clone());
+        let good = b64("ops", &pw);
+        assert!(matches!(ask(&good).await, Decision::Forward(_)));
+
+        let all = u32::try_from(AUTH_HASH_SLOTS).unwrap();
+        let busy = cache.slots.clone().acquire_many_owned(all).await.unwrap();
+        assert!(matches!(ask(&good).await, Decision::Forward(_)));
+        let bad = b64("ops", &rand_pw());
+        let mut queued = std::pin::pin!(ask(&bad));
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut queued).await;
+        assert!(early.is_err(), "no free slot, so it waits");
+        drop(busy);
+        assert_eq!(queued.await, Decision::Unauthorized);
     }
 
     #[test]
