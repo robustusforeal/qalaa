@@ -1,5 +1,7 @@
 -- A restricted panel role (docs/sql/restricted-role.sql) records audit exports and marks
 -- them verified. It gets no more than that on installs where the script already ran.
+-- It is told apart by what that script sets on audit_log: it appends, never changes or
+-- deletes. Other roles keep their grants.
 --
 -- No schema change, so it is safe while the previous panel version still runs.
 -- To undo: GRANT INSERT, UPDATE, DELETE ON audit_exports TO the panel role.
@@ -16,6 +18,9 @@ BEGIN
          WHERE c.oid = 'audit_exports'::regclass
            AND a.grantee <> c.relowner
            AND a.privilege_type IN ('UPDATE', 'DELETE')
+           AND has_table_privilege(g.oid, 'audit_log', 'INSERT')
+           AND NOT has_table_privilege(g.oid, 'audit_log', 'UPDATE')
+           AND NOT has_table_privilege(g.oid, 'audit_log', 'DELETE')
     LOOP
         EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_exports FROM %I', r);
         EXECUTE format(

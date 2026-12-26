@@ -297,10 +297,14 @@ impl SshDocker {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut code = None;
+        let mut whole = true;
         while let Some(msg) = channel.wait().await {
             match msg {
-                ChannelMsg::Data { data } => keep(&mut out, &data, EXEC_KEEP),
-                ChannelMsg::ExtendedData { data, .. } => keep(&mut err, &data, EXEC_KEEP),
+                ChannelMsg::Data { data } => whole &= keep(&mut out, &data, EXEC_KEEP),
+                // stderr is only ever shown, so it may be cut short.
+                ChannelMsg::ExtendedData { data, .. } => {
+                    keep(&mut err, &data, EXEC_KEEP);
+                }
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 _ => {}
             }
@@ -308,6 +312,11 @@ impl SshDocker {
         let _ = session
             .disconnect(russh::Disconnect::ByApplication, "", "en")
             .await;
+
+        // Callers read stdout as the whole answer (a scan report, a file): never a part of it.
+        if !whole {
+            return Err(RuntimeError::Command("command output too large".into()));
+        }
 
         Ok(ExecOut {
             code,
@@ -410,10 +419,11 @@ struct StreamOut {
 /// real answer; it only stops a server from filling the panel's memory.
 const EXEC_KEEP: usize = 16 * 1024 * 1024;
 
-/// Appends what still fits under `max` and drops the rest.
-fn keep(buf: &mut Vec<u8>, data: &[u8], max: usize) {
+/// Appends what still fits under `max` and drops the rest. False when something was dropped.
+fn keep(buf: &mut Vec<u8>, data: &[u8], max: usize) -> bool {
     let room = max.saturating_sub(buf.len());
     buf.extend_from_slice(&data[..data.len().min(room)]);
+    data.len() <= room
 }
 
 /// How much stdout (without a sink) and stderr a streamed command may keep.
@@ -596,9 +606,9 @@ mod keep_tests {
     #[test]
     fn output_stops_at_the_cap() {
         let mut buf = Vec::new();
-        super::keep(&mut buf, b"abcd", 6);
-        super::keep(&mut buf, b"efgh", 6);
-        super::keep(&mut buf, b"ij", 6);
+        assert!(super::keep(&mut buf, b"abcd", 6));
+        assert!(!super::keep(&mut buf, b"efgh", 6));
+        assert!(!super::keep(&mut buf, b"ij", 6));
         assert_eq!(buf, b"abcdef");
     }
 }

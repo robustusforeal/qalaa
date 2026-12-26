@@ -94,10 +94,25 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
     .execute(&owner)
     .await
     .expect("the old grant");
+    // A role that is not a panel role keeps what its owner gave it.
+    let other = format!("{role}_other");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {other}; GRANT DELETE ON audit_exports TO {other}"
+    )))
+    .execute(&owner)
+    .await
+    .expect("another role");
     sqlx::raw_sql(NARROW)
         .execute(&owner)
         .await
         .expect("the migration runs again");
+    let kept: bool =
+        sqlx::query_scalar("SELECT has_table_privilege($1, 'audit_exports', 'DELETE')")
+            .bind(&other)
+            .fetch_one(&owner)
+            .await
+            .expect("reads the grant");
+    assert!(kept, "the migration leaves other roles alone");
 
     for refused in [
         "UPDATE audit_exports SET last_id = last_id",
@@ -127,7 +142,10 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
         .execute(&owner)
         .await
         .expect("removes the test export");
-    for cleanup in [format!("DROP OWNED BY {role}"), format!("DROP ROLE {role}")] {
+    for cleanup in [
+        format!("DROP OWNED BY {role}, {other}"),
+        format!("DROP ROLE {role}, {other}"),
+    ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup))
             .execute(&owner)
             .await
