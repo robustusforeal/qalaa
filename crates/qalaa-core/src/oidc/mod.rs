@@ -26,6 +26,8 @@ pub struct SettingsInput {
     pub default_role: String,
     pub domains: String,
     pub group_roles: String,
+    /// Recompute an existing user's role from the groups at every sign-in.
+    pub sync_roles: bool,
 }
 
 /// The same, after every check passed.
@@ -40,6 +42,7 @@ pub struct Settings {
     pub default_role: Role,
     pub domains: Vec<DomainRule>,
     pub groups: Vec<GroupRule>,
+    pub sync_roles: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +124,7 @@ impl SettingsInput {
             default_role: parse_role(&self.default_role).map_err(rules_err)?,
             domains: parse_domains(&self.domains).map_err(rules_err)?,
             groups: parse_group_roles(&self.group_roles).map_err(rules_err)?,
+            sync_roles: self.sync_roles,
         })
     }
 }
@@ -203,6 +207,7 @@ mod tests {
 
     fn input() -> SettingsInput {
         SettingsInput {
+            sync_roles: false,
             enabled: true,
             issuer: "https://login.example.com/".into(),
             client_id: "abc".into(),

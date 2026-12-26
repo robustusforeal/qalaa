@@ -17,7 +17,7 @@ The version in `Cargo.toml` is `0.1.0-alpha.2`; it is not tagged yet.
 ### Added
 
 - Stacks from a compose file, builds from source without a Dockerfile, preview deployments for pull requests, gradual rollout, projects with environments.
-- Sign-in with an OpenID Connect provider, per-app permissions, password reset by one-time token, replacing the authenticator and renewing recovery codes.
+- Sign-in with an OpenID Connect provider (optionally keeping roles in step with its groups), per-app permissions, password reset by one-time token, replacing the authenticator and renewing recovery codes.
 - Managed databases and templates, volume backup and restore, MySQL restore drills, server recovery, moving apps.
 - A command line tool, API tokens and `/api/v1`, a GitHub Action for deployments.
 - Alerts with retries, muting for maintenance, outgoing webhooks, log search, `/metrics`, a public status page.

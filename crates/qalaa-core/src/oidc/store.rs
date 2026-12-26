@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::Settings;
 use super::rules::{DomainRule, Existing, GroupRule, Rules};
+use crate::audit::{AuditEvent, Outcome};
 use crate::auth::crypto::SecretBox;
 use crate::role::Role;
 use crate::secret::Secret;
@@ -24,6 +25,7 @@ pub struct Stored {
     pub default_role: Role,
     pub domains: Vec<DomainRule>,
     pub groups: Vec<GroupRule>,
+    pub sync_roles: bool,
 }
 
 impl Stored {
@@ -59,7 +61,8 @@ fn role_col(r: &sqlx::postgres::PgRow, col: &str) -> Result<Role, sqlx::Error> {
 
 pub async fn load(pool: &PgPool) -> Result<Option<Stored>, sqlx::Error> {
     let Some(r) = sqlx::query(
-        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role
+        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role,
+                sync_roles
            FROM oidc_settings WHERE singleton",
     )
     .fetch_optional(pool)
@@ -103,6 +106,7 @@ async fn stored_from(pool: &PgPool, r: &sqlx::postgres::PgRow) -> Result<Stored,
         default_role: role_col(r, "default_role")?,
         domains,
         groups,
+        sync_roles: r.try_get("sync_roles")?,
     })
 }
 
@@ -121,7 +125,8 @@ pub async fn load_login(pool: &PgPool, vault: &SecretBox) -> Result<Option<Login
     // One row holds issuer, client id and sealed secret, so a settings change in between
     // cannot pair a new secret with the old issuer.
     let Some(r) = sqlx::query(
-        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role, client_secret_enc
+        "SELECT enabled, issuer, client_id, scopes, groups_claim, default_role, client_secret_enc,
+                sync_roles
            FROM oidc_settings WHERE singleton AND enabled",
     )
     .fetch_optional(pool)
@@ -155,11 +160,12 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
                 .map_err(|_| SaveError::Seal)?;
             common(
                 "INSERT INTO oidc_settings (singleton, enabled, issuer, client_id, client_secret_enc,
-                                            scopes, groups_claim, default_role)
-                 VALUES (true, $1, $2, $3, $4, $5, $6, $7)
+                                            scopes, groups_claim, default_role, sync_roles)
+                 VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8)
                  ON CONFLICT (singleton) DO UPDATE SET
                    enabled = $1, issuer = $2, client_id = $3, client_secret_enc = $4,
-                   scopes = $5, groups_claim = $6, default_role = $7, updated_at = now()",
+                   scopes = $5, groups_claim = $6, default_role = $7, sync_roles = $8,
+                   updated_at = now()",
             )
             .bind(s.enabled)
             .bind(&s.issuer)
@@ -168,13 +174,15 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
             .bind(&s.scopes)
             .bind(&s.groups_claim)
             .bind(s.default_role.as_str())
+            .bind(s.sync_roles)
             .execute(&mut *tx)
             .await?
             .rows_affected()
         }
         None => common(
             "UPDATE oidc_settings SET enabled = $1, issuer = $2, client_id = $3, scopes = $4,
-                        groups_claim = $5, default_role = $6, updated_at = now()
+                        groups_claim = $5, default_role = $6, sync_roles = $7,
+                        updated_at = now()
                   WHERE singleton",
         )
         .bind(s.enabled)
@@ -183,6 +191,7 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
         .bind(&s.scopes)
         .bind(&s.groups_claim)
         .bind(s.default_role.as_str())
+        .bind(s.sync_roles)
         .execute(&mut *tx)
         .await?
         .rows_affected(),
@@ -212,6 +221,69 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Sets the role that a company sign-in's groups give, in one transaction with the end of
+/// the user's sessions and the audit row. It decides under the user's row lock and only while
+/// the setting is still on and the account is enabled, not the Owner's and still linked to
+/// `email`. Returns the role the user holds now (`None` if this sign-in may not decide it)
+/// and, when it was changed, the one held before.
+pub async fn sync_role(
+    pool: &PgPool,
+    id: Uuid,
+    email: &str,
+    (issuer, subject): (&str, &str),
+    role: Role,
+    action: &str,
+) -> Result<Option<(Role, Option<Role>)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // Held to the commit, so turning the setting off waits for this write or prevents it.
+    let on: Option<bool> =
+        sqlx::query_scalar("SELECT sync_roles FROM oidc_settings WHERE sync_roles FOR SHARE")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if on.is_none() {
+        return Ok(None);
+    }
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM users
+         WHERE id = $1 AND email = $2 AND oidc_issuer = $3 AND oidc_subject = $4
+           AND role <> 'owner' AND disabled_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(issuer)
+    .bind(subject)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(old) = current.and_then(|r| Role::parse(&r)) else {
+        return Ok(None);
+    };
+    if old == role || role == Role::Owner {
+        return Ok(Some((old, None)));
+    }
+    sqlx::query("UPDATE users SET role = $2 WHERE id = $1")
+        .bind(id)
+        .bind(role.as_str())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let ev = AuditEvent {
+        actor_kind: "user",
+        actor_id: id.to_string(),
+        actor_role: Some(role),
+        action: action.to_owned(),
+        resource: format!("user:{id}"),
+        outcome: Outcome::Success,
+        detail: serde_json::json!({ "from": old.as_str(), "role": role.as_str(), "source": "oidc" }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
+    tx.commit().await?;
+    Ok(Some((role, Some(old))))
 }
 
 pub async fn find_user_by_email(

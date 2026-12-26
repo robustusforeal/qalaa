@@ -44,6 +44,8 @@ pub struct OidcForm {
     domains: String,
     #[serde(default)]
     group_roles: String,
+    #[serde(default)]
+    sync_roles: String,
 }
 
 impl OidcForm {
@@ -66,6 +68,11 @@ impl OidcForm {
             default_role: s.default_role.as_str().into(),
             domains: domains_text(&s.domains),
             group_roles: groups_text(&s.groups),
+            sync_roles: if s.sync_roles {
+                "1".into()
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -80,6 +87,7 @@ impl OidcForm {
             default_role: self.default_role.clone(),
             domains: self.domains.clone(),
             group_roles: self.group_roles.clone(),
+            sync_roles: self.sync_roles == "1",
         }
     }
 }
@@ -130,7 +138,7 @@ fn render(
         t(l, "oidc.client_secret.none")
     };
     let inner = format!(
-        "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> {}</label></p>{}{}{}<p>{}</p>{}{}{}<p>{}</p>{}<p>{}</p>{}",
+        "<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> {}</label></p>{}{}{}<p>{}</p>{}{}{}<p>{}</p>{}<p>{}</p>{}<p><label><input type=\"checkbox\" name=\"sync_roles\" value=\"1\"{}> {}</label></p>",
         if v.enabled == "1" { " checked" } else { "" },
         esc(&t(l, "oidc.enabled")),
         field(
@@ -191,6 +199,8 @@ fn render(
             &v.group_roles,
             "dir=\"ltr\" maxlength=\"8000\""
         ),
+        if v.sync_roles == "1" { " checked" } else { "" },
+        esc(&t(l, "oidc.sync_roles")),
     );
     let body = format!(
         "<p>{}</p><p>{}: <code dir=\"ltr\">{}</code></p>{notes}{}",
@@ -305,6 +315,7 @@ pub async fn post(
             "secret_changed": settings.client_secret.is_some(),
             "domains": settings.domains.len(),
             "group_rules": settings.groups.len(),
+            "sync_roles": settings.sync_roles,
             "default_role": settings.default_role.as_str(),
         }),
     )
