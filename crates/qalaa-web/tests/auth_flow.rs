@@ -2070,6 +2070,18 @@ async fn company_sign_in_keeps_the_role_in_step_only_when_asked() {
     .await
     .unwrap();
     assert_eq!(changes, 2);
+    // A sign-in whose account was since linked to another subject decides no role.
+    let stale = oidc_store::sync_role(
+        &e.pool,
+        ann,
+        "ann@corp.example",
+        (ISSUER, "an-earlier-subject"),
+        Role::Admin,
+        "user.role_change",
+    )
+    .await
+    .unwrap();
+    assert!(stale.is_none());
 
     // Another person at the provider with the same address is refused and changes no role.
     sqlx::query("UPDATE users SET oidc_subject = 'someone-else' WHERE id = $1")

@@ -232,18 +232,29 @@ pub async fn sync_role(
     pool: &PgPool,
     id: Uuid,
     email: &str,
+    (issuer, subject): (&str, &str),
     role: Role,
     action: &str,
 ) -> Result<Option<(Role, Option<Role>)>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // Held to the commit, so turning the setting off waits for this write or prevents it.
+    let on: Option<bool> =
+        sqlx::query_scalar("SELECT sync_roles FROM oidc_settings WHERE sync_roles FOR SHARE")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if on.is_none() {
+        return Ok(None);
+    }
     let current: Option<String> = sqlx::query_scalar(
         "SELECT role FROM users
-         WHERE id = $1 AND email = $2 AND role <> 'owner' AND disabled_at IS NULL
-           AND EXISTS (SELECT 1 FROM oidc_settings WHERE sync_roles)
+         WHERE id = $1 AND email = $2 AND oidc_issuer = $3 AND oidc_subject = $4
+           AND role <> 'owner' AND disabled_at IS NULL
          FOR UPDATE",
     )
     .bind(id)
     .bind(email)
+    .bind(issuer)
+    .bind(subject)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(old) = current.and_then(|r| Role::parse(&r)) else {

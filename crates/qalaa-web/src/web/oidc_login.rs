@@ -292,12 +292,20 @@ async fn synced_role(
     }
     let want = resolve_role(&rules, &id.groups);
     // API tokens follow their owner's role.
-    let synced = sync_role(&st.pool, uid, &id.email, want, actions::ROLE_CHANGE)
-        .await
-        .map_err(|e| {
-            tracing::error!("oidc role update failed: {e}");
-            "database_error"
-        })?;
+    let linked_to = (login.stored.issuer.as_str(), id.subject.as_str());
+    let synced = sync_role(
+        &st.pool,
+        uid,
+        &id.email,
+        linked_to,
+        want,
+        actions::ROLE_CHANGE,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("oidc role update failed: {e}");
+        "database_error"
+    })?;
     let Some((role, previous)) = synced else {
         return Ok(old);
     };
