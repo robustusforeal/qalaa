@@ -134,7 +134,11 @@ async fn a_callback_without_the_flow_cookie_is_refused_and_says_nothing() {
                 .iter()
                 .any(|c| c.starts_with("qalaa_oidc=;") && c.contains("Max-Age=0"))
         );
-        assert!(!cookies.iter().any(|c| c.starts_with("qalaa_session=")));
+        assert!(
+            !cookies
+                .iter()
+                .any(|c| c.starts_with("__Host-qalaa_session="))
+        );
         let body =
             String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
         assert!(

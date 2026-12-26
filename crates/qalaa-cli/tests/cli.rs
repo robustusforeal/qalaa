@@ -385,6 +385,27 @@ async fn login_saves_only_a_working_login_with_private_permissions() {
         Some(format!("Bearer {c}").as_str())
     );
 
+    // Another address in the environment gets no saved token; the same one, spelled with a
+    // trailing slash, still does.
+    let other = Env {
+        url: Some("https://elsewhere.example".into()),
+        ..later.clone()
+    };
+    let err = run(Command::Apps { json: false }, &other, FAST)
+        .await
+        .unwrap_err();
+    assert_eq!(err.exit_code(), 1, "{err}");
+    assert!(err.to_string().contains("saved login"), "{err}");
+    let same = Env {
+        url: Some(format!("{}/", e.url.clone().unwrap())),
+        ..later.clone()
+    };
+    assert!(
+        run(Command::Apps { json: false }, &same, FAST)
+            .await
+            .is_ok()
+    );
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

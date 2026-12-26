@@ -164,7 +164,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         ),
     );
     let body = format!(
-        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table>\
+        "<table><thead><tr><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\">{}</th><th scope=\"col\"></th></tr></thead><tbody>{rows}</tbody></table><p>{}</p>\
          <h2>{}</h2><p>{}</p>{invite}{pending}",
         esc(&t(l, "login.username")),
         esc(&t(l, "users.col.email")),
@@ -172,6 +172,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
         esc(&t(l, "users.col.factor")),
         esc(&t(l, "users.col.apps")),
         esc(&t(l, "users.col.status")),
+        esc(&t(l, "users.email_help")),
         esc(&t(l, "users.invite_title")),
         esc(&t(l, "users.invite_help")),
     );

@@ -124,7 +124,14 @@ pub fn resolve(env: &Env) -> Result<Config, CliError> {
         })?;
     let token = match (&env.token, saved) {
         (Some(t), _) => t.clone(),
-        (None, Some(s)) => token_of(s)?,
+        // A saved token goes only to the panel it was saved for: a stale or planted
+        // QALAA_URL must not receive it.
+        (None, Some(s)) if same_address(&url, &s.url) => token_of(s)?,
+        (None, Some(_)) => {
+            return Err(CliError::Config(
+                "QALAA_URL is not the address of the saved login: set QALAA_TOKEN or run `qalaa login` for that address".into(),
+            ));
+        }
         (None, None) => {
             return Err(CliError::Config(
                 "no token: set QALAA_TOKEN or run `qalaa login`".into(),
@@ -132,6 +139,11 @@ pub fn resolve(env: &Env) -> Result<Config, CliError> {
         }
     };
     Config::new(&url, token)
+}
+
+fn same_address(a: &str, b: &str) -> bool {
+    let norm = |s: &str| Url::parse(s.trim()).map(|u| u.as_str().trim_end_matches('/').to_owned());
+    matches!((norm(a), norm(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Where `login` keeps the token. The address always stays in the file.

@@ -89,6 +89,8 @@ struct Client {
     router: Router,
     jar: HashMap<String, String>,
     csrf: String,
+    /// Sent as `X-Forwarded-For`; counts only with `trust_proxy`.
+    from: Option<&'static str>,
 }
 
 impl Client {
@@ -97,6 +99,7 @@ impl Client {
             router: app(state.clone()),
             jar: HashMap::new(),
             csrf: String::new(),
+            from: None,
         }
     }
 
@@ -111,6 +114,9 @@ impl Client {
             .method(method.clone())
             .uri(path)
             .header(header::HOST, "panel.test");
+        if let Some(ip) = self.from {
+            b = b.header("x-forwarded-for", ip);
+        }
         if !cookie.is_empty() {
             b = b.header(header::COOKIE, cookie);
         }
@@ -198,6 +204,26 @@ async fn full_login(e: &Env, name: &str, secret: &[u8]) -> Client {
     c
 }
 
+async fn add_api_token(e: &Env, user: Uuid) {
+    sqlx::query(
+        "INSERT INTO api_tokens (user_id, name, role, token_hash, hint) \
+         VALUES ($1, 't', 'viewer', $2, 'hint')",
+    )
+    .bind(user)
+    .bind(hash_token(&user.to_string()).to_vec())
+    .execute(&e.pool)
+    .await
+    .unwrap();
+}
+
+async fn live_api_tokens(e: &Env, user: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user)
+        .fetch_one(&e.pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn setup_creates_the_owner_once_then_is_404() {
@@ -239,7 +265,7 @@ async fn setup_creates_the_owner_once_then_is_404() {
     let session = ok
         .set_cookies()
         .into_iter()
-        .find(|c| c.starts_with("qalaa_session="))
+        .find(|c| c.starts_with("__Host-qalaa_session="))
         .unwrap();
     for flag in ["HttpOnly", "Secure", "SameSite=Strict"] {
         assert!(session.contains(flag), "{flag} missing in {session}");
@@ -266,6 +292,19 @@ async fn setup_creates_the_owner_once_then_is_404() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_session_cookie_without_the_host_prefix_is_ignored() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "boss", Role::Owner).await;
+    let mut c = full_login(&e, "boss", &secret).await;
+    assert_eq!(c.get("/").await.status, StatusCode::OK);
+    // The same valid session id under the name a sibling subdomain could set.
+    let id = c.jar.remove("__Host-qalaa_session").unwrap();
+    c.jar.insert("qalaa_session".into(), id);
+    assert_eq!(c.get("/").await.location(), "/login");
 }
 
 #[tokio::test]
@@ -330,6 +369,59 @@ async fn failed_logins_trigger_the_rate_limit() {
             .await
             .unwrap();
     assert!(n >= 1);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn failures_from_one_network_do_not_lock_the_account_for_another() {
+    let e = env().await;
+    make_user(&e, "boss", Role::Owner).await;
+    let cfg = Config {
+        trust_proxy: true,
+        ..Config::default()
+    };
+    // Only the password step runs here, so any vault key will do.
+    let vault =
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap();
+    let state = AppState::new(e.pool.clone(), vault, cfg);
+    let at = |ip| {
+        let mut c = Client::new(&state);
+        c.from = Some(ip);
+        c
+    };
+    let mut attacker = at("203.0.113.9");
+    attacker.get("/login").await;
+    for _ in 0..5 {
+        assert_eq!(
+            attacker.login("boss", "wrong-password-1").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        attacker.login("boss", pw()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut owner = at("198.51.100.4");
+    owner.get("/login").await;
+    assert_eq!(owner.login("boss", pw()).await.location(), "/2fa/verify");
+    // Guessing from many networks still hits the account ceiling.
+    for i in 0..9 {
+        let ip = [
+            "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7",
+            "10.0.0.8", "10.0.0.9",
+        ][i];
+        let mut c = at(ip);
+        c.get("/login").await;
+        for _ in 0..5 {
+            c.login("boss", "wrong-password-1").await;
+        }
+    }
+    let mut late = at("192.0.2.77");
+    late.get("/login").await;
+    assert_eq!(
+        late.login("boss", pw()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 #[tokio::test]
@@ -738,7 +830,10 @@ async fn knowing_the_password_of_an_unenrolled_account_does_not_allow_enrolment(
     let r = c.login("pending1", pw()).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     assert!(r.body.contains(&t(Locale::Ar, "login.not_enrolled")));
-    assert!(!c.jar.contains_key("qalaa_session"), "no session at all");
+    assert!(
+        !c.jar.contains_key("__Host-qalaa_session"),
+        "no session at all"
+    );
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
     let n: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_log WHERE action = 'login.failure' AND detail->>'stage' = 'not_enrolled' AND detail->>'account' = $1",
@@ -820,14 +915,14 @@ async fn logout_revokes_the_session_and_actions_are_audited() {
     let e = env().await;
     let (_, secret) = make_user(&e, "carol", Role::Owner).await;
     let mut c = full_login(&e, "carol", &secret).await;
-    let old = c.jar.get("qalaa_session").cloned().unwrap();
+    let old = c.jar.get("__Host-qalaa_session").cloned().unwrap();
     assert_eq!(c.get("/").await.status, StatusCode::OK);
     c.get("/users").await;
     assert_eq!(c.post("/logout", &[]).await.location(), "/login");
 
     // Replaying the old cookie no longer works: the row is gone, not just the cookie.
     let mut replay = Client::new(&e.state);
-    replay.jar.insert("qalaa_session".into(), old);
+    replay.jar.insert("__Host-qalaa_session".into(), old);
     assert_eq!(replay.get("/").await.location(), "/login");
 
     let n: i64 = sqlx::query_scalar(
@@ -927,6 +1022,7 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
         .execute(&e.pool)
         .await
         .unwrap();
+    add_api_token(&e, id).await;
     let mut old = full_login(&e, "boss", &secret).await;
     assert_eq!(old.get("/").await.status, StatusCode::OK);
 
@@ -954,6 +1050,7 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
             .unwrap(),
     );
     assert_eq!((sessions, codes), (0, 0));
+    assert_eq!(live_api_tokens(&e, id).await, 0);
     assert!(
         !store::find_user(&e.pool, id)
             .await
@@ -962,12 +1059,14 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
             .totp_enrolled
     );
     let detail: String = sqlx::query_scalar(
-        "SELECT detail::text FROM audit_log WHERE action = 'user.2fa_reset' AND actor_kind = 'system'",
+        "SELECT detail::text FROM audit_log WHERE action = 'user.2fa_reset' AND actor_kind = 'system' \
+         ORDER BY id DESC LIMIT 1",
     )
     .fetch_one(&e.pool)
     .await
     .unwrap();
     assert!(!detail.contains(&token), "the token is never audited");
+    assert!(detail.contains("\"api_tokens_revoked\": 1"), "{detail}");
 
     // The password alone still cannot sign in or choose a factor.
     let mut c = Client::new(&e.state);
@@ -980,7 +1079,21 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
     let bad = c.post("/recover", &[("token", "not-the-token")]).await;
     assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
     assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
-    let ok = c.post("/recover", &[("token", &token)]).await;
+    // The token alone, or with a wrong password, gives nothing and stays usable.
+    for form in [
+        vec![("token", token.as_str())],
+        vec![
+            ("token", token.as_str()),
+            ("password", "not-the-password-1"),
+        ],
+    ] {
+        let r = c.post("/recover", &form).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(c.get("/2fa/enrol").await.location(), "/login");
+    }
+    let ok = c
+        .post("/recover", &[("token", &token), ("password", pw())])
+        .await;
     assert_eq!(ok.location(), "/2fa/enrol");
     assert_eq!(c.get("/2fa/enrol").await.status, StatusCode::OK);
     let u = store::find_user(&e.pool, id).await.unwrap().unwrap();
@@ -998,7 +1111,10 @@ async fn reset_2fa_clears_the_factor_and_one_token_restarts_enrolment() {
     let mut again = Client::new(&e.state);
     again.get("/recover").await;
     assert_eq!(
-        again.post("/recover", &[("token", &token)]).await.status,
+        again
+            .post("/recover", &[("token", &token), ("password", pw())])
+            .await
+            .status,
         StatusCode::UNAUTHORIZED,
         "a token works once"
     );
@@ -1018,7 +1134,9 @@ async fn bad_recovery_tokens_from_one_client_do_not_block_the_real_one() {
         let bad = c.post("/recover", &[("token", "not-the-token")]).await;
         assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
     }
-    let ok = c.post("/recover", &[("token", &token)]).await;
+    let ok = c
+        .post("/recover", &[("token", &token), ("password", pw())])
+        .await;
     assert_eq!(ok.location(), "/2fa/enrol");
 }
 
@@ -1234,7 +1352,9 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
         .unwrap();
     c.get("/recover").await;
     assert_eq!(
-        c.post("/recover", &[("token", &token)]).await.status,
+        c.post("/recover", &[("token", &token), ("password", pw())])
+            .await
+            .status,
         StatusCode::UNAUTHORIZED
     );
     store::create_invite(&e.pool, boss, Role::Viewer, &hash_token("inv"), 3600.0)
@@ -1305,6 +1425,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
         .await
         .unwrap()
     );
+    add_api_token(&e, id).await;
     let new_pw = qalaa_core::auth::token::new_token().unwrap();
     let code = recovery_code_of(&e, id).await;
     assert_eq!(c.get("/settings/password").await.status, StatusCode::OK);
@@ -1363,6 +1484,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
         .await
         .unwrap();
     assert_eq!(still, 2);
+    assert_eq!(live_api_tokens(&e, id).await, 1);
 
     // The right ones change it and end the other session, not this one.
     let r = c
@@ -1386,6 +1508,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
         .await
         .unwrap();
     assert_eq!(n, 1, "only the session that changed the password is left");
+    assert_eq!(live_api_tokens(&e, id).await, 0);
     assert_eq!(c.get("/").await.status, StatusCode::OK);
     // The code worked once, and no password reached the audit log.
     assert_eq!(
@@ -1409,6 +1532,7 @@ async fn a_user_changes_their_own_password_and_other_sessions_end() {
     .await
     .unwrap();
     assert!(!logged.contains(&new_pw) && !logged.contains(pw()));
+    assert!(logged.contains("\"api_tokens_revoked\": 1"), "{logged}");
 }
 
 #[tokio::test]
@@ -1482,7 +1606,9 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
     let mut c = Client::new(&e.state);
     c.get("/recover").await;
     assert_eq!(
-        c.post("/recover", &[("token", &token)]).await.location(),
+        c.post("/recover", &[("token", &token), ("password", pw())])
+            .await
+            .location(),
         "/2fa/enrol"
     );
 
@@ -1838,7 +1964,7 @@ async fn a_company_sign_in_runs_from_callback_to_session() {
         let r = c
             .get(&format!("/login/oidc/callback?code=abc&state={state}"))
             .await;
-        let signed_in = c.jar.contains_key("qalaa_session");
+        let signed_in = c.jar.contains_key("__Host-qalaa_session");
         assert_eq!(signed_in, refusal.is_none(), "{email}: {}", r.status);
         let detail: String = sqlx::query_scalar(
             "SELECT detail::text FROM audit_log WHERE action LIKE 'login.%' ORDER BY id DESC LIMIT 1",

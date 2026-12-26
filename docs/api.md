@@ -14,6 +14,7 @@ an optional lifetime (30, 90 or 365 days).
 - A token has the app limit of its owner, read on every call (see [permissions per app](app-permissions.md)). The app list shows only the chosen apps, and any other app answers `404 not_found`.
 - An Owner sees and revokes every token, an Admin only their own. A revoked or expired token stops working at once.
 - A user can hold at most 50 active tokens.
+- Changing your password, or a second-factor reset of your account, revokes all your tokens. Create new ones afterwards.
 
 | Role | Can call |
 | --- | --- |
