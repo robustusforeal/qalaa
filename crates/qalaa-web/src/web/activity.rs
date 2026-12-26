@@ -372,11 +372,7 @@ mod tests {
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn the_export_goes_on_past_one_batch() {
         use qalaa_core::audit::{AuditEvent, append};
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&qalaa_core::secret::Secret::new(url))
-            .await
-            .unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let actor = format!("export-{}", uuid::Uuid::new_v4().simple());
         for _ in 0..5 {
             let event = AuditEvent {

@@ -4,7 +4,7 @@
 use qalaa_core::apps::{self, CreateOutcome, NewApp};
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{db, secret::Secret};
+
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -14,11 +14,7 @@ pub const DIGEST_B: &str =
     "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 pub async fn pool() -> PgPool {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
-    pool
+    qalaa_core::db::test_pool().await
 }
 
 pub fn vault() -> SecretBox {

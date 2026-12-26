@@ -634,10 +634,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn a_receiver_that_fails_once_gets_the_alert_and_no_other_channel_gets_it_twice() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();

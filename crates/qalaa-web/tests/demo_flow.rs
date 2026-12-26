@@ -7,17 +7,14 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use qalaa_core::auth::crypto::SecretBox;
-use qalaa_core::{db, secret::Secret, store};
+use qalaa_core::store;
 use qalaa_web::web::{AppState, Config, app};
 use tower::ServiceExt;
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn state(demo: bool) -> AppState {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     sqlx::query("TRUNCATE users, setup_state CASCADE")
         .execute(&pool)
         .await

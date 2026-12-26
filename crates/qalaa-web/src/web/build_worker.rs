@@ -452,7 +452,6 @@ impl AutoDeploy<'_> {
 mod tests {
     use qalaa_core::apps::{CreateOutcome, NewApp};
     use qalaa_core::auth::crypto::SecretBox;
-    use qalaa_core::db;
 
     use super::*;
     use crate::web::Config;
@@ -462,10 +461,7 @@ mod tests {
 
     /// An app whose one deploy slot is taken by a pending deployment.
     async fn busy_app() -> (AppState, Uuid, Uuid) {
-        let url =
-            std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-        let pool = db::connect(&Secret::new(url)).await.expect("connect");
-        db::migrate(&pool).await.expect("migrate");
+        let pool = qalaa_core::db::test_pool().await;
         let key = [Uuid::new_v4(), Uuid::new_v4()].map(|u| u.into_bytes());
         let vault = SecretBox::from_key_bytes(key.as_flattened()).unwrap();
         let st = AppState::new(pool.clone(), vault, Config::default());
