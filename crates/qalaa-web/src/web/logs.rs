@@ -4,7 +4,8 @@
 //! the app and the user, never with the log text. The text is escaped here and shown with
 //! `textContent` in the script.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -34,10 +35,6 @@ use super::state::AppState;
 
 const LOGS_JS: &str = include_str!("../../assets/logs.js");
 
-/// This page runs one script from its own origin and talks to its own origin.
-const LOGS_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-
 /// Follows running at once, over all users.
 const MAX_FOLLOWS: usize = 8;
 static FOLLOW_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_FOLLOWS);
@@ -59,14 +56,6 @@ pub(super) fn link(l: Locale, app_id: Uuid, role: Role) -> String {
     } else {
         String::new()
     }
-}
-
-fn with_csp(mut r: Response) -> Response {
-    r.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(LOGS_CSP),
-    );
-    r
 }
 
 pub async fn script_get() -> Response {
@@ -132,7 +121,7 @@ pub async fn logs_get(
     );
     let shown = |status: StatusCode, tail: &str, inner: &str| {
         let body = format!("{head}{}{inner}", controls(l, id, tail));
-        with_csp(page(l, status, "logs.title", &nav(&cx), &body))
+        page(l, status, "logs.title", &nav(&cx), &body)
     };
     let default_tail = LOG_TAIL_DEFAULT.to_string();
     let Some(tail) = parse_tail(q.tail.as_deref()) else {
@@ -152,7 +141,7 @@ pub async fn logs_get(
     };
     let logs = if st.cfg.demo {
         // No SSH and no audit row: the demo reads and writes nothing outside its own database.
-        let now = qalaa_core::demo::tasks::unix_now();
+        let now = qalaa_core::clock::now_secs();
         qalaa_ssh::LogText {
             text: qalaa_core::demo::canned::app_log(&app.name, tail, now),
             truncated: false,
@@ -249,12 +238,6 @@ fn attachment(text: String, filename: &str) -> Response {
     r
 }
 
-fn unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
-
 pub async fn download_get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -310,7 +293,7 @@ pub async fn download_get(
     )
     .await;
     match read {
-        Ok(v) => attachment(v.text, &download_name(&app.name, unix_secs())),
+        Ok(v) => attachment(v.text, &download_name(&app.name, now_secs())),
         Err(e) => {
             tracing::warn!("log download of {container} on {} failed: {e}", server.name);
             refused(&cx, StatusCode::BAD_GATEWAY, "logs.error")
@@ -589,11 +572,5 @@ mod tests {
             "tok"
         ));
         assert!(!first_message_ok(None, "tok"));
-    }
-
-    #[test]
-    fn the_page_policy_allows_its_own_script_and_socket_only() {
-        assert!(LOGS_CSP.contains("script-src 'self'") && LOGS_CSP.contains("connect-src 'self'"));
-        assert!(!LOGS_CSP.contains("unsafe-eval") && !LOGS_CSP.contains("script-src 'unsafe"));
     }
 }

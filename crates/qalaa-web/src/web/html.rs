@@ -3,6 +3,7 @@
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use qalaa_core::appearance::{Appearance, Density, Theme};
+use qalaa_core::digest::csp_hash;
 use qalaa_core::i18n::{Locale, t};
 
 use super::sidebar::SIDE_MARK;
@@ -22,9 +23,22 @@ pub fn esc(s: &str) -> String {
     o
 }
 
-/// The default policy plus our own scripts, for pages that carry the sidebar.
-const SIDE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// What the sidebar, terminal and log pages add: one script of ours and its connections.
+const OWN_SCRIPT: &str = "script-src 'self'; connect-src 'self'; ";
+
+/// The policy of a page. Its one `<style>` block is allowed by hash, so no style that did not
+/// come from the panel applies, and neither does a `style=` attribute.
+pub fn page_csp(html: &str, script: &str, form_action: &str) -> HeaderValue {
+    let style = html
+        .split_once("<style>")
+        .and_then(|(_, rest)| rest.split_once("</style>"))
+        .map_or_else(|| "'none'".to_owned(), |(css, _)| csp_hash(css));
+    HeaderValue::from_str(&format!(
+        "default-src 'none'; style-src {style}; {script}img-src 'self'; \
+         form-action {form_action}; frame-ancestors 'none'; base-uri 'none'"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"))
+}
 
 /// The search form in the top bar. A plain GET form, so it works without script.
 fn search_box(locale: Locale) -> String {
@@ -165,14 +179,14 @@ pub fn page(
         .unwrap_or_default();
     let body = format!("{body}{back}");
     let html = page_html(&super::appearance::current(), locale, title_key, nav, &body);
+    let script = if nav.starts_with(SIDE_MARK) {
+        OWN_SCRIPT
+    } else {
+        ""
+    };
+    let csp = page_csp(&html, script, "'self'");
     let mut r = (status, html).into_response();
-    if nav.starts_with(SIDE_MARK) {
-        // The sidebar script is a file of ours; the default policy allows no script at all.
-        r.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(SIDE_CSP),
-        );
-    }
+    r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
     r.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -795,6 +809,49 @@ mod done_tests {
         }
         for bad in ["<script>", "Your password was changed", "title", ""] {
             assert_eq!(done_note(Locale::En, &q(bad)), "", "{bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod csp_tests {
+    use super::*;
+    use crate::web::sidebar::SIDE_MARK;
+
+    fn csp(r: &Response) -> &str {
+        r.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_page_allows_exactly_its_own_stylesheet() {
+        let side = format!("{SIDE_MARK} aria-label=\"m\"></nav>");
+        for (nav, title, scripted) in [
+            ("", "error.title", false),
+            (side.as_str(), "logs.title", true),
+        ] {
+            let r = page(Locale::En, StatusCode::OK, title, nav, "");
+            let policy = csp(&r).to_owned();
+            assert!(!policy.contains("unsafe-"), "{policy}");
+            assert_eq!(
+                policy.contains("script-src 'self'; connect-src 'self'"),
+                scripted
+            );
+            let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            let html = String::from_utf8_lossy(&body);
+            let css = html
+                .split_once("<style>")
+                .unwrap()
+                .1
+                .split_once("</style>")
+                .unwrap()
+                .0;
+            assert!(
+                policy.contains(&format!("style-src {};", csp_hash(css))),
+                "{policy}"
+            );
+            assert!(!html.contains(" style="), "{html}");
         }
     }
 }

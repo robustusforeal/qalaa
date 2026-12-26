@@ -12,9 +12,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::proxy_config::{
-    CONFIG_PATH, ConfigError, Drift, LOADED_PATH, RouteConfig, drift, sha256_hex,
-};
+use crate::digest::sha256_hex;
+use crate::proxy_config::{CONFIG_PATH, ConfigError, Drift, LOADED_PATH, RouteConfig, drift};
 use crate::proxy_external::{ReverseProxy, first_unsupported};
 use crate::proxy_store::{self as store, ConfigRow};
 use crate::runtime::{Runtime, RuntimeError};

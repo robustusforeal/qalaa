@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -18,6 +17,7 @@ use super::wave::unit;
 use crate::apps;
 use crate::auth::crypto::SecretBox;
 use crate::auth::token::random_bytes;
+use crate::digest::{hex, sha256_hex};
 use crate::monitor::hour_start;
 use crate::store;
 
@@ -42,14 +42,6 @@ pub struct Report {
     pub deployments: usize,
     pub activity: usize,
     pub metric_rows: usize,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn sha_hex(s: &str) -> String {
-    hex(&Sha256::digest(s.as_bytes()))
 }
 
 /// A random placeholder: 32 bytes, base64, different on every seed.
@@ -138,9 +130,9 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
     for a in &content::APPS {
         let id = Uuid::new_v4();
         let server = servers[a.server].0;
-        let n = 2 + (sha_hex(a.name).as_bytes()[0] % 3) as usize;
+        let n = 2 + (sha256_hex(a.name).as_bytes()[0] % 3) as usize;
         let digests: Vec<String> = (0..n)
-            .map(|i| format!("sha256:{}", sha_hex(&format!("{}:{i}", a.name))))
+            .map(|i| format!("sha256:{}", sha256_hex(format!("{}:{i}", a.name))))
             .collect();
         let last_ok = if a.state == AppState::Running {
             n - 1
@@ -317,7 +309,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(if failed { "failed" } else { "succeeded" })
             .bind((!failed).then(|| format!("demo/{}/{}/{at}.dump", t.app, t.name)))
             .bind((!failed).then_some(size))
-            .bind((!failed).then(|| sha_hex(&format!("{}{}{at}", t.app, t.name))))
+            .bind((!failed).then(|| sha256_hex(format!("{}{}{at}", t.app, t.name))))
             .bind(failed.then_some("dump_failed"))
             .bind(failed.then_some("the dump command exited with status 1"))
             .bind(at as f64)

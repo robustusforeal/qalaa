@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
+use crate::digest::sha256_hex;
 
 /// Paths on the managed server, relative to the SSH user's home directory.
 pub const CONFIG_PATH: &str = ".qalaa/proxy/routes.json";
@@ -541,13 +542,6 @@ impl RouteConfig {
     }
 }
 
-pub fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drift {
     InSync,
@@ -720,7 +714,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.render(), b.render());
-        assert_eq!(sha256_hex(&a.render()), sha256_hex(&b.render()));
+        assert_eq!(sha256_hex(a.render()), sha256_hex(b.render()));
         assert_eq!(
             a.render(),
             r#"{"version":7,"routes":[{"host":"a.example.com","upstream":"web-1:8080"},{"host":"b.example.com","upstream":"web-2:80"}]}"#
@@ -734,7 +728,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_ne!(sha256_hex(&a.render()), sha256_hex(&c.render()));
+        assert_ne!(sha256_hex(a.render()), sha256_hex(c.render()));
         assert!(a.same_routes(&c));
         // What was rendered parses back to the same config.
         assert_eq!(RouteConfig::parse(&a.render()).unwrap(), a);

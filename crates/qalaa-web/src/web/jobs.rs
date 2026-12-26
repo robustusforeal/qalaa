@@ -18,7 +18,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::confirm;
 use super::ctx::Ctx;
@@ -29,6 +28,7 @@ use super::html::{
 };
 use super::monitoring::utc_text;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 /// Runs shown under each job.
 const RUNS_SHOWN: i64 = 5;

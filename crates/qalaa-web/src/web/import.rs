@@ -3,7 +3,7 @@
 //! are never shown: the preview shows counts, and the plan reaches the apply step as a
 //! sealed field bound to the user. Needs the same permission as creating an app.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
 
 use axum::Form;
 use axum::extract::{Extension, State};
@@ -35,12 +35,6 @@ pub struct PreviewForm {
 #[derive(Deserialize)]
 pub struct ApplyForm {
     plan: String,
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 fn input_form(
@@ -208,8 +202,13 @@ pub async fn preview_post(
     }
     body.push_str(&skipped_table(l, &plan.skipped));
     if !plan.apps.is_empty() {
-        let Some(sealed) = import::seal_plan(&st.vault, a.info.user_id, server, now(), &plan.apps)
-        else {
+        let Some(sealed) = import::seal_plan(
+            &st.vault,
+            a.info.user_id,
+            server,
+            u64::try_from(now_secs()).unwrap_or(0),
+            &plan.apps,
+        ) else {
             tracing::error!("sealing an import plan failed");
             return internal(l);
         };
@@ -243,8 +242,12 @@ pub async fn apply_post(
         Err(r) => return r,
     };
     let l = cx.locale;
-    let Some((server, planned)) = import::open_plan(&st.vault, a.info.user_id, now(), &f.plan)
-    else {
+    let Some((server, planned)) = import::open_plan(
+        &st.vault,
+        a.info.user_id,
+        u64::try_from(now_secs()).unwrap_or(0),
+        &f.plan,
+    ) else {
         return page(
             l,
             StatusCode::UNPROCESSABLE_ENTITY,

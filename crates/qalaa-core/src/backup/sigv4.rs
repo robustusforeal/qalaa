@@ -3,23 +3,11 @@
 //! the real SHA-256 of the body (no chunked or unsigned payloads).
 
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
+
+use crate::digest::{hex, sha256_hex};
 
 type HmacSha256 = Hmac<Sha256>;
-
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
-}
-
-pub fn sha256_hex(data: &[u8]) -> String {
-    hex(&Sha256::digest(data))
-}
 
 fn hmac(key: &[u8], msg: &[u8]) -> Vec<u8> {
     // An HMAC accepts a key of any length, so this cannot fail; the fallback keeps the

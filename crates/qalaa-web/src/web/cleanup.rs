@@ -23,7 +23,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::backups::human_size;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
@@ -35,6 +34,7 @@ use super::monitoring::utc_text;
 use super::ops_worker::run_cleanup;
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 const INVENTORY_LIMIT: Duration = Duration::from_secs(45);
 const RUNS_SHOWN: i64 = 10;

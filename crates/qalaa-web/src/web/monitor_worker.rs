@@ -4,11 +4,12 @@
 //! rule stands is kept in Postgres, so a restart neither repeats an alert nor forgets how
 //! long a breach has lasted.
 
+use qalaa_core::clock::now_secs;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
@@ -41,12 +42,6 @@ const TICK: Duration = Duration::from_secs(60);
 const SERVER_LIMIT: Duration = METRICS_LIMIT_MAX.saturating_add(Duration::from_secs(10));
 const PRUNE_EVERY_SECS: i64 = 3600;
 const RESTART_WINDOW_SECS: i64 = 600;
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// Starts the loop. Call once, after migrations.
 pub fn start(st: AppState) {

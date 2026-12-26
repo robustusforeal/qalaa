@@ -4,10 +4,11 @@
 //! loses nothing. What happened to each channel is written on the history row and into the
 //! audit log.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use qalaa_core::audit::{self, AuditEvent, Outcome};
 use qalaa_core::monitor::channels::{self, ChannelConfig, Kind as ChanKind};
@@ -38,12 +39,6 @@ impl Resolve for SystemResolver {
             .map(|a| a.ip())
             .collect())
     }
-}
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
 /// A short reason that never holds the address or anything the receiver sent back.

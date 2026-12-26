@@ -22,11 +22,11 @@ use qalaa_ssh::REMOVE_CHUNK;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::common::audit;
 use super::monitor_worker::check_rules;
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 const TICK: Duration = Duration::from_secs(60);
 /// Job runs at once, across apps.

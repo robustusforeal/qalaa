@@ -21,7 +21,7 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
 async fn the_seed_fills_the_demo_and_can_run_again() {
     let pool = pool().await;
     let vault = vault();
-    let now = tasks::unix_now();
+    let now = qalaa_core::clock::now_secs();
 
     let first = seed::seed(&pool, &vault, now).await.unwrap();
     assert_eq!(first.servers, 12);

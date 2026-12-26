@@ -2,8 +2,9 @@
 //! flow is the authorization code flow with PKCE (S256), `state` and `nonce`. A verified
 //! login creates the same session as a password plus second factor login; see docs/oidc.md.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -29,12 +30,6 @@ use super::state::{AppState, OidcFake};
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
 const CALLBACK: &str = "/login/oidc/callback";
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// Lax, because the provider sends the browser back with a cross-site navigation, which a
 /// Strict cookie would not survive. Scoped to the login path and gone after ten minutes.

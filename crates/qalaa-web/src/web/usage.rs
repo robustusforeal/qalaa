@@ -3,8 +3,8 @@
 //! from the monitor's own samples (`qalaa_core::monitor::usage`); a stretch nobody sampled
 //! is drawn as a gap, never as zero.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
@@ -31,12 +31,6 @@ const BOTTOM: f64 = 20.0;
 const TOP_PAD: f64 = 6.0;
 /// The ranking looks at the last day.
 const RANK_SECS: i64 = 86_400;
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// The top of the vertical axis: 100, or higher when a container used more than one core.
 fn axis_top(points: &[(i64, f64)]) -> f64 {
@@ -82,8 +76,7 @@ fn chart(points: &[(i64, f64)], range: Range, from: i64, to: i64, label: &str) -
     }
     let base = TOP_PAD + h;
     format!(
-        "<svg role=\"img\" aria-label=\"{label}\" width=\"100%\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" \
-         style=\"max-width:{WIDTH}px\"><line x1=\"{LEFT}\" y1=\"{base}\" x2=\"{WIDTH}\" y2=\"{base}\" \
+        "<svg role=\"img\" aria-label=\"{label}\" width=\"100%\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" class=\"chart\"><line x1=\"{LEFT}\" y1=\"{base}\" x2=\"{WIDTH}\" y2=\"{base}\" \
          stroke=\"currentColor\" opacity=\".3\"/><line x1=\"{LEFT}\" y1=\"{TOP_PAD}\" x2=\"{WIDTH}\" \
          y2=\"{TOP_PAD}\" stroke=\"currentColor\" opacity=\".15\"/>\
          <text x=\"{tx}\" y=\"{base}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"end\">0</text>\
