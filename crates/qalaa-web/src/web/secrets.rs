@@ -405,8 +405,8 @@ mod tests {
     use qalaa_core::store::{SessionInfo, Stage};
     use tracing_subscriber::fmt::MakeWriter;
 
+    use super::super::config::Config;
     use super::super::ctx::Authed;
-    use super::super::state::Config;
     use super::*;
 
     const VALUE: &str = "Sup3r-secret-value-8431";

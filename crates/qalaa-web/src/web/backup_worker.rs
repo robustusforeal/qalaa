@@ -23,7 +23,6 @@ use super::alerts::{self, FailureAlert, Kind};
 use super::audit_export;
 use super::common::audit;
 use super::s3::S3Store;
-use super::servers::docker_of;
 use super::state::AppState;
 
 const TICK: Duration = Duration::from_secs(60);
@@ -57,7 +56,7 @@ async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     loop {
         tick(&st, &slots).await;
         tokio::select! {
-            () = st.backup_wake.notified() => {}
+            () = st.wake.backup.notified() => {}
             () = tokio::time::sleep(TICK) => {}
         }
     }
@@ -94,7 +93,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
                 st.tasks.clone().job("backup", async move {
                     run_backup(&st, row).await;
                     drop(permit);
-                    st.backup_wake.notify_one();
+                    st.wake.backup.notify_one();
                 });
                 continue;
             }
@@ -110,7 +109,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
                 st.tasks.clone().job("restore drill", async move {
                     run_drill(&st, row).await;
                     drop(permit);
-                    st.backup_wake.notify_one();
+                    st.wake.backup.notify_one();
                 });
             }
             Ok(None) => return,
@@ -258,7 +257,7 @@ pub(super) async fn backup_once(
     let ctx = backup_context(row.id);
     let retain_until = cfg.view.object_lock_days.map(|d| now + i64::from(d) * DAY);
     let up = job::run_backup(
-        &docker_of(&server),
+        &st.docker(&server),
         &store,
         &st.vault,
         &BackupRequest {
@@ -439,7 +438,7 @@ async fn drill_once(st: &AppState, row: &DrillRow) -> (Option<Uuid>, Result<i64,
     };
     let ctx = backup_context(backup.id);
     let result = job::run_drill(
-        &docker_of(&server),
+        &st.docker(&server),
         &store,
         &st.vault,
         &StoredBackup {

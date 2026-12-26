@@ -348,7 +348,6 @@ See docs/configuration.md for everything else.";
             Some(only_instance(&url).await?)
         };
         qalaa_core::db::migrate_at_start(&pool).await?;
-        web::load_appearance(&pool).await?;
 
         if seeding {
             return demo_seed(&pool, &vault).await;
@@ -399,6 +398,7 @@ See docs/configuration.md for everything else.";
             web::Alerts::from_env()
         };
         let state = AppState::new(pool.clone(), vault, cfg).with_alerts(alerts);
+        state.load_appearance().await?;
         // The workers reach servers, S3 and webhooks: none of them starts in the demo.
         if !demo {
             state

@@ -267,7 +267,7 @@ pub async fn queue_notice(
 
 /// Wakes the sender and tells the outgoing webhooks.
 pub fn announce(st: &AppState, n: &Notice) {
-    st.alert_sender.notify_one();
+    st.wake.alerts.notify_one();
     if let Some(event) = super::outgoing::monitor_event(&n.metric, n.firing, n.value) {
         super::outgoing::emit(
             st,
@@ -319,7 +319,7 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert, cause: String) {
                 Err(e) => Err(e),
             };
             let Err(e) = queued else {
-                st.alert_sender.notify_one();
+                st.wake.alerts.notify_one();
                 break;
             };
             tracing::error!("alert notification of {} not queued: {e}", message.metric);
@@ -471,7 +471,7 @@ async fn record(st: &AppState, due: &Due, result: Attempt) -> Result<(), sqlx::E
         Attempt::Gone => outbox::forget(&st.pool, due.id).await?,
     }
     // The sender writes history and audit, one at a time.
-    st.alert_sender.notify_one();
+    st.wake.alerts.notify_one();
     Ok(())
 }
 
@@ -571,7 +571,7 @@ async fn sender(st: AppState, busy: Arc<Mutex<HashSet<i64>>>) {
             tracing::error!("alert delivery not reported: {e}");
         }
         tokio::select! {
-            () = st.alert_sender.notified() => {}
+            () = st.wake.alerts.notified() => {}
             () = tokio::time::sleep(SENDER_TICK) => {}
         }
     }
@@ -638,7 +638,7 @@ mod tests {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
-        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let st = AppState::new(pool.clone(), vault, super::super::config::Config::default());
         let target = format!("server:{}", uuid::Uuid::new_v4());
         let history = mstore::add_history(
             &pool,

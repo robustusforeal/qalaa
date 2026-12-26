@@ -2,11 +2,12 @@
 //! values are validated by `qalaa_core::appearance` and kept in memory for the page shell.
 
 use std::collections::HashMap;
-use std::sync::RwLock;
 
 use axum::Form;
+use axum::extract::Request;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
+use axum::middleware::Next;
 use axum::response::Response;
 use qalaa_core::appearance::{self, Appearance, Density, NAME_MAX_CHARS, Theme};
 use qalaa_core::audit::Outcome;
@@ -16,30 +17,12 @@ use qalaa_core::i18n::{Locale, t};
 use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
 use super::ctx::Ctx;
-use super::html::{alert, esc, field, form, page, redirect, submit};
+use super::html::{LOOK, alert, esc, field, form, page, redirect, submit};
 use super::state::AppState;
 
-static CURRENT: RwLock<Option<Appearance>> = RwLock::new(None);
-
-/// The appearance every page is drawn with. The defaults until `load` has run.
-pub fn current() -> Appearance {
-    CURRENT
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .unwrap_or_default()
-}
-
-fn remember(a: Appearance) {
-    *CURRENT
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(a);
-}
-
-/// Reads the saved appearance. Call once at start, after migrations.
-pub async fn load(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
-    remember(appearance::load(pool).await?);
-    Ok(())
+/// Draws every page of the request with the saved appearance.
+pub async fn look_mw(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    LOOK.scope(st.look.get(), next.run(req)).await
 }
 
 fn select(
@@ -126,7 +109,7 @@ pub async fn get(
     if let Err(r) = authorize(&st, &cx, Action::ManageAppearance, "appearance").await {
         return r;
     }
-    let a = current();
+    let a = st.look.get();
     let notes = if q.contains_key("saved") {
         format!("<p>{}</p>", esc(&t(cx.locale, "appearance.saved")))
     } else {
@@ -198,6 +181,6 @@ pub async fn post(
         }),
     )
     .await;
-    remember(new);
+    st.look.set(new);
     redirect("/settings/appearance?saved=1")
 }

@@ -24,7 +24,6 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, err_if, esc, field_err, form, hidden, page, redirect, submit};
-use super::servers::docker_of;
 use super::state::AppState;
 
 const LIST_LIMIT: Duration = Duration::from_secs(15);
@@ -100,7 +99,7 @@ pub async fn get(
     };
     let can_adopt = policy::allowed(a.info.role, Action::ManageApps);
     let body =
-        match tokio::time::timeout(LIST_LIMIT, docker_of(&server).unmanaged_containers()).await {
+        match tokio::time::timeout(LIST_LIMIT, st.docker(&server).unmanaged_containers()).await {
             Ok(Ok(found)) => render(l, id, &cx.csrf, can_adopt, &found),
             Ok(Err(e)) => {
                 tracing::warn!("containers of {} not listed: {e}", server.name);
@@ -257,7 +256,7 @@ pub async fn adopt_post(
             return internal(l, format_args!("adopt server lookup failed: {e}"));
         }
     };
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     let found = match tokio::time::timeout(LIST_LIMIT, docker.unmanaged_containers()).await {
         Ok(Ok(found)) => found,
         Ok(Err(e)) => {

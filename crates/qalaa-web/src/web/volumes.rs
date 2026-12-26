@@ -29,7 +29,6 @@ use super::deploy::refused;
 use super::html::{
     alert, app_done, esc, field, field_err, form, hidden, page, redirect, submit, submit_danger,
 };
-use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::backups::keep_records;
 
@@ -145,7 +144,7 @@ async fn sizes_of(st: &AppState, app: &AppRecord) -> Option<HashMap<String, Stri
             return None;
         }
     };
-    match tokio::time::timeout(SIZE_WAIT, docker_of(&server).volume_sizes()).await {
+    match tokio::time::timeout(SIZE_WAIT, st.docker(&server).volume_sizes()).await {
         Ok(Ok(m)) => Some(m),
         Ok(Err(e)) => {
             tracing::warn!("volume sizes of app {} unavailable: {e}", app.id);
@@ -442,7 +441,7 @@ pub async fn delete_post(
         "name": app.name, "data_deleted": delete_data, "volumes": names,
         "backup_records_dropped": f.drop_backups.is_some(),
     });
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     if let Err(e) = remove_from_server(&docker, &app, &rows, delete_data).await {
         tracing::error!("app {id} not removed from its server: {e}");
         audit(

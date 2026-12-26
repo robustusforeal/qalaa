@@ -59,7 +59,7 @@ pub async fn git_post(
     );
     // The slot is taken before anything is checked and given back after a verified
     // delivery, so a burst of bad guesses cannot slip through a check-then-count gap.
-    if let Acquire::Blocked { first } = st.hook_limiter.try_acquire(&ip, Instant::now()) {
+    if let Acquire::Blocked { first } = st.limits.hook.try_acquire(&ip, Instant::now()) {
         if first {
             audit(
                 &st,
@@ -120,7 +120,7 @@ pub async fn git_post(
         .await;
         return BAD_SIGNATURE;
     };
-    st.hook_limiter.refund(&ip);
+    st.limits.hook.refund(&ip);
 
     let kind = incoming.kind();
     match kind {
@@ -176,7 +176,7 @@ pub async fn git_post(
             )
             .await;
             supersede(&st, cfg.app_id, id).await;
-            st.build_wake.notify_one();
+            st.wake.build.notify_one();
             (StatusCode::ACCEPTED, "queued")
         }
         Ok(Enqueued::Replay(_)) => (StatusCode::OK, "replay"),

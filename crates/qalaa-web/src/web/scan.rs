@@ -4,9 +4,6 @@
 //! finding reaches the threshold or when the scan cannot run. Only an Owner sets the rule or
 //! deploys past a refusal, and both are audited. The scan itself is in `deploy_flow`.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-
 use axum::Form;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -29,29 +26,6 @@ use super::state::AppState;
 
 /// Findings listed on the page. The rest are counted.
 const SHOWN: usize = 50;
-
-/// Deployments (or, while an approval is pending, approval requests) whose Owner asked to deploy
-/// past a refusal, with that Owner. Held until the run takes it, and used up by it. Lost on a
-/// restart, which then refuses (fails closed).
-static OVERRIDES: Mutex<BTreeMap<Uuid, Uuid>> = Mutex::new(BTreeMap::new());
-
-pub(super) fn arm_override(key: Uuid, owner: Uuid) {
-    if let Ok(mut map) = OVERRIDES.lock() {
-        map.insert(key, owner);
-    }
-}
-
-/// The Owner who authorized the override, once.
-pub(super) fn take_override(key: Uuid) -> Option<Uuid> {
-    OVERRIDES.lock().ok().and_then(|mut map| map.remove(&key))
-}
-
-/// An approval was granted: the override its Owner asked for moves to the deployment it started.
-pub(super) fn carry_override(approval: Uuid, dep: Uuid) {
-    if let Some(owner) = take_override(approval) {
-        arm_override(dep, owner);
-    }
-}
 
 fn mode_label(l: Locale, m: Mode) -> String {
     t(
@@ -337,25 +311,6 @@ mod tests {
         let h = badge(Locale::En, &s);
         assert!(h.contains("Critical 1") && h.contains("High 0"), "{h}");
         assert!(h.contains(&esc(&t(Locale::En, "scan.overridden"))));
-    }
-
-    #[test]
-    fn an_override_is_used_up_by_the_run_that_takes_it() {
-        let dep = Uuid::new_v4();
-        let owner = Uuid::new_v4();
-        assert_eq!(take_override(dep), None);
-        arm_override(dep, owner);
-        assert_eq!(take_override(dep), Some(owner));
-        assert_eq!(take_override(dep), None);
-    }
-
-    #[test]
-    fn an_override_asked_with_an_approval_moves_to_the_deployment_it_starts() {
-        let (approval, dep, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        arm_override(approval, owner);
-        carry_override(approval, dep);
-        assert_eq!(take_override(approval), None);
-        assert_eq!(take_override(dep), Some(owner));
     }
 
     #[test]

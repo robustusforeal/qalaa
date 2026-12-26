@@ -362,7 +362,7 @@ pub async fn run_post(
                 serde_json::json!({ "job": job }),
             )
             .await;
-            st.ops_wake.notify_one();
+            st.wake.ops.notify_one();
             app_done(id, "job_queued")
         }
         Ok(false) => refused(&cx, StatusCode::CONFLICT, "jobs.error.busy"),

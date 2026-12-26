@@ -34,7 +34,6 @@ use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::{Job, refused, run_job};
 use super::html::{alert, app_done, esc, field, form, submit};
-use super::servers::docker_of;
 use super::state::AppState;
 
 /// How often the watch looks at the probes.
@@ -394,7 +393,7 @@ async fn roll_back(
             // nothing is kept.
             match &env {
                 Ok(env) => {
-                    let docker = docker_of(&server);
+                    let docker = st.docker(&server);
                     if let Some(logs) = last_lines(docker.logs(container, LOG_TAIL), env).await
                         && let Err(e) = apps::save_deployment_logs(&st.pool, dep, &logs).await
                     {

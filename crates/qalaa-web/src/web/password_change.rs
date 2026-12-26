@@ -299,11 +299,11 @@ pub async fn reset_post(
     // Per client only, like `/recover`: the token cannot be guessed, and a shared key would
     // let any visitor lock a real reset out. A bad token keeps its slot.
     let ik = format!("reset-ip:{}", cx.ip);
-    if st.ip_limiter.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
+    if st.limits.ip.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
         return reset_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
     }
     let Ok(phc) = password::hash(&f.password) else {
-        st.ip_limiter.refund(&ik);
+        st.limits.ip.refund(&ik);
         return reset_page(
             &cx,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -321,7 +321,7 @@ pub async fn reset_post(
     let l = cx.locale;
     match redeemed {
         Ok(Some(_)) => {
-            st.ip_limiter.refund(&ik);
+            st.limits.ip.refund(&ik);
             let body = format!(
                 "<p>{}</p><p><a href=\"/login\">{}</a></p>",
                 esc(&t(l, "password_reset.done")),
@@ -346,7 +346,7 @@ pub async fn reset_post(
             )
         }
         Err(e) => {
-            st.ip_limiter.refund(&ik);
+            st.limits.ip.refund(&ik);
             internal(l, format_args!("password reset failed: {e}"))
         }
     }

@@ -103,7 +103,9 @@ pub fn render_public(l: Locale, p: &PublicPage) -> String {
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\
          <title>{title}</title><style>{css}</style></head><body><h1>{title}</h1>{monitors}\
          <p><small>{note}</small></p>{switch}</body></html>",
-        css = crate::style::public_stylesheet(&super::appearance::current()),
+        css = crate::style::public_stylesheet(
+            &super::html::LOOK.try_with(Clone::clone).unwrap_or_default()
+        ),
         lang = l.code(),
         dir = l.dir(),
         title = esc(&p.title),
@@ -182,7 +184,7 @@ pub async fn public_get(
         peer.map(|Extension(ConnectInfo(a))| a.ip()),
         st.cfg.trust_proxy,
     );
-    if let Acquire::Blocked { .. } = st.status_limiter.try_acquire(&ip, Instant::now()) {
+    if let Acquire::Blocked { .. } = st.limits.status.try_acquire(&ip, Instant::now()) {
         let mut r = plain(StatusCode::TOO_MANY_REQUESTS, "too many requests");
         r.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));

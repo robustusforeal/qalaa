@@ -29,7 +29,6 @@ use super::deploy::refused;
 use super::html::{alert, esc, field, form, hidden, page, redirect, submit, time};
 use super::monitoring::utc_text;
 use super::restore::{name_matches, owner_gate};
-use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::clock::now_secs;
 
@@ -55,9 +54,9 @@ async fn server(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Respo
     }
 }
 
-pub(super) async fn reachable(rec: &ServerRecord) -> bool {
+pub(super) async fn reachable(st: &AppState, rec: &ServerRecord) -> bool {
     matches!(
-        tokio::time::timeout(REACH_TIMEOUT, docker_of(rec).engine_version()).await,
+        tokio::time::timeout(REACH_TIMEOUT, st.docker(rec).engine_version()).await,
         Ok(Ok(_))
     )
 }
@@ -208,7 +207,7 @@ async fn chosen(
             "error.internal"
         })?
         .ok_or("recover.invalid.server")?;
-    if !reachable(&to).await {
+    if !reachable(st, &to).await {
         return Err("recover.invalid.unreachable");
     }
     Ok(to)

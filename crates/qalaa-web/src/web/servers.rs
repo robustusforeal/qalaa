@@ -1,7 +1,6 @@
 //! Server list with a live `docker version` status, and the add flow that pins the
 //! SSH host key only after the operator has seen and confirmed its fingerprint.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Form;
@@ -14,7 +13,7 @@ use qalaa_core::builds;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::runtime::{Runtime, RuntimeError};
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_ssh::{KeyFiles, SshDocker, SshTarget, fetch_host_key_fingerprint};
+use qalaa_ssh::{SshDocker, fetch_host_key_fingerprint};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -43,44 +42,7 @@ enum Status {
     Unreachable,
 }
 
-/// The file with the passphrase of the SSH keys (`QALAA_SSH_KEY_PASSPHRASE_FILE`), set once
-/// at start. A global because `docker_of` is called from every worker and page, and the
-/// passphrase belongs to the panel, not to one server.
-static PASSPHRASE_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-pub(super) fn set_passphrase_file(path: Option<&std::path::Path>) {
-    if let Some(p) = path {
-        let _ = PASSPHRASE_FILE.set(p.to_path_buf());
-    }
-}
-
-pub(super) fn passphrase_file() -> Option<PathBuf> {
-    PASSPHRASE_FILE.get().cloned()
-}
-
-/// The key file at `private_key`, with the passphrase file when one is configured.
-pub(super) fn key_files(private_key: PathBuf) -> KeyFiles {
-    KeyFiles {
-        private_key,
-        passphrase_file: passphrase_file(),
-    }
-}
-
-/// The pinned SSH connection for a stored server.
-pub fn docker_of(rec: &ServerRecord) -> SshDocker {
-    SshDocker::new(
-        SshTarget {
-            host: rec.host.clone(),
-            port: rec.port,
-            user: rec.ssh_user.clone(),
-            pinned_fingerprint: rec.host_key_fingerprint.clone(),
-        },
-        key_files(PathBuf::from(&rec.ssh_key_path)),
-    )
-}
-
-async fn check_status(rec: ServerRecord) -> Status {
-    let docker = docker_of(&rec);
+async fn check_status(rec: ServerRecord, docker: SshDocker) -> Status {
     match tokio::time::timeout(STATUS_TIMEOUT, docker.engine_version()).await {
         Ok(Ok(v)) => Status::Online(v),
         Ok(Err(e)) => {
@@ -166,7 +128,10 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let tasks: Vec<_> = records
         .iter()
         .cloned()
-        .map(|r| tokio::spawn(check_status(r)))
+        .map(|r| {
+            let docker = st.docker(&r);
+            tokio::spawn(check_status(r, docker))
+        })
         .collect();
     let mut rows = String::new();
     for (rec, task) in records.iter().zip(tasks) {
@@ -554,7 +519,7 @@ pub async fn confirm_post(
         );
     }
     if f.save_anyway.is_empty() {
-        let status = check_status(rec.clone()).await;
+        let status = check_status(rec.clone(), st.docker(&rec)).await;
         if !matches!(status, Status::Online(_)) {
             return confirm_page(&cx, &rec, &rec.host_key_fingerprint, Some(&status));
         }
@@ -824,7 +789,7 @@ pub async fn edit_confirm_post(
         );
     }
     if f.save_anyway.is_empty() {
-        let status = check_status(rec.clone()).await;
+        let status = check_status(rec.clone(), st.docker(&rec)).await;
         if !matches!(status, Status::Online(_)) {
             return edit_confirm_page(&cx, &old, &rec, &rec.host_key_fingerprint, Some(&status));
         }

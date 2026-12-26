@@ -34,7 +34,6 @@ use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::{Authed, Ctx, origin_ok};
 use super::html::{alert, esc, field, form, hidden, page, redirect, submit, time};
 use super::monitoring::utc_text;
-use super::servers::docker_of;
 use super::state::AppState;
 
 const TERM_JS: &str = include_str!("../../assets/term.js");
@@ -296,7 +295,7 @@ pub async fn containers_get(
         Ok(None) => return not_found(l),
         Err(()) => return internal(l, "terminal: server not read"),
     };
-    let names = tokio::time::timeout(LIST_LIMIT, docker_of(&server).running_containers()).await;
+    let names = tokio::time::timeout(LIST_LIMIT, st.docker(&server).running_containers()).await;
     let body = match names {
         Ok(Ok(names)) if names.is_empty() => {
             format!("<p>{}</p>", esc(&t(l, "terminal.no_containers")))
@@ -581,7 +580,7 @@ async fn run_session(st: AppState, mut socket: WebSocket, p: Params) {
 
     let (in_tx, in_rx) = mpsc::channel::<TtyIn>(64);
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
-    let docker = docker_of(&p.server);
+    let docker = st.docker(&p.server);
     let container = p.container.clone();
     let size = p.size;
     let ssh = tokio::spawn(async move { docker.run_tty(&container, size, in_rx, out_tx).await });
