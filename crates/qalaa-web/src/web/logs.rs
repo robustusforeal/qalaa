@@ -30,14 +30,12 @@ use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{alert, esc, page};
 use super::monitoring::utc_text;
-use super::servers::docker_of;
 use super::state::AppState;
 
 const LOGS_JS: &str = include_str!("../../assets/logs.js");
 
 /// Follows running at once, over all users.
-const MAX_FOLLOWS: usize = 8;
-static FOLLOW_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_FOLLOWS);
+pub(super) const MAX_FOLLOWS: usize = 8;
 /// A follow ends after this long in any case, and after this long without a new line.
 const FOLLOW_TOTAL: Duration = Duration::from_secs(30 * 60);
 const FOLLOW_IDLE: Duration = Duration::from_secs(10 * 60);
@@ -162,7 +160,7 @@ pub async fn logs_get(
             serde_json::json!({ "server": server.name, "container": container, "tail": tail }),
         )
         .await;
-        match docker_of(&server).container_logs(&container, tail).await {
+        match st.docker(&server).container_logs(&container, tail).await {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("logs of {container} on {} not read: {e}", server.name);
@@ -273,7 +271,7 @@ pub async fn download_get(
     };
     // The outcome is recorded once the read is known, and never holds log text.
     let detail = serde_json::json!({ "server": server.name, "container": container, "tail": tail });
-    let read = docker_of(&server).container_logs(&container, tail).await;
+    let read = st.docker(&server).container_logs(&container, tail).await;
     let outcome = if read.is_ok() {
         Outcome::Success
     } else {
@@ -308,7 +306,7 @@ struct Follow {
     role: Role,
     id_hash: [u8; 32],
     ip: String,
-    permit: tokio::sync::SemaphorePermit<'static>,
+    permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 fn plain(status: StatusCode, msg: &'static str) -> Response {
@@ -365,7 +363,7 @@ pub async fn ws_get(
             return plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
     };
-    let Ok(permit) = FOLLOW_SLOTS.try_acquire() else {
+    let Ok(permit) = st.follow_slots.clone().try_acquire_owned() else {
         return plain(StatusCode::TOO_MANY_REQUESTS, "too many live log views");
     };
     let Ok(ws) = ws else {
@@ -452,7 +450,7 @@ async fn run_follow(st: AppState, mut socket: WebSocket, f: Follow) {
     .await;
 
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(BUFFER_CHUNKS);
-    let docker = docker_of(&f.server);
+    let docker = st.docker(&f.server);
     let container = f.container.clone();
     let mut ssh =
         tokio::spawn(async move { docker.follow_logs(&container, tx, FOLLOW_TOTAL).await });

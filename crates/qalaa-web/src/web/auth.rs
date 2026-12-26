@@ -50,9 +50,9 @@ fn pair_key(ip: &str, user: &str) -> String {
 /// Read-only peek, only to refuse early before expensive work. The real gate is `reserve`.
 fn limited(st: &AppState, ip: &str, user: &str) -> bool {
     let now = Instant::now();
-    st.ip_limiter.is_blocked(ip, now)
-        || st.account_limiter.is_blocked(&pair_key(ip, user), now)
-        || st.account_ceiling.is_blocked(user, now)
+    st.limits.ip.is_blocked(ip, now)
+        || st.limits.account.is_blocked(&pair_key(ip, user), now)
+        || st.limits.account_ceiling.is_blocked(user, now)
 }
 
 /// Reserves one attempt on both keys BEFORE the secret is checked, atomically per key,
@@ -60,9 +60,9 @@ fn limited(st: &AppState, ip: &str, user: &str) -> bool {
 /// `label` goes to the audit log and must already be safe to store.
 pub(super) async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) -> bool {
     let now = Instant::now();
-    let verdict = match st.ip_limiter.try_acquire(ip, now) {
-        Acquire::Allowed => match st.account_limiter.try_acquire(&pair_key(ip, user), now) {
-            Acquire::Allowed => st.account_ceiling.try_acquire(user, now),
+    let verdict = match st.limits.ip.try_acquire(ip, now) {
+        Acquire::Allowed => match st.limits.account.try_acquire(&pair_key(ip, user), now) {
+            Acquire::Allowed => st.limits.account_ceiling.try_acquire(user, now),
             blocked => blocked,
         },
         blocked => blocked,
@@ -89,9 +89,9 @@ pub(super) async fn reserve(st: &AppState, ip: &str, user: &str, label: &str) ->
 
 /// Gives back the reserved slots after a verified success, so only failures stay counted.
 pub(super) fn refund(st: &AppState, ip: &str, user: &str) {
-    st.ip_limiter.refund(ip);
-    st.account_limiter.refund(&pair_key(ip, user));
-    st.account_ceiling.refund(user);
+    st.limits.ip.refund(ip);
+    st.limits.account.refund(&pair_key(ip, user));
+    st.limits.account_ceiling.refund(user);
 }
 
 /// A failed login must not store what the visitor typed: that is how passwords pasted
@@ -429,14 +429,14 @@ pub async fn recover_post(
     // Per client only. The token is 256 random bits, so guessing is hopeless, and a shared
     // key would let any visitor lock a real recovery out. A bad token keeps its slot.
     let ik = format!("recover-ip:{}", cx.ip);
-    if st.ip_limiter.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
+    if st.limits.ip.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
         return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
     }
     let (Ok(id_token), Ok(csrf)) = (
         qalaa_core::auth::token::new_token(),
         qalaa_core::auth::token::new_token(),
     ) else {
-        st.ip_limiter.refund(&ik);
+        st.limits.ip.refund(&ik);
         return internal(cx.locale, "no session tokens made");
     };
     let token_hash = hash_token(f.token.trim());
@@ -445,7 +445,7 @@ pub async fn recover_post(
         Ok(Some((user, hash))) if hash != "!" => {
             // Only a token holder reaches this key, so strangers cannot block a recovery.
             let uk = format!("recover:{user}");
-            if st.account_limiter.try_acquire(&uk, Instant::now()) != Acquire::Allowed {
+            if st.limits.account.try_acquire(&uk, Instant::now()) != Acquire::Allowed {
                 return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
             }
             if !hashing::verify(&f.password, &hash).await {
@@ -464,12 +464,12 @@ pub async fn recover_post(
                     Some("account_recover.bad_token"),
                 );
             }
-            st.account_limiter.refund(&uk);
+            st.limits.account.refund(&uk);
         }
         // An unknown token is refused below, by the redemption itself.
         Ok(_) => {}
         Err(e) => {
-            st.ip_limiter.refund(&ik);
+            st.limits.ip.refund(&ik);
             return internal(cx.locale, format_args!("recovery token lookup failed: {e}"));
         }
     }
@@ -478,7 +478,7 @@ pub async fn recover_post(
         store::redeem_enrol_token(&st.pool, &token_hash, &hash_token(&id_token), &csrf).await;
     match redeemed {
         Ok(Some(id)) => {
-            st.ip_limiter.refund(&ik);
+            st.limits.ip.refund(&ik);
             if let Some(p) = cx.session.as_ref()
                 && let Err(e) = store::revoke_session(&st.pool, &p.id_hash).await
             {
@@ -512,7 +512,7 @@ pub async fn recover_post(
             )
         }
         Err(e) => {
-            st.ip_limiter.refund(&ik);
+            st.limits.ip.refund(&ik);
             internal(cx.locale, format_args!("recovery token check failed: {e}"))
         }
     }
@@ -669,9 +669,9 @@ pub async fn verify_post(
     }
     match check_second_factor(&st, a.info.user_id, &f.code).await {
         Ok(true) => {
-            st.ip_limiter.refund(&ik);
-            st.account_limiter.clear(&pair_key(&ik, &uk));
-            st.account_ceiling.refund(&uk);
+            st.limits.ip.refund(&ik);
+            st.limits.account.clear(&pair_key(&ik, &uk));
+            st.limits.account_ceiling.refund(&uk);
             audit(
                 &st,
                 who(a),

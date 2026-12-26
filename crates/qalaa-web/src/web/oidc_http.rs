@@ -3,6 +3,7 @@
 //! must be public, the connection goes to the addresses that check approved. No redirects,
 //! no proxy, a deadline for the whole call and a ceiling on the size of the answer.
 
+use std::pin::Pin;
 use std::time::Duration;
 
 use qalaa_core::monitor::webhook;
@@ -56,6 +57,40 @@ pub async fn post_form(
     tokio::time::timeout(DEADLINE, send(url, Call::Form(form, basic), max))
         .await
         .unwrap_or(Err(FetchError::Network))
+}
+
+/// What a call to the provider answers.
+pub type Answer<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, FetchError>> + Send + 'a>>;
+
+/// How sign-in reaches the provider. `Network` is the guarded way out; tests answer instead.
+pub trait ProviderHttp: Send + Sync {
+    fn get<'a>(&'a self, url: &'a str, max: usize) -> Answer<'a>;
+
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        form: &'a [(&'a str, &'a str)],
+        basic: Option<(&'a str, &'a str)>,
+        max: usize,
+    ) -> Answer<'a>;
+}
+
+pub struct Network;
+
+impl ProviderHttp for Network {
+    fn get<'a>(&'a self, url: &'a str, max: usize) -> Answer<'a> {
+        Box::pin(get(url, max))
+    }
+
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        form: &'a [(&'a str, &'a str)],
+        basic: Option<(&'a str, &'a str)>,
+        max: usize,
+    ) -> Answer<'a> {
+        Box::pin(post_form(url, form, basic, max))
+    }
 }
 
 /// RFC 6749 2.3.1: the id and secret are form-urlencoded before they are joined for Basic.

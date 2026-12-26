@@ -466,7 +466,7 @@ pub async fn approve_post(
             )
             .await;
             // An override the Owner asked for with the request goes with the approved deploy.
-            super::scan::carry_override(aid, dep);
+            st.scan_overrides.carry(aid, dep);
             let job = Job {
                 app,
                 server,

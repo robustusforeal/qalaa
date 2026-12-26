@@ -36,7 +36,6 @@ use super::html::{
     alert, anchored, esc, field, form, form_l, named, page, redirect, submit, submit_danger,
     textarea, time,
 };
-use super::servers::docker_of;
 use super::state::AppState;
 
 type Reply = (StatusCode, &'static str);
@@ -274,7 +273,7 @@ async fn publish(
             )
             .await;
             super::hooks::supersede(st, preview_app, id).await;
-            st.build_wake.notify_one();
+            st.wake.build.notify_one();
             (StatusCode::ACCEPTED, "queued")
         }
         Ok(Enqueued::Replay(_)) => (StatusCode::OK, "replay"),
@@ -374,7 +373,7 @@ async fn remove(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     // A running deploy would start a container again, so nothing is touched until it ends.
     match apps::list_deployments(&st.pool, app.id, 1).await {
         Ok(d)

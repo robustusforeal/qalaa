@@ -186,7 +186,7 @@ pub async fn post(
                 }),
             )
             .await;
-            st.backup_wake.notify_one();
+            st.wake.backup.notify_one();
             redirect("/backups")
         }
         Ok(false) => not_found(cx.locale),
@@ -230,7 +230,7 @@ async fn enable(st: AppState, cx: Ctx, id: Uuid, on: bool) -> Response {
                 serde_json::json!({}),
             )
             .await;
-            st.backup_wake.notify_one();
+            st.wake.backup.notify_one();
             redirect("/backups")
         }
         Ok(false) => not_found(cx.locale),

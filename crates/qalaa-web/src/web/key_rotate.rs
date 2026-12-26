@@ -15,7 +15,7 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::i18n::t;
 use qalaa_core::runtime::{Runtime, RuntimeError};
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_ssh::{SshDocker, SshTarget};
+use qalaa_ssh::{KeyFiles, SshDocker, SshTarget};
 use serde::Deserialize;
 use tokio::sync::MutexGuard;
 
@@ -25,7 +25,7 @@ use super::ctx::Ctx;
 use super::deploy::refused;
 use super::html::{esc, form, page, redirect, submit};
 use super::restore::owner_gate;
-use super::servers::{authorize_command, key_files, passphrase_file};
+use super::servers::authorize_command;
 use super::state::AppState;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,7 +66,7 @@ fn classify<T>(r: Option<Result<T, RuntimeError>>) -> Verdict {
     }
 }
 
-async fn probe(rec: ServerRecord, key: PathBuf) -> Verdict {
+async fn probe(rec: ServerRecord, key: KeyFiles) -> Verdict {
     let docker = SshDocker::new(
         SshTarget {
             host: rec.host,
@@ -74,7 +74,7 @@ async fn probe(rec: ServerRecord, key: PathBuf) -> Verdict {
             user: rec.ssh_user,
             pinned_fingerprint: rec.host_key_fingerprint,
         },
-        key_files(key),
+        key,
     );
     classify(
         tokio::time::timeout(PROBE_TIMEOUT, docker.engine_version())
@@ -83,10 +83,19 @@ async fn probe(rec: ServerRecord, key: PathBuf) -> Verdict {
     )
 }
 
-async fn probe_all(servers: Vec<ServerRecord>, key: &std::path::Path) -> Vec<(String, Verdict)> {
+async fn probe_all(
+    st: &AppState,
+    servers: Vec<ServerRecord>,
+    key: &std::path::Path,
+) -> Vec<(String, Verdict)> {
     let tasks: Vec<_> = servers
         .into_iter()
-        .map(|r| (r.name.clone(), tokio::spawn(probe(r, key.to_path_buf()))))
+        .map(|r| {
+            (
+                r.name.clone(),
+                tokio::spawn(probe(r, st.key_files(key.to_path_buf()))),
+            )
+        })
         .collect();
     let mut out = Vec::with_capacity(tasks.len());
     for (name, task) in tasks {
@@ -259,7 +268,7 @@ pub async fn create_post(
     };
     let count = affected(&st).await.map_or(0, |v| v.len());
     let active = st.cfg.ssh_key_path.clone();
-    let pass = passphrase_file();
+    let pass = st.cfg.ssh_key_passphrase_file.clone();
     let made =
         tokio::task::spawn_blocking(move || qalaa_ssh::create_staged_key(&active, pass.as_deref()))
             .await
@@ -326,7 +335,7 @@ pub async fn test_post(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     let Some(servers) = affected(&st).await else {
         return internal(cx.locale, "servers for key rotation not read");
     };
-    let results = probe_all(servers, &qalaa_ssh::staged_path(&st.cfg.ssh_key_path)).await;
+    let results = probe_all(&st, servers, &qalaa_ssh::staged_path(&st.cfg.ssh_key_path)).await;
     audit(
         &st,
         who(a),
@@ -377,7 +386,7 @@ pub async fn switch_post(
         return internal(cx.locale, "servers for key rotation not read");
     };
     // Tested again now, under the lock: an earlier test says nothing about this moment.
-    let results = probe_all(servers, &qalaa_ssh::staged_path(&st.cfg.ssh_key_path)).await;
+    let results = probe_all(&st, servers, &qalaa_ssh::staged_path(&st.cfg.ssh_key_path)).await;
     let ok = accepted(&results);
     let all_ok = ok == results.len();
     let forced = f.force == "yes" && !all_ok;

@@ -27,7 +27,6 @@ use super::approvals::{self, Verdict};
 use super::common::audit;
 use super::deploy::{Job, run_job};
 use super::outgoing;
-use super::servers::docker_of;
 use super::state::AppState;
 
 const IDLE_POLL: Duration = Duration::from_secs(5);
@@ -67,7 +66,7 @@ async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
             Ok(None) => {
                 drop(permit);
                 tokio::select! {
-                    () = st.build_wake.notified() => {}
+                    () = st.wake.build.notified() => {}
                     () = tokio::time::sleep(IDLE_POLL) => {}
                 }
             }
@@ -93,7 +92,7 @@ pub(super) async fn run_build(st: &AppState, row: BuildRow, slot: OwnedSemaphore
     let look = builds::next_plan_look(&st.pool).await;
     let (finish_code, outcome) = match prepare(st, &row).await {
         Ok((plan, app, server, cfg)) => {
-            let docker = docker_of(&server);
+            let docker = st.docker(&server);
             let deployer = AutoDeploy {
                 st,
                 app_id: app.id,

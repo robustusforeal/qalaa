@@ -5,8 +5,8 @@
 //! security check keeps an in-process guard (it only reads, so a repeat would be harmless).
 //! Qalaa runs as one instance, so the tick lives in-process like the backup scheduler.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use qalaa_core::audit::Outcome;
@@ -24,7 +24,6 @@ use uuid::Uuid;
 use super::actions;
 use super::common::audit;
 use super::monitor_worker::check_rules;
-use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::clock::now_secs;
 
@@ -78,7 +77,7 @@ async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     loop {
         tick(&st, &slots, &mut tried).await;
         tokio::select! {
-            () = st.ops_wake.notified() => {}
+            () = st.wake.ops.notified() => {}
             () = tokio::time::sleep(TICK) => {}
         }
     }
@@ -104,7 +103,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>, tried: &mut Ha
                 st.tasks.clone().job("app job", async move {
                     run_job(&st, run).await;
                     drop(permit);
-                    st.ops_wake.notify_one();
+                    st.wake.ops.notify_one();
                 });
             }
             Ok(None) => break,
@@ -265,7 +264,7 @@ async fn execute(st: &AppState, run: &Claimed) -> (Option<i32>, String, Option<&
             return (None, String::new(), Some("no_server"));
         }
     };
-    match docker_of(&server).run_job(container, &run.command).await {
+    match st.docker(&server).run_job(container, &run.command).await {
         Ok(r) => (
             r.exit_code.map(|c| i32::try_from(c).unwrap_or(i32::MAX)),
             r.output,
@@ -334,7 +333,7 @@ async fn cleanup_steps(
 ) -> (CleanupOutcome, Analysis, Option<&'static str>) {
     let mut out = CleanupOutcome::default();
     let mut plan = Analysis::default();
-    let docker = docker_of(server);
+    let docker = st.docker(server);
     let text = match docker.cleanup_inventory().await {
         Ok(t) => t,
         Err(e) => {
@@ -480,29 +479,6 @@ pub(super) async fn run_cleanup(
 
 // ---- security checks -------------------------------------------------------
 
-static CHECKING: LazyLock<Mutex<HashSet<Uuid>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-
-/// Held while a server is being checked; the next check of the same server is refused.
-struct Checking(Uuid);
-
-impl Checking {
-    fn take(id: Uuid) -> Option<Self> {
-        let mut set = CHECKING.lock().unwrap_or_else(PoisonError::into_inner);
-        // Not `then_some`: that would build the guard when the insert fails, and its
-        // `Drop` would remove the entry of the check that is really running.
-        if set.insert(id) { Some(Self(id)) } else { None }
-    }
-}
-
-impl Drop for Checking {
-    fn drop(&mut self) {
-        CHECKING
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
-    }
-}
-
 /// What the alert rules read: 1 for a passing check, 0 for a warning. The warning is sent
 /// at every check, not only when it begins: a rule with a duration needs the value again to
 /// see that it lasted, and an alert already firing is not sent twice (the rule engine
@@ -534,11 +510,11 @@ pub(super) async fn check_security(
     server: &ServerRecord,
     by: Option<(Uuid, Role)>,
 ) -> Result<Vec<Check>, &'static str> {
-    let Some(_guard) = Checking::take(server.id) else {
+    let Some(_guard) = st.checking.take(server.id) else {
         return Err("security.error.busy");
     };
     let resource = format!("server:{}", server.id);
-    let out = match docker_of(server).security_output().await {
+    let out = match st.docker(server).security_output().await {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!("security checks of {} did not run: {e}", server.name);
@@ -711,15 +687,5 @@ mod tests {
         })
         .await;
         assert!(never.is_err());
-    }
-
-    #[test]
-    fn a_server_is_not_checked_twice_at_once() {
-        let id = Uuid::from_u128(0xfeed);
-        let first = Checking::take(id);
-        assert!(first.is_some());
-        assert!(Checking::take(id).is_none());
-        drop(first);
-        assert!(Checking::take(id).is_some());
     }
 }

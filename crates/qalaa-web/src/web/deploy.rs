@@ -35,8 +35,6 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, app_done, page, redirect};
 use super::rollout::{self, Share};
-use super::scan;
-use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::i18n::Locale;
 
@@ -155,7 +153,7 @@ pub async fn deploy_post(
         Ok(Verdict::Pending(request)) => {
             // The Owner who asked for the override keeps it for the approved deploy.
             if scan_override {
-                scan::arm_override(request, a.info.user_id);
+                st.scan_overrides.arm(request, a.info.user_id);
             }
             return app_done(id, "approval_requested");
         }
@@ -176,7 +174,7 @@ pub async fn deploy_post(
             )
             .await;
             if scan_override {
-                scan::arm_override(dep, a.info.user_id);
+                st.scan_overrides.arm(dep, a.info.user_id);
             }
             let job = Job {
                 app,
@@ -355,7 +353,7 @@ async fn scan_plan(
     job: &Job,
     hold: bool,
 ) -> Result<(Option<ScanPlan>, Option<Uuid>), sqlx::Error> {
-    let override_by = scan::take_override(job.dep);
+    let override_by = st.scan_overrides.take(job.dep);
     let mut policy = scan_store::get_policy(&st.pool, job.app.id).await?;
     if policy.mode == Mode::Off {
         return Ok((None, override_by));
@@ -525,7 +523,7 @@ async fn settle_one(st: &AppState, row: &Interrupted) {
         }
     };
     let _one_at_a_time = st.proxy_locks.lock(row.server).await;
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     let done = tokio::time::timeout(PROXY_TIMEOUT, reconcile::settle(&st.pool, &docker, row)).await;
     match done {
         Ok(Ok(())) => {
@@ -737,7 +735,7 @@ async fn execute(
         old_container: app.current_container.clone().filter(|_| share.is_none()),
         scan,
     };
-    let docker = docker_of(&job.server);
+    let docker = st.docker(&job.server);
     let switch = ProxySwitch {
         st,
         job,

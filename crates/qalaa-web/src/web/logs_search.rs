@@ -20,7 +20,6 @@ use qalaa_core::logsearch::{self, Hit, MAX_APPS, PER_APP_LINES, Window};
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_ssh::valid_container;
 use serde::Deserialize;
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -28,13 +27,11 @@ use super::actions;
 use super::common::{audit, authorize, internal, nav, who};
 use super::ctx::{Authed, Ctx};
 use super::html::{alert, esc, hidden, page};
-use super::servers::docker_of;
 use super::state::AppState;
 
 /// Searches running at once, over all users. More get a 429, so searches cannot pile up SSH
 /// connections to the servers.
-const MAX_SEARCHES: usize = 2;
-static SLOTS: Semaphore = Semaphore::const_new(MAX_SEARCHES);
+pub(super) const MAX_SEARCHES: usize = 2;
 /// The whole search ends after this long; apps not answered by then count as unread.
 const TOTAL: Duration = Duration::from_secs(45);
 /// The audit write may wait this long; after that the result is shown and the miss is logged.
@@ -77,6 +74,7 @@ struct Found {
 
 /// Reads and matches every target. Dropping this future aborts the SSH reads.
 async fn search(
+    st: &AppState,
     servers: &[ServerRecord],
     targets: Vec<AppRecord>,
     text: &str,
@@ -101,8 +99,9 @@ async fn search(
     let mut truncated = 0;
     for (app, container, server) in readable.into_iter().take(MAX_APPS) {
         let needle = text.to_owned();
+        let docker = st.docker(&server);
         set.spawn(async move {
-            let logs = docker_of(&server)
+            let logs = docker
                 .container_logs_since(&container, window.secs(), PER_APP_LINES)
                 .await
                 .map_err(|e| {
@@ -310,10 +309,10 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
         .filter(|x| app.is_none_or(|id| x.id == id) && server.is_none_or(|id| x.server_id == id))
         .cloned()
         .collect();
-    let Ok(slot) = SLOTS.try_acquire() else {
+    let Ok(slot) = st.log_search_slots.try_acquire() else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many searches").into_response();
     };
-    let mut found = search(&servers, targets, &text, window).await;
+    let mut found = search(&st, &servers, targets, &text, window).await;
     let matches = found.hits.len();
     let (shown_hits, more) = logsearch::merge(std::mem::take(&mut found.hits));
     let audited = tokio::time::timeout(

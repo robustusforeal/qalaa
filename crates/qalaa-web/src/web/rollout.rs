@@ -27,7 +27,6 @@ use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::deploy::{Job, UNRESTORED, apply_routes, reapply, reapply_confirmed, refused};
 use super::html::{app_done, esc, form, submit, submit_danger};
-use super::servers::docker_of;
 use super::state::AppState;
 
 /// The shares offered on the page.
@@ -217,7 +216,7 @@ async fn admit<'a>(
 
 async fn server_docker(st: &AppState, cx: &Ctx, app: &AppRecord) -> Result<SshDocker, Response> {
     match store::get_server(&st.pool, app.server_id).await {
-        Ok(Some(s)) => Ok(docker_of(&s)),
+        Ok(Some(s)) => Ok(st.docker(&s)),
         Ok(None) => Err(not_found(cx.locale)),
         Err(e) => Err(internal(cx.locale, format_args!("get server failed: {e}"))),
     }

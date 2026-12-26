@@ -27,7 +27,6 @@ use super::backup_worker::{prepare, server_of};
 use super::common::audit;
 use super::databases;
 use super::deploy::{self, Job};
-use super::servers::docker_of;
 use super::state::AppState;
 
 const HEALTH_POLL: Duration = Duration::from_secs(2);
@@ -467,7 +466,7 @@ async fn restore_data(st: &AppState, rec: &Recovery, s: &Step) -> Result<Done, F
         app_container: None,
     };
     let res = job::run_restore(
-        &docker_of(&server),
+        &st.docker(&server),
         &objects,
         &st.vault,
         &StoredBackup {
@@ -519,7 +518,7 @@ async fn check_health(
         path: h.path,
         expect: h.expect,
     };
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(h.timeout_secs.into());
     loop {
         let last = match docker.health(container, &target).await {
@@ -548,7 +547,7 @@ async fn switch_domains(
     let container = container.ok_or_else(|| fail("internal", "no container to route to"))?;
     let resource = format!("app:{}", app.id);
     let applied =
-        deploy::apply_routes_recorded(st, &docker_of(&server), app.id, server.id, container).await;
+        deploy::apply_routes_recorded(st, &st.docker(&server), app.id, server.id, container).await;
     let (outcome, result) = match &applied {
         Ok(a) => (Outcome::Success, a.clone()),
         Err((label, _)) => (Outcome::Failure, (*label).to_owned()),
@@ -637,7 +636,7 @@ async fn switch_move(
         Err(e) => return Err(internal("the app could not be moved", &e)),
     }
     let applied =
-        deploy::apply_routes_recorded(st, &docker_of(&server), app.id, server.id, container).await;
+        deploy::apply_routes_recorded(st, &st.docker(&server), app.id, server.id, container).await;
     let (outcome, result) = match &applied {
         Ok(a) => (Outcome::Success, a.clone()),
         Err((label, _)) => (Outcome::Failure, (*label).to_owned()),
@@ -678,7 +677,7 @@ async fn stop_old(st: &AppState, rec: &Recovery, old: Option<&str>) -> Result<Do
         return Ok(Done::Skipped("no_container"));
     };
     let from = server_of(st, rec.from_server_id).await?;
-    docker_of(&from)
+    st.docker(&from)
         .stop(old)
         .await
         .map_err(|e| fail("stop_failed", e.to_string()))?;

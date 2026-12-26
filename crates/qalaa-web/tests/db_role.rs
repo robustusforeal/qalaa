@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::{apps, db, secret::Secret};
-use qalaa_web::web::{AppState, Config, app, load_appearance};
+use qalaa_web::web::{AppState, Config, app};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -38,13 +38,13 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
         .expect("the role signs in");
 
     // What the panel does at start, and a page that reads the database.
-    load_appearance(&restricted).await.expect("appearance");
     apps::fail_interrupted(&restricted)
         .await
         .expect("stale deploys");
     let vault =
         SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap();
     let state = AppState::new(restricted.clone(), vault, Config::default());
+    state.load_appearance().await.expect("appearance");
     let page = app(state)
         .oneshot(Request::get("/login").body(Body::empty()).unwrap())
         .await

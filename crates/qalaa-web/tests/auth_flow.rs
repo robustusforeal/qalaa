@@ -1841,6 +1841,22 @@ struct Provider {
     groups: std::sync::Mutex<Vec<String>>,
 }
 
+impl qalaa_web::web::ProviderHttp for Provider {
+    fn get<'a>(&'a self, url: &'a str, _max: usize) -> qalaa_web::web::Answer<'a> {
+        Box::pin(async move { Ok(self.answer(url)) })
+    }
+
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        _form: &'a [(&'a str, &'a str)],
+        _basic: Option<(&'a str, &'a str)>,
+        _max: usize,
+    ) -> qalaa_web::web::Answer<'a> {
+        Box::pin(async move { Ok(self.answer(url)) })
+    }
+}
+
 impl Provider {
     fn new() -> Self {
         let rng = SystemRandom::new();
@@ -1898,8 +1914,7 @@ fn query_value(url: &str, name: &str) -> String {
 async fn a_company_sign_in_runs_from_callback_to_session() {
     let mut e = env().await;
     let provider = std::sync::Arc::new(Provider::new());
-    let p = provider.clone();
-    e.state.oidc_fake = Some(std::sync::Arc::new(move |url: &str| Some(p.answer(url))));
+    e.state.provider = provider.clone();
     let settings = SettingsInput {
         enabled: true,
         issuer: ISSUER.to_owned(),
@@ -1997,8 +2012,7 @@ async fn a_company_sign_in_runs_from_callback_to_session() {
 async fn company_sign_in_keeps_the_role_in_step_only_when_asked() {
     let mut e = env().await;
     let provider = std::sync::Arc::new(Provider::new());
-    let p = provider.clone();
-    e.state.oidc_fake = Some(std::sync::Arc::new(move |url: &str| Some(p.answer(url))));
+    e.state.provider = provider.clone();
     let mut settings = SettingsInput {
         enabled: true,
         issuer: ISSUER.to_owned(),

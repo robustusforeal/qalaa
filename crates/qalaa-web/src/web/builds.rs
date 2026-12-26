@@ -35,7 +35,6 @@ use super::html::{
     alert, anchored, empty_section, esc, field, form, form_l, hidden, latest_note, page, redirect,
     submit, submit_quiet, textarea, time,
 };
-use super::servers::docker_of;
 use super::state::AppState;
 
 const LIST: i64 = 20;
@@ -910,13 +909,14 @@ pub async fn detect_post(
             return refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "builds.plan.failed");
         }
     };
-    let Some(slot) = st.try_preview(server_id) else {
+    let Some(slot) = st.detecting.take(server_id) else {
         return refused(&cx, StatusCode::CONFLICT, "builds.plan.busy");
     };
     // Its own task, so a closed browser tab does not free the slot while the builder works.
+    let docker = st.docker(&server);
     let look = tokio::spawn(async move {
         let _slot = slot;
-        docker_of(&server).detect_source(&plan).await
+        docker.detect_source(&plan).await
     });
     let out = match look.await {
         Ok(Ok(out)) => out,
@@ -1025,7 +1025,7 @@ pub async fn run_post(
                 serde_json::json!({ "build": build, "commit": sha.as_str() }),
             )
             .await;
-            st.build_wake.notify_one();
+            st.wake.build.notify_one();
             redirect(&format!("/apps/{id}/builds"))
         }
         Ok(Enqueued::Replay(_)) => redirect(&format!("/apps/{id}/builds")),

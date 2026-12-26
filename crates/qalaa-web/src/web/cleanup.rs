@@ -32,7 +32,6 @@ use super::html::{
 };
 use super::monitoring::utc_text;
 use super::ops_worker::run_cleanup;
-use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::clock::now_secs;
 
@@ -262,7 +261,7 @@ pub async fn get(
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageServers);
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     let inv = match tokio::time::timeout(INVENTORY_LIMIT, docker.cleanup_inventory()).await {
         Ok(Ok(out)) => Some(cleanup::parse_inventory(&out)),
         Ok(Err(e)) => {

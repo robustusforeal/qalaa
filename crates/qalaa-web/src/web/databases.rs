@@ -36,7 +36,6 @@ use super::html::{
     alert, empty_state, err_if, esc, field, field_err, form, form_l, page, redirect, submit,
     submit_danger,
 };
-use super::servers::docker_of;
 use super::state::AppState;
 use qalaa_core::backups::keep_records;
 use qalaa_core::clock::now_secs;
@@ -396,7 +395,7 @@ struct Failed {
 
 /// The result is the creation's own, whether or not its status could be stored.
 async fn run_create(st: AppState, job: CreateJob) -> Result<(), Failed> {
-    let docker = docker_of(&job.server);
+    let docker = st.docker(&job.server);
     let res = create_flow(&docker, &job).await;
     let (status, code, detail) = match &res {
         Ok(()) => (Status::Running, None, None),
@@ -570,7 +569,7 @@ pub async fn backup_post(
                 }),
             )
             .await;
-            st.backup_wake.notify_one();
+            st.wake.backup.notify_one();
             redirect("/databases")
         }
         Ok(false) => error_page(&cx, StatusCode::CONFLICT, "backups.invalid.duplicate"),
@@ -694,7 +693,7 @@ pub async fn delete_post(
             return internal(cx.locale, format_args!("get server failed: {e}"));
         }
     };
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     let gone = remove_on_server(&docker, &d.name, remove_volume).await;
     let detail = serde_json::json!({
         "name": d.name, "engine": d.engine.as_str(), "volume_removed": remove_volume && gone.is_ok(),

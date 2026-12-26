@@ -31,7 +31,6 @@ use super::html::{
     alert, app_done, done_note, empty_state, err_if, esc, field, field_err, form, hidden,
     latest_note, page, redirect, submit, textarea, time,
 };
-use super::servers::docker_of;
 use super::state::AppState;
 
 const HISTORY: i64 = 10;
@@ -502,7 +501,7 @@ pub async fn new_post(
             let Some(server) = servers.iter().find(|s| s.id == v.server) else {
                 return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server").await;
             };
-            match docker_of(server).resolve_digest(&v.repo, tpl.tag).await {
+            match st.docker(server).resolve_digest(&v.repo, tpl.tag).await {
                 Ok(d) => (d, Some(tpl.tag)),
                 Err(e) => {
                     tracing::warn!("digest of {}:{} not resolved: {e}", tpl.repo, tpl.tag);
