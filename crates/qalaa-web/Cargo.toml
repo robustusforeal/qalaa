@@ -17,7 +17,7 @@ ssr = [
   "leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr",
   "dep:leptos_axum", "dep:any_spawner", "dep:axum", "dep:tokio", "dep:sqlx", "dep:tracing-subscriber", "dep:tracing",
   "qalaa-core/db", "dep:serde_urlencoded", "dep:serde_json", "dep:uuid", "dep:qalaa-ssh",
-  "dep:lettre", "dep:reqwest", "dep:futures-util", "dep:qrcode",
+  "dep:lettre", "dep:hyper", "dep:hyper-util", "dep:reqwest", "dep:futures-util", "dep:qrcode",
 ]
 
 [dependencies]
@@ -47,6 +47,10 @@ lettre = { version = "0.11.25", default-features = false, features = ["builder",
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
 
 futures-util = { version = "0.3", default-features = false, optional = true }
+
+# The panel's own serve loop: axum::serve has no header read timeout.
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio", "service"], optional = true }
 
 # Server-side QR for 2FA enrolment, SVG output only.
 qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }

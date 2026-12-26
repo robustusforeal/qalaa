@@ -7,7 +7,6 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
-use qalaa_core::auth::password;
 use qalaa_core::auth::ratelimit::{Acquire, bucket};
 use qalaa_core::auth::token::hash_token;
 use qalaa_core::auth::{normalize_username, totp};
@@ -23,6 +22,7 @@ use super::common::{
     who, with_cookies,
 };
 use super::ctx::Ctx;
+use super::hashing;
 use super::html::{
     alert, err_if, esc, field, field_err, form, page, redirect, required_note, submit,
 };
@@ -294,7 +294,7 @@ pub async fn setup_post(
             Some("password.mismatch"),
         );
     }
-    let Ok(phc) = password::hash(&f.password) else {
+    let Ok(phc) = hashing::hash(&f.password).await else {
         return setup_page(
             &cx,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -448,7 +448,7 @@ pub async fn recover_post(
             if st.account_limiter.try_acquire(&uk, Instant::now()) != Acquire::Allowed {
                 return recover_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
             }
-            if !password::verify(&f.password, &hash) {
+            if !hashing::verify(&f.password, &hash).await {
                 audit(
                     &st,
                     None,
@@ -566,9 +566,9 @@ pub async fn login_post(
     // A disabled account fails exactly like a wrong password, after the same hashing work.
     let disabled = user.as_ref().is_some_and(|u| u.disabled);
     let ok = match &user {
-        Some(u) => password::verify(&f.password, &u.password_hash) && !u.disabled,
+        Some(u) => hashing::verify(&f.password, &u.password_hash).await && !u.disabled,
         None => {
-            password::verify_dummy(&f.password);
+            hashing::verify_dummy(&f.password).await;
             false
         }
     };

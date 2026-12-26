@@ -67,6 +67,10 @@ Rotate when the key may have been seen by someone it should not. The panel must 
 6. Keep the old key listed until the last backup made before the rotation has expired. A backup is readable only while the key it was sealed with is the current key or is listed in `QALAA_SECRET_KEY_OLD`. After that, remove it.
 
 Rotation does not cover the SSH keys of the managed servers: the private keys stored in the panel are re-sealed, but the public keys on the servers stay as they are. Replace those separately (see issue 156).
+## Connection limits
+
+The panel keeps at most 1024 HTTP connections open; more wait in the listen queue. A client has 30 seconds to send the request headers (also the longest an idle connection is kept) and 5 minutes to send the body. These limits are fixed.
+
 ## Health check
 
 `GET /healthz` needs no cookie and sets none. It answers `200` with `{"status":"ok"}` when a trivial database query works, and `503` with `{"status":"unavailable"}` otherwise. It shows no version and no host name.

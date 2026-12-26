@@ -299,8 +299,8 @@ impl SshDocker {
         let mut code = None;
         while let Some(msg) = channel.wait().await {
             match msg {
-                ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
+                ChannelMsg::Data { data } => keep(&mut out, &data, EXEC_KEEP),
+                ChannelMsg::ExtendedData { data, .. } => keep(&mut err, &data, EXEC_KEEP),
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 _ => {}
             }
@@ -404,6 +404,16 @@ struct StreamOut {
     stderr: String,
     /// The receiver of the stdout went away, so the command was cut off.
     sink_closed: bool,
+}
+
+/// How much of stdout, and of stderr, a command held in memory may keep. Far above any
+/// real answer; it only stops a server from filling the panel's memory.
+const EXEC_KEEP: usize = 16 * 1024 * 1024;
+
+/// Appends what still fits under `max` and drops the rest.
+fn keep(buf: &mut Vec<u8>, data: &[u8], max: usize) {
+    let room = max.saturating_sub(buf.len());
+    buf.extend_from_slice(&data[..data.len().min(room)]);
 }
 
 /// How much stdout (without a sink) and stderr a streamed command may keep.
@@ -578,5 +588,17 @@ mod tests {
             h.check_server_key(&offered(1)).await,
             Err(HandlerError::Host(HostKeyError::NotPinned))
         ));
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    #[test]
+    fn output_stops_at_the_cap() {
+        let mut buf = Vec::new();
+        super::keep(&mut buf, b"abcd", 6);
+        super::keep(&mut buf, b"efgh", 6);
+        super::keep(&mut buf, b"ij", 6);
+        assert_eq!(buf, b"abcdef");
     }
 }

@@ -17,7 +17,6 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use qalaa_core::audit::Outcome;
-use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::Locale;
 use qalaa_core::i18n::t;
@@ -32,6 +31,7 @@ use super::actions;
 use super::auth::{check_second_factor, ip_key, refund, reserve};
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::{Authed, Ctx, origin_ok};
+use super::hashing;
 use super::html::{alert, esc, field, form, hidden, page, redirect, submit, time};
 use super::monitoring::utc_text;
 use super::servers::docker_of;
@@ -166,7 +166,7 @@ async fn password_ok(st: &AppState, user: Uuid, given: &str) -> Result<bool, ()>
         .await
         .map_err(|e| tracing::error!("re-authentication lookup failed: {e}"))?
         .ok_or(())?;
-    Ok(password::verify(given, &u.password_hash))
+    Ok(hashing::verify(given, &u.password_hash).await)
 }
 
 pub async fn reauth_post(

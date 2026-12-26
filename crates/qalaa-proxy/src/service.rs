@@ -2,9 +2,11 @@
 //! The routing rules live in `router`; this file only turns a decision into a response.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use pingora::apps::HttpServerOptions;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::prelude::*;
 use pingora::server::configuration::ServerConf;
@@ -383,6 +385,12 @@ pub fn run(
     );
     let mut tls = pingora::listeners::tls::TlsSettings::with_callbacks(Box::new(certs))?;
     tls.enable_h2();
+    // HTTP/1 has pingora's 60 s read and keep-alive timeouts; HTTP/2 has none until set.
+    if let Some(app) = https.app_logic_mut() {
+        let mut options = HttpServerOptions::default();
+        options.h2_idle_timeout = Some(Duration::from_secs(60));
+        app.server_options = Some(options);
+    }
     https.add_tls_with_settings(&settings.https, None, tls);
 
     server.add_service(http);
