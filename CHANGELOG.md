@@ -4,13 +4,14 @@ What changed for people who run Qalaa. Read **Before you upgrade** for every ver
 
 ## [Unreleased]
 
-The version in `Cargo.toml` is `0.1.0-alpha.2`; it is not tagged yet.
+## [0.1.0-alpha.2] - 2026-12-26
 
 ### Before you upgrade
 
 - Back up the database. New migrations run at start and only move forward.
+- Every user signs in again once after the upgrade.
 - Run one panel per database. A second panel on the same database now refuses to start.
-- Update the proxy on each server (`scripts/proxy-update.sh`) before you use gradual rollout, rate limits or blocked addresses.
+- Update the proxy on each server (`scripts/proxy-update.sh`) to get the new limits, and before you use gradual rollout, rate limits or blocked addresses.
 - Boolean settings such as `QALAA_COOKIE_SECURE` are strict: a value other than `1`, `true`, `yes`, `0`, `false` or `no` stops start up.
 - Container images of `0.1.0-alpha.1` do not start. Use the images of the new version.
 
