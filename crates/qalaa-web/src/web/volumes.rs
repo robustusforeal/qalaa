@@ -236,10 +236,7 @@ pub async fn add_post(
             refused_add(&cx, StatusCode::CONFLICT, id, &f, "volumes.conflict.limit")
         }
         Ok(AddOutcome::NoApp) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("add volume failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("add volume failed: {e}")),
     }
 }
 
@@ -275,10 +272,7 @@ pub async fn remove_post(
             app_done(id, "volume_removed")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("remove volume failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("remove volume failed: {e}")),
     }
 }
 
@@ -336,8 +330,7 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(AppRecord, Vec<Volum
         Ok(Some(a)) => a,
         Ok(None) => return Err(not_found(cx.locale)),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return Err(internal(cx.locale));
+            return Err(internal(cx.locale, format_args!("get app failed: {e}")));
         }
     };
     // A managed database is deleted from the Databases page, not here.
@@ -345,8 +338,10 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(AppRecord, Vec<Volum
         Ok(false) => {}
         Ok(true) => return Err(not_found(cx.locale)),
         Err(e) => {
-            tracing::error!("database check failed: {e}");
-            return Err(internal(cx.locale));
+            return Err(internal(
+                cx.locale,
+                format_args!("database check failed: {e}"),
+            ));
         }
     }
     if let Some(r) = super::stacks::redirect_stack(st, cx.locale, id).await {
@@ -354,10 +349,10 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(AppRecord, Vec<Volum
     }
     match volumes_store::list(&st.pool, id).await {
         Ok(rows) => Ok((app, rows)),
-        Err(e) => {
-            tracing::error!("list volumes failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("list volumes failed: {e}"),
+        )),
     }
 }
 
@@ -424,24 +419,21 @@ pub async fn delete_post(
     let _lock = match volumes_store::lock_for_delete(&st.pool, id).await {
         Ok(tx) => tx,
         Err(e) => {
-            tracing::error!("delete app: lock failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("delete app: lock failed: {e}"));
         }
     };
     match blocked(&st, &app).await {
         Ok(Some(k)) => return page_with(StatusCode::CONFLICT, k),
         Ok(None) => {}
         Err(e) => {
-            tracing::error!("delete app: checks failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("delete app: checks failed: {e}"));
         }
     }
     let server = match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get server failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get server failed: {e}"));
         }
     };
     let delete_data = f.delete_data.is_some();
@@ -469,15 +461,19 @@ pub async fn delete_post(
     let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("monitoring: alerts not ended before a delete: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("monitoring: alerts not ended before a delete: {e}"),
+            );
         }
     };
     if f.drop_backups.is_none()
         && let Err(e) = keep_records(&mut *ending.tx, id).await
     {
-        tracing::error!("backup records not kept, so the app was not deleted: {e}");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("backup records not kept, so the app was not deleted: {e}"),
+        );
     }
     match volumes_store::delete_app(&mut *ending.tx, id, app.current_container.as_deref()).await {
         Ok(false) => {
@@ -494,8 +490,7 @@ pub async fn delete_post(
         }
         Ok(true) => {
             if let Err(e) = ending.commit(&st).await {
-                tracing::error!("delete not committed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("delete not committed: {e}"));
             }
             audit(
                 &st,
@@ -519,7 +514,7 @@ pub async fn delete_post(
                 detail,
             )
             .await;
-            internal(cx.locale)
+            internal(cx.locale, "volume action failed")
         }
     }
 }

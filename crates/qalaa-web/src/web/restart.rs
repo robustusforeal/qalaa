@@ -81,8 +81,7 @@ pub async fn restart_post(
         Ok(false) => {}
         Ok(true) => return super::html::redirect("/databases"),
         Err(e) => {
-            tracing::error!("database check failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("database check failed: {e}"));
         }
     }
     if let Some(r) = super::stacks::redirect_stack(&st, l, id).await {
@@ -91,8 +90,10 @@ pub async fn restart_post(
     let health = match health_store::get(&st.pool, id).await {
         Ok(Some(h)) => h,
         other => {
-            tracing::error!("health settings of app {id} unreadable: {other:?}");
-            return internal(l);
+            return internal(
+                l,
+                format_args!("health settings of app {id} unreadable: {other:?}"),
+            );
         }
     };
     // The lease has to outlast the stop wait, the restart command and the health wait.
@@ -104,8 +105,7 @@ pub async fn restart_post(
         }
         Ok(apps::RestartAdmit::NoApp) => return not_found(l),
         Err(e) => {
-            tracing::error!("restart admission failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("restart admission failed: {e}"));
         }
     }
     let resp = restart_admitted(&st, &cx, a, id, health).await;
@@ -134,8 +134,7 @@ async fn restart_admitted(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("restart: get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("restart: get app failed: {e}"));
         }
     };
     let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
@@ -145,8 +144,7 @@ async fn restart_admitted(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("restart: server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("restart: server lookup failed: {e}"));
         }
     };
     let timing = Timing {

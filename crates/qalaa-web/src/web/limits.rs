@@ -157,8 +157,7 @@ pub async fn set_post(
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     }
     match app_ops_store::set_limits(&st.pool, id, &limits).await {
@@ -175,10 +174,10 @@ pub async fn set_post(
             app_done(id, "limits_saved")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("saving limits of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving limits of app {id} failed: {e}"),
+        ),
     }
 }
 

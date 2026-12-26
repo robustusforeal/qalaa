@@ -267,10 +267,7 @@ async fn load_app(st: &AppState, cx: &Ctx, id: Uuid) -> Result<AppRecord, Respon
     match apps::get_app(&st.pool, id).await {
         Ok(Some(a)) => Ok(a),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get app failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get app failed: {e}"))),
     }
 }
 
@@ -325,10 +322,10 @@ pub async fn add_post(
         Ok(AddOutcome::TooMany) => {
             refused_add(&cx, StatusCode::CONFLICT, id, &f, "jobs.error.too_many")
         }
-        Err(e) => {
-            tracing::error!("adding a job to app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("adding a job to app {id} failed: {e}"),
+        ),
     }
 }
 
@@ -337,10 +334,7 @@ async fn load_job(st: &AppState, cx: &Ctx, app: Uuid, job: Uuid) -> Result<JobRo
     match jobs_store::get_job(&st.pool, job).await {
         Ok(Some(j)) if j.app_id == app => Ok(j),
         Ok(_) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get job failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get job failed: {e}"))),
     }
 }
 
@@ -372,10 +366,7 @@ pub async fn run_post(
             app_done(id, "job_queued")
         }
         Ok(false) => refused(&cx, StatusCode::CONFLICT, "jobs.error.busy"),
-        Err(e) => {
-            tracing::error!("queueing job {job} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("queueing job {job} failed: {e}")),
     }
 }
 
@@ -413,10 +404,7 @@ pub async fn toggle_post(
             app_done(id, "job_saved")
         }
         Ok(false) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, "jobs.invalid.cron"),
-        Err(e) => {
-            tracing::error!("switching job {job} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("switching job {job} failed: {e}")),
     }
 }
 
@@ -433,8 +421,7 @@ pub async fn delete_post(
     let found = match jobs_store::get_job(&st.pool, job).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("job not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("job not read: {e}"));
         }
     };
     let Some(found) = found.filter(|j| j.app_id == id) else {
@@ -458,10 +445,7 @@ pub async fn delete_post(
             app_done(id, "job_deleted")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("deleting job {job} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("deleting job {job} failed: {e}")),
     }
 }
 

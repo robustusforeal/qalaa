@@ -655,8 +655,7 @@ async fn render(
     let (cfg, rows, servers, builder_ids) = match loaded {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("build page of app {} failed: {e}", app.id);
-            return internal(l);
+            return internal(l, format_args!("build page of app {} failed: {e}", app.id));
         }
     };
     let builders: Vec<ServerRecord> = servers
@@ -719,10 +718,7 @@ async fn load_app(st: &AppState, cx: &Ctx, id: Uuid) -> Result<AppRecord, Respon
     match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => Ok(app),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get app failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get app failed: {e}"))),
     }
 }
 
@@ -764,8 +760,7 @@ pub async fn settings_post(
     ) {
         Ok((c, b)) => (c.is_some(), b),
         Err(e) => {
-            tracing::error!("load build settings failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("load build settings failed: {e}"));
         }
     };
     let v = match validate(&f, has_config, &builders) {
@@ -788,14 +783,14 @@ pub async fn settings_post(
         .as_deref()
         .map(|s| builds::seal_hook_secret(&st.vault, id, s))
     {
-        Some(Err(_)) => return internal(cx.locale),
+        Some(Err(e)) => return internal(cx.locale, format_args!("hook secret not sealed: {e}")),
         Some(Ok(b)) => Some(b),
         None => None,
     };
     let key_bytes = match &v.key {
         Key::Set(k) => match builds::seal_deploy_key(&st.vault, id, k) {
             Ok(b) => Some(b),
-            Err(_) => return internal(cx.locale),
+            Err(e) => return internal(cx.locale, format_args!("deploy key not sealed: {e}")),
         },
         Key::Keep | Key::Clear => None,
     };
@@ -850,10 +845,7 @@ pub async fn settings_post(
             redirect(&format!("/apps/{id}/builds"))
         }
         Ok(Saved::NoApp) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("save build settings failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("save build settings failed: {e}")),
     }
 }
 
@@ -876,16 +868,14 @@ pub async fn detect_post(
     let number = match builds::next_plan_look(&st.pool).await {
         Ok(n) => n,
         Err(e) => {
-            tracing::error!("preview not numbered: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("preview not numbered: {e}"));
         }
     };
     let cfg = match builds::get_config(&st.pool, id).await {
         Ok(Some(c)) => c,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("load build settings failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("load build settings failed: {e}"));
         }
     };
     let no_builder = || {
@@ -902,16 +892,14 @@ pub async fn detect_post(
         Ok(true) => {}
         Ok(false) => return no_builder(),
         Err(e) => {
-            tracing::error!("builder mark not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("builder mark not read: {e}"));
         }
     }
     let server = match store::get_server(&st.pool, server_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return no_builder(),
         Err(e) => {
-            tracing::error!("builder server not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("builder server not read: {e}"));
         }
     };
     // No commit is built, so the plan carries a placeholder id that is never fetched.
@@ -933,8 +921,7 @@ pub async fn detect_post(
     let out = match look.await {
         Ok(Ok(out)) => out,
         Err(e) => {
-            tracing::error!("detect for app {id} stopped: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("detect for app {id} stopped: {e}"));
         }
         Ok(Err(e)) => {
             tracing::warn!("detect for app {id} failed: {}", e.output);
@@ -973,8 +960,10 @@ pub async fn detect_post(
             // Not saved means the settings changed or a later look won: the page shows that.
             Ok(_) => {}
             Err(e) => {
-                tracing::error!("the detected plan was not saved: {e}");
-                return internal(cx.locale);
+                return internal(
+                    cx.locale,
+                    format_args!("the detected plan was not saved: {e}"),
+                );
             }
         }
     }
@@ -1020,8 +1009,7 @@ pub async fn run_post(
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("load build settings failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("load build settings failed: {e}"));
         }
     }
     let delivery = format!("manual-{key}");
@@ -1042,10 +1030,7 @@ pub async fn run_post(
         }
         Ok(Enqueued::Replay(_)) => redirect(&format!("/apps/{id}/builds")),
         Ok(Enqueued::Full) => refused(&cx, StatusCode::TOO_MANY_REQUESTS, "builds.queue_full"),
-        Err(e) => {
-            tracing::error!("enqueue failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("enqueue failed: {e}")),
     }
 }
 
@@ -1074,8 +1059,7 @@ pub async fn cancel_post(
         // Started or ended meanwhile: the page shows which.
         Ok(false) => {}
         Err(e) => {
-            tracing::error!("cancel build {build} failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("cancel build {build} failed: {e}"));
         }
     }
     redirect(&format!("/apps/{id}/builds"))

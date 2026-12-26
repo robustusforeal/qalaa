@@ -141,10 +141,10 @@ pub async fn set_post(
             app_done(id, "autorollback_saved")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("saving auto rollback of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving auto rollback of app {id} failed: {e}"),
+        ),
     }
 }
 

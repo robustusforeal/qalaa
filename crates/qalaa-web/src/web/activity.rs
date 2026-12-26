@@ -167,10 +167,7 @@ pub async fn get(
             &nav(&cx),
             &render(cx.locale, &rows, &f, a.info.role == Role::Owner),
         ),
-        Err(e) => {
-            tracing::error!("activity list failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("activity list failed: {e}")),
     }
 }
 
@@ -220,8 +217,7 @@ pub async fn csv_get(
     let rows = match activity::list(&st.pool, EXPORT_BATCH, &f).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::error!("activity export failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("activity export failed: {e}"));
         }
     };
     audit(

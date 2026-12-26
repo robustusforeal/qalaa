@@ -70,8 +70,7 @@ async fn render_list(
     ) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => {
-            tracing::error!("list projects failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list projects failed: {e}"));
         }
     };
     let counts: HashMap<Uuid, i64> = counts.into_iter().collect();
@@ -166,10 +165,7 @@ pub async fn create_post(
             let s = StatusCode::CONFLICT;
             render_list(&st, &cx, true, s, Some("projects.invalid.duplicate"), name).await
         }
-        Err(e) => {
-            tracing::error!("create project failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("create project failed: {e}")),
     }
 }
 
@@ -192,8 +188,7 @@ async fn render_detail(
         (Ok(Some(p)), Ok(e), Ok(m), Ok(a)) => (p, e, m, a),
         (Ok(None), ..) => return not_found(l),
         (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
-            tracing::error!("load project failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("load project failed: {e}"));
         }
     };
     let env_name: HashMap<Uuid, &str> = envs.iter().map(|e| (e.id, e.name.as_str())).collect();
@@ -399,10 +394,7 @@ pub async fn env_post(
             let s = StatusCode::CONFLICT;
             render_detail(&st, &cx, true, s, Some("projects.invalid.duplicate"), id).await
         }
-        Err(e) => {
-            tracing::error!("create environment failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("create environment failed: {e}")),
     }
 }
 
@@ -433,8 +425,7 @@ pub async fn assign_post(
         Ok(Some(e)) if e.project_id == id => {}
         Ok(_) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get environment failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get environment failed: {e}"));
         }
     }
     let comp = (!component.is_empty()).then_some(component);
@@ -456,10 +447,7 @@ pub async fn assign_post(
             render_detail(&st, &cx, true, s, Some("projects.invalid.twin_taken"), id).await
         }
         Ok(Assigned::NoApp | Assigned::NoEnvironment) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("assign app failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("assign app failed: {e}")),
     }
 }
 
@@ -497,15 +485,13 @@ pub async fn promote_post(
         (Ok(Some(s)), Ok(Some(p)), Ok(Some(t))) => (s, p, t),
         (Ok(_), Ok(_), Ok(_)) => return not_found(cx.locale),
         (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => {
-            tracing::error!("load promotion failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("load promotion failed: {e}"));
         }
     };
     let twin_row = match store_p::find_twin(&st.pool, target.id, &place.component).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::error!("find twin failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("find twin failed: {e}"));
         }
     };
     // A twin the user may not reach is the same as no twin: it is not named.
@@ -516,8 +502,7 @@ pub async fn promote_post(
             Ok(false) => {}
             Ok(true) => twin_row = None,
             Err(e) => {
-                tracing::error!("database check failed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("database check failed: {e}"));
             }
         }
     }
@@ -525,8 +510,7 @@ pub async fn promote_post(
         Ok(false) => {}
         Ok(true) => return refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
         Err(e) => {
-            tracing::error!("deployment check failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("deployment check failed: {e}"));
         }
     }
     let verdict = projects::check_promote(
@@ -553,8 +537,10 @@ pub async fn promote_post(
         return not_found(cx.locale);
     };
     let Ok(digest) = Digest::parse(&src.pinned_digest) else {
-        tracing::error!("saved digest of app {id} is not valid");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("saved digest of app {id} is not valid"),
+        );
     };
     let twin_id = twin_row.app_id;
     let resource = format!("app:{twin_id}");
@@ -563,14 +549,12 @@ pub async fn promote_post(
             Ok(Some(s)) => (app, s),
             Ok(None) => return not_found(cx.locale),
             Err(e) => {
-                tracing::error!("get server failed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("get server failed: {e}"));
             }
         },
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     };
     // The target environment's own approval and freeze rules apply to a promotion.
@@ -599,8 +583,7 @@ pub async fn promote_post(
             return redirect(&format!("/apps/{twin_id}"));
         }
         Err(e) => {
-            tracing::error!("deploy rules check failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("deploy rules check failed: {e}"));
         }
     }
     match apps::begin_deployment(&st.pool, twin_id, digest.as_str(), key, a.info.user_id).await {
@@ -642,9 +625,6 @@ pub async fn promote_post(
         Ok(Begin::Replay(_)) => redirect(&format!("/apps/{twin_id}")),
         Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
         Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
-        Err(e) => {
-            tracing::error!("begin promotion failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("begin promotion failed: {e}")),
     }
 }

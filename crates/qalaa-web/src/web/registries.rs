@@ -66,8 +66,7 @@ async fn render(
     let list = match builds::list_registries(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("list registries failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list registries failed: {e}"));
         }
     };
     let mut body = String::new();
@@ -222,10 +221,7 @@ pub async fn add_post(
             )
             .await
         }
-        Err(e) => {
-            tracing::error!("add registry failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("add registry failed: {e}")),
     }
 }
 
@@ -242,8 +238,7 @@ pub async fn delete_post(
     let registries = match builds::list_registries(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("registries not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("registries not read: {e}"));
         }
     };
     let Some(registry) = registries.into_iter().find(|r| r.id == id) else {
@@ -273,10 +268,7 @@ pub async fn delete_post(
             redirect("/registries")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("remove registry failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("remove registry failed: {e}")),
     }
 }
 

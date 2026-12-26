@@ -49,8 +49,7 @@ pub async fn get(
         Ok((Some(app), deploys, latest)) => (app, deploys, latest),
         Ok((None, ..)) => return not_found(l),
         Err(e) => {
-            tracing::error!("progress not read: {e}");
-            return internal(l);
+            return internal(l, format_args!("progress not read: {e}"));
         }
     };
     let row = |label: &str, state: String, at: &str| {

@@ -61,8 +61,10 @@ pub(super) async fn asked(
         return no("rollout.invalid");
     };
     let broken = |e: sqlx::Error| {
-        tracing::error!(app = %app.id, "rollout checks failed: {e}");
-        internal(cx.locale)
+        internal(
+            cx.locale,
+            format_args!("rollout checks of app {} failed: {e}", app.id),
+        )
     };
     if app.current_container.is_none() {
         return no("rollout.nothing_running");
@@ -209,10 +211,7 @@ async fn admit<'a>(
     match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => Ok((a, app)),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get app failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get app failed: {e}"))),
     }
 }
 
@@ -220,10 +219,7 @@ async fn server_docker(st: &AppState, cx: &Ctx, app: &AppRecord) -> Result<SshDo
     match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(s)) => Ok(docker_of(&s)),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get server failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get server failed: {e}"))),
     }
 }
 
@@ -269,16 +265,14 @@ pub async fn share_post(
         Ok(Some(r)) => r.percent,
         Ok(None) => return refused(&cx, StatusCode::CONFLICT, "rollout.gone"),
         Err(e) => {
-            tracing::error!("rollout unreadable: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("rollout unreadable: {e}"));
         }
     };
     match rollout_store::set_percent(&st.pool, id, percent).await {
         Ok(true) => {}
         Ok(false) => return refused(&cx, StatusCode::CONFLICT, "rollout.gone"),
         Err(e) => {
-            tracing::error!("rollout share not saved: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("rollout share not saved: {e}"));
         }
     }
     let done = reapply_confirmed(&st, &docker, app.server_id).await;
@@ -304,10 +298,10 @@ async fn claim(st: &AppState, cx: &Ctx, app: Uuid) -> Result<Rollout, Response> 
     match rollout_store::take(&st.pool, app).await {
         Ok(Some(r)) => Ok(r),
         Ok(None) => Err(refused(cx, StatusCode::CONFLICT, "rollout.gone")),
-        Err(e) => {
-            tracing::error!("rollout not claimed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("rollout not claimed: {e}"),
+        )),
     }
 }
 

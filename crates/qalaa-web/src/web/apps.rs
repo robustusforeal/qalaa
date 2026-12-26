@@ -59,8 +59,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
             v
         }
         Err(e) => {
-            tracing::error!("list databases and stacks failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list databases and stacks failed: {e}"));
         }
     };
     let list = match apps::list_apps(&st.pool).await {
@@ -454,10 +453,7 @@ pub async fn new_get(
             let room = free_room(&st.pool, &s, q.template.trim()).await;
             new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref(), &room)
         }
-        Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("list servers failed: {e}")),
     }
 }
 
@@ -473,8 +469,7 @@ pub async fn new_post(
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("list servers failed: {e}"));
         }
     };
     // The figures are read only when the form comes back, never on the way to a create.
@@ -501,8 +496,7 @@ pub async fn new_post(
                 Ok(false) => {}
                 Ok(true) => return again(StatusCode::CONFLICT, "apps.invalid.duplicate").await,
                 Err(e) => {
-                    tracing::error!("app name lookup failed: {e}");
-                    return internal(cx.locale);
+                    return internal(cx.locale, format_args!("app name lookup failed: {e}"));
                 }
             }
             let Some(server) = servers.iter().find(|s| s.id == v.server) else {
@@ -522,8 +516,7 @@ pub async fn new_post(
     };
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &v.env) else {
-        tracing::error!("sealing the app env failed");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("sealing the app env failed"));
     };
     let outcome = apps::create_app(
         &st.pool,
@@ -576,10 +569,7 @@ pub async fn new_post(
         Ok(CreateOutcome::NoServer) => {
             again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server").await
         }
-        Err(e) => {
-            tracing::error!("create app failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("create app failed: {e}")),
     }
 }
 
@@ -675,8 +665,7 @@ pub async fn detail_get(
         Ok(false) => {}
         Ok(true) => return redirect("/databases"),
         Err(e) => {
-            tracing::error!("database check failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("database check failed: {e}"));
         }
     }
     if let Some(r) = super::stacks::redirect_stack(&st, l, id).await {
@@ -686,15 +675,13 @@ pub async fn detail_get(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("get app failed: {e}"));
         }
     };
     let history = match apps::list_deployments(&st.pool, id, HISTORY).await {
         Ok(h) => h,
         Err(e) => {
-            tracing::error!("list deployments failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list deployments failed: {e}"));
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);

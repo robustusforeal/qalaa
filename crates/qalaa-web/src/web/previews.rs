@@ -503,10 +503,7 @@ pub async fn remove_post(
             redirect(&format!("/apps/{id}/previews"))
         }
         Ok(None) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("previews: load failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("previews: load failed: {e}")),
     }
 }
 
@@ -580,8 +577,10 @@ async fn render(
     ) {
         Ok((c, r)) => (c.unwrap_or_default(), r),
         Err(e) => {
-            tracing::error!("previews page of app {} failed: {e}", app.id);
-            return internal(l);
+            return internal(
+                l,
+                format_args!("previews page of app {} failed: {e}", app.id),
+            );
         }
     };
     let mut body = format!(
@@ -691,10 +690,7 @@ async fn load_app(st: &AppState, cx: &Ctx, id: Uuid) -> Result<AppRecord, Respon
     match apps::get_app(&st.pool, id).await {
         Ok(Some(app)) => Ok(app),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get app failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get app failed: {e}"))),
     }
 }
 
@@ -769,9 +765,6 @@ pub async fn settings_post(
             redirect(&format!("/apps/{id}/previews"))
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("save preview settings failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("save preview settings failed: {e}")),
     }
 }

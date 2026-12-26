@@ -95,10 +95,7 @@ pub(super) async fn redirect_managed(st: &AppState, l: Locale, id: Uuid) -> Opti
         Ok(None) => None,
         Ok(Some(Managed::Database)) => Some(redirect("/databases")),
         Ok(Some(Managed::Stack)) => Some(redirect(&format!("/stacks/{id}"))),
-        Err(e) => {
-            tracing::error!("managed app check failed: {e}");
-            Some(internal(l))
-        }
+        Err(e) => Some(internal(l, format_args!("managed app check failed: {e}"))),
     }
 }
 
@@ -128,16 +125,14 @@ pub async fn deploy_post(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     };
     let server = match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get server failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get server failed: {e}"));
         }
     };
     let share = match rollout::asked(&st, &cx, &app, &f.share, !f.sticky.is_empty()).await {
@@ -165,8 +160,7 @@ pub async fn deploy_post(
             return app_done(id, "approval_requested");
         }
         Err(e) => {
-            tracing::error!("deploy rules check failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("deploy rules check failed: {e}"));
         }
     }
     let begin = apps::begin_deployment(&st.pool, id, digest.as_str(), key, a.info.user_id).await;
@@ -200,10 +194,7 @@ pub async fn deploy_post(
         Ok(Begin::Replay(_)) => app_done(id, "deploy_queued"),
         Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
         Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
-        Err(e) => {
-            tracing::error!("begin deployment failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("begin deployment failed: {e}")),
     }
 }
 

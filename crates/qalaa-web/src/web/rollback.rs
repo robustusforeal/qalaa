@@ -113,23 +113,20 @@ pub async fn rollback_post(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     };
     let server = match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get server failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get server failed: {e}"));
         }
     };
     let targets = match apps::list_rollback_targets(&st.pool, id, apps::ROLLBACK_LOOKUP).await {
         Ok(t) => t,
         Err(e) => {
-            tracing::error!("list rollback targets failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("list rollback targets failed: {e}"));
         }
     };
     // The digest comes from the saved row, never from the request.
@@ -137,8 +134,10 @@ pub async fn rollback_post(
         return refused(&cx, StatusCode::CONFLICT, "rollback.invalid");
     };
     let Ok(digest) = Digest::parse(&row.digest) else {
-        tracing::error!("saved digest of deployment {target} is not valid");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("saved digest of deployment {target} is not valid"),
+        );
     };
     match apps::begin_rollback(&st.pool, id, digest.as_str(), key, a.info.user_id, target).await {
         Ok(Begin::Started(dep)) => {
@@ -167,9 +166,6 @@ pub async fn rollback_post(
         Ok(Begin::Replay(_)) => app_done(id, "rollback_queued"),
         Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
         Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
-        Err(e) => {
-            tracing::error!("begin rollback failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("begin rollback failed: {e}")),
     }
 }

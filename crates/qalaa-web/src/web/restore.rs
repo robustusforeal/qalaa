@@ -62,10 +62,10 @@ pub(super) async fn owner_gate<'a>(
                 Err(super::terminal::reauth_page(cx, next, None, StatusCode::OK))
             }
         },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("re-authentication age not read: {e}"),
+        )),
     }
 }
 
@@ -75,16 +75,20 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(BackupRow, Target), 
         Ok(Some(b)) if b.status == "succeeded" => b,
         Ok(_) => return Err(not_found(cx.locale)),
         Err(e) => {
-            tracing::error!("restore: backup not read: {e}");
-            return Err(internal(cx.locale));
+            return Err(internal(
+                cx.locale,
+                format_args!("restore: backup not read: {e}"),
+            ));
         }
     };
     let target = match backups::get_target(&st.pool, row.target_id).await {
         Ok(Some(t)) => t,
         Ok(None) => return Err(not_found(cx.locale)),
         Err(e) => {
-            tracing::error!("restore: target not read: {e}");
-            return Err(internal(cx.locale));
+            return Err(internal(
+                cx.locale,
+                format_args!("restore: target not read: {e}"),
+            ));
         }
     };
     Ok((row, target))
@@ -227,10 +231,7 @@ pub async fn confirm_post(
             redirect(&format!("/backups/restores/{restore}"))
         }
         Ok(None) => super::deploy::refused(&cx, StatusCode::CONFLICT, "restore.invalid.busy"),
-        Err(e) => {
-            tracing::error!("start restore: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("start restore: {e}")),
     }
 }
 
@@ -403,8 +404,7 @@ pub async fn status_get(
         Ok(Some(r)) => r,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("restore status: {e}");
-            return internal(l);
+            return internal(l, format_args!("restore status: {e}"));
         }
     };
     let running = r.status == "running";

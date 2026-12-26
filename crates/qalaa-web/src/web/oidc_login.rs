@@ -109,8 +109,7 @@ pub async fn start_get(
         Ok(Some(l)) => l,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("oidc settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not read: {e}"));
         }
     };
     // Each start costs a request to the provider, so starts are counted and never refunded.
@@ -142,11 +141,12 @@ pub async fn start_get(
         Ok(e) => e,
         Err(why) => return refuse(&st, &cx, why, None, StatusCode::BAD_GATEWAY).await,
     };
-    let Ok((flow, challenge)) = Flow::new(&uri, now_secs()) else {
-        return internal(cx.locale);
+    let (flow, challenge) = match Flow::new(&uri, now_secs()) {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("new failed: {e}")),
     };
     let Some(sealed) = flow.seal(&st.vault) else {
-        return internal(cx.locale);
+        return internal(cx.locale, "sign-in flow not sealed");
     };
     let query = serde_urlencoded::to_string([
         ("response_type", "code"),
@@ -158,8 +158,9 @@ pub async fn start_get(
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
     ]);
-    let Ok(query) = query else {
-        return internal(cx.locale);
+    let query = match query {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("query failed: {e}")),
     };
     let sep = if ep.authorization.contains('?') {
         '&'
@@ -300,8 +301,7 @@ pub async fn callback_get(
             return refuse(&st, &cx, "not_configured", None, StatusCode::UNAUTHORIZED).await;
         }
         Err(e) => {
-            tracing::error!("oidc settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not read: {e}"));
         }
     };
     let identity = match endpoints(&st, &login).await {
@@ -339,7 +339,7 @@ pub async fn callback_get(
                 )
                 .await;
             }
-            Err(()) => return internal(cx.locale),
+            Err(()) => return internal(cx.locale, "session not started after company sign-in"),
         };
     refund(&st, &ik, &uk);
     audit(

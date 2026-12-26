@@ -121,10 +121,10 @@ async fn gate<'a>(st: &AppState, cx: &'a Ctx, next: &str) -> Result<&'a Authed, 
             Err(Deny::NotOwner) => Err(forbidden(cx.locale)),
             Err(Deny::NeedReauth) => Err(reauth_page(cx, next, None, StatusCode::OK)),
         },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("re-authentication age not read: {e}"),
+        )),
     }
 }
 
@@ -142,10 +142,10 @@ pub(super) async fn not_just_confirmed(
             Err(Deny::NotOwner) => Some(forbidden(cx.locale)),
             Err(Deny::NeedReauth) => Some(reauth_page(cx, next, None, StatusCode::OK)),
         },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            Some(internal(cx.locale))
-        }
+        Err(e) => Some(internal(
+            cx.locale,
+            format_args!("re-authentication age not read: {e}"),
+        )),
     }
 }
 
@@ -202,8 +202,10 @@ pub async fn reauth_post(
                 Ok(true) => {}
                 Ok(false) => return redirect("/login"),
                 Err(e) => {
-                    tracing::error!("re-authentication not recorded: {e}");
-                    return internal(cx.locale);
+                    return internal(
+                        cx.locale,
+                        format_args!("re-authentication not recorded: {e}"),
+                    );
                 }
             }
             audit(
@@ -231,7 +233,7 @@ pub async fn reauth_post(
         }
         Err(()) => {
             refund(&st, &ik, &uk);
-            internal(cx.locale)
+            internal(cx.locale, "terminal identity check failed")
         }
     }
 }
@@ -261,8 +263,7 @@ pub async fn servers_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("terminal server list failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("terminal server list failed: {e}"));
         }
     };
     let mut body = format!(
@@ -293,7 +294,7 @@ pub async fn containers_get(
     let server = match server_of(&st, sid).await {
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
-        Err(()) => return internal(l),
+        Err(()) => return internal(l, "terminal: server not read"),
     };
     let names = tokio::time::timeout(LIST_LIMIT, docker_of(&server).running_containers()).await;
     let body = match names {
@@ -340,7 +341,7 @@ pub async fn terminal_get(
     match server_of(&st, sid).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(l),
-        Err(()) => return internal(l),
+        Err(()) => return internal(l, "terminal: server not read"),
     }
     let body = format!(
         "<p class=\"banner\" role=\"status\">{banner}</p>\
@@ -743,8 +744,7 @@ pub async fn sessions_get(
     let rows = match terminal::list(&st.pool, SESSIONS_PAGE, q.before).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::error!("terminal sessions not listed: {e}");
-            return internal(l);
+            return internal(l, format_args!("terminal sessions not listed: {e}"));
         }
     };
     let mut body = String::new();
@@ -826,8 +826,7 @@ pub async fn replay_get(
         Ok(Some(r)) if r.has_recording => r,
         Ok(_) => return not_found(l),
         Err(e) => {
-            tracing::error!("terminal session not read: {e}");
-            return internal(l);
+            return internal(l, format_args!("terminal session not read: {e}"));
         }
     };
     let truncated = if row.truncated {
@@ -893,7 +892,7 @@ pub async fn recording_delete_post(
                 serde_json::json!({}),
             )
             .await;
-            internal(cx.locale)
+            internal(cx.locale, "terminal recording not deleted")
         }
     }
 }
@@ -911,13 +910,14 @@ pub async fn cast_get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("terminal recording not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("terminal recording not read: {e}"));
         }
     };
     let Ok(cast) = terminal::open_recording(&st.vault, id, &sealed) else {
-        tracing::error!("terminal recording {id} could not be opened");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("terminal recording {id} could not be opened"),
+        );
     };
     audit(
         &st,

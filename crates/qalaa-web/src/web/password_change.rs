@@ -140,8 +140,10 @@ pub async fn post(
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
             refund(&st, &ik, &uk);
-            tracing::error!("password change lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("password change lookup failed: {e}"),
+            );
         }
     };
     // The code is only spent once the password is right.
@@ -167,7 +169,7 @@ pub async fn post(
         }
         Err(()) => {
             refund(&st, &ik, &uk); // a server fault is not a guess
-            return internal(cx.locale);
+            return internal(cx.locale, "current password not checked");
         }
     }
     match store::change_password(&st.pool, user.id, &user.password_hash, &phc, &a.id_hash).await {
@@ -196,8 +198,7 @@ pub async fn post(
         }
         Err(e) => {
             refund(&st, &ik, &uk); // a server fault is not a guess; the spent code stays spent
-            tracing::error!("password change failed: {e}");
-            internal(cx.locale)
+            internal(cx.locale, format_args!("password change failed: {e}"))
         }
     }
 }
@@ -346,8 +347,7 @@ pub async fn reset_post(
         }
         Err(e) => {
             st.ip_limiter.refund(&ik);
-            tracing::error!("password reset failed: {e}");
-            internal(l)
+            internal(l, format_args!("password reset failed: {e}"))
         }
     }
 }

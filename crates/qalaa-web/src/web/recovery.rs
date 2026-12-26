@@ -48,10 +48,10 @@ async fn server(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRecord, Respo
     match store::get_server(&st.pool, id).await {
         Ok(Some(s)) => Ok(s),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("recovery: server not read: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("recovery: server not read: {e}"),
+        )),
     }
 }
 
@@ -152,15 +152,16 @@ async fn form_inputs(
     cx: &Ctx,
     from: &ServerRecord,
 ) -> Result<(Vec<ServerRecord>, Vec<Recovery>), Response> {
-    let servers = store::list_server_records(&st.pool).await.map_err(|e| {
-        tracing::error!("recovery: servers not listed: {e}");
-        internal(cx.locale)
-    })?;
+    let servers = store::list_server_records(&st.pool)
+        .await
+        .map_err(|e| internal(cx.locale, format_args!("recovery: servers not listed: {e}")))?;
     let past = recovery_store::list_for_server(&st.pool, from.id, PAST_SHOWN)
         .await
         .map_err(|e| {
-            tracing::error!("recovery: past recoveries not listed: {e}");
-            internal(cx.locale)
+            internal(
+                cx.locale,
+                format_args!("recovery: past recoveries not listed: {e}"),
+            )
         })?;
     Ok((
         servers.into_iter().filter(|s| s.id != from.id).collect(),
@@ -396,7 +397,7 @@ pub async fn plan_post(
     };
     match plan_of(&st, from.id, point).await {
         Ok(plan) => plan_page(&cx, &from, &to, point, &plan),
-        Err(_) => internal(cx.locale),
+        Err(_) => internal(cx.locale, "recovery plan not built"),
     }
 }
 
@@ -465,7 +466,7 @@ pub async fn confirm_post(
     };
     let plan = match plan_of(&st, from.id, point).await {
         Ok(p) => p,
-        Err(_) => return internal(cx.locale),
+        Err(_) => return internal(cx.locale, "recovery plan not built"),
     };
     // The list the owner confirmed is the list that runs: if it changed, review it again.
     if plan.is_empty() || recovery::fingerprint(&plan) != f.plan {
@@ -507,10 +508,7 @@ pub async fn confirm_post(
             redirect(&format!("/recoveries/{run}"))
         }
         Ok(None) => refused(&cx, StatusCode::CONFLICT, "recover.invalid.busy"),
-        Err(e) => {
-            tracing::error!("recovery not started: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("recovery not started: {e}")),
     }
 }
 
@@ -570,8 +568,7 @@ pub async fn status_get(
         (Ok(Some(r)), Ok(s)) => (r, s),
         (Ok(None), _) => return not_found(l),
         (Err(e), _) | (_, Err(e)) => {
-            tracing::error!("recovery status: {e}");
-            return internal(l);
+            return internal(l, format_args!("recovery status: {e}"));
         }
     };
     let running = rec.status == "running";
@@ -601,8 +598,7 @@ pub async fn status_get(
     let held = match recovery_store::held_targets(&st.pool, id).await {
         Ok(h) => h,
         Err(e) => {
-            tracing::error!("recovery status: {e}");
-            return internal(l);
+            return internal(l, format_args!("recovery status: {e}"));
         }
     };
     if !held.is_empty() {

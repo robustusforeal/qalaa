@@ -359,10 +359,10 @@ pub async fn policy_post(
             app_done(id, "approval_policy_saved")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("saving deploy rules of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving deploy rules of app {id} failed: {e}"),
+        ),
     }
 }
 
@@ -388,8 +388,7 @@ pub async fn approve_post(
     let frozen = match frozen_now(&st, id).await {
         Ok(f) => f,
         Err(e) => {
-            tracing::error!("deploy rules of app {id} unreadable: {e}");
-            return internal(l);
+            return internal(l, format_args!("deploy rules of app {id} unreadable: {e}"));
         }
     };
     if !request.override_freeze && frozen {
@@ -407,8 +406,10 @@ pub async fn approve_post(
     let digest = match Digest::parse(&request.digest) {
         Ok(d) => d,
         Err(_) => {
-            tracing::error!("saved digest of approval {aid} is not valid");
-            return internal(l);
+            return internal(
+                l,
+                format_args!("saved digest of approval {aid} is not valid"),
+            );
         }
     };
     match gate_store::decide(&st.pool, aid, id, a.info.user_id, true).await {
@@ -441,8 +442,7 @@ pub async fn approve_post(
         Ok(Decided::NotPending) => return refused(&cx, StatusCode::CONFLICT, "gate.not_pending"),
         Ok(Decided::Missing) => return not_found(l),
         Err(e) => {
-            tracing::error!("approval {aid} not decided: {e}");
-            return internal(l);
+            return internal(l, format_args!("approval {aid} not decided: {e}"));
         }
     }
     // The deploy starts under the key of the request that asked, so a retry of that request
@@ -481,10 +481,7 @@ pub async fn approve_post(
         Ok(Begin::Replay(_)) => app_done(id, "deploy_queued"),
         // Approved, but another deploy holds the app: the request is used up, ask again.
         Ok(Begin::Busy | Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
-        Err(e) => {
-            tracing::error!("begin approved deployment failed: {e}");
-            internal(l)
-        }
+        Err(e) => internal(l, format_args!("begin approved deployment failed: {e}")),
     }
 }
 
@@ -515,10 +512,7 @@ pub async fn refuse_post(
         }
         Ok(Decided::NotPending) => refused(&cx, StatusCode::CONFLICT, "gate.not_pending"),
         Ok(Decided::Missing | Decided::Own) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("approval {aid} not refused: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("approval {aid} not refused: {e}")),
     }
 }
 
@@ -534,25 +528,20 @@ async fn load(
         Ok(Some(a)) => a,
         Ok(None) => return Err(not_found(l)),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return Err(internal(l));
+            return Err(internal(l, format_args!("get app failed: {e}")));
         }
     };
     let server = match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(s)) => s,
         Ok(None) => return Err(not_found(l)),
         Err(e) => {
-            tracing::error!("get server failed: {e}");
-            return Err(internal(l));
+            return Err(internal(l, format_args!("get server failed: {e}")));
         }
     };
     match gate_store::get(&st.pool, aid).await {
         Ok(Some(r)) if r.app_id == id => Ok((app, server, r)),
         Ok(_) => Err(not_found(l)),
-        Err(e) => {
-            tracing::error!("get approval failed: {e}");
-            Err(internal(l))
-        }
+        Err(e) => Err(internal(l, format_args!("get approval failed: {e}"))),
     }
 }
 

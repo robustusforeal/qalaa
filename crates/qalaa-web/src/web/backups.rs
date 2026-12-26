@@ -138,8 +138,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
     let (storage, targets, recent, drills, last, apps, servers) = match loaded {
         Ok(x) => x,
         Err(e) => {
-            tracing::error!("backups page: {e}");
-            return internal(l);
+            return internal(l, format_args!("backups page: {e}"));
         }
     };
     let mut body = String::new();
@@ -256,8 +255,7 @@ async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Re
         match backups::list_kept(&st.pool).await {
             Ok(kept) => body.push_str(&kept_table(l, &kept)),
             Err(e) => {
-                tracing::error!("backups page: {e}");
-                return internal(l);
+                return internal(l, format_args!("backups page: {e}"));
             }
         }
     }
@@ -764,8 +762,7 @@ pub async fn add_post(
             .await;
         }
         Err(e) => {
-            tracing::error!("add backup target: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("add backup target: {e}"));
         }
     }
     match backups::create_target(&st.pool, &new, now_secs()).await {
@@ -786,10 +783,7 @@ pub async fn add_post(
             redirect("/backups")
         }
         Ok(false) => render(&v, StatusCode::CONFLICT, Some("backups.invalid.duplicate")).await,
-        Err(e) => {
-            tracing::error!("add backup target: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("add backup target: {e}")),
     }
 }
 
@@ -806,8 +800,7 @@ pub async fn remove_post(
     let target = match backups::get_target(&st.pool, id).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("backup target not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("backup target not read: {e}"));
         }
     };
     let Some(target) = target else {
@@ -837,10 +830,7 @@ pub async fn remove_post(
             redirect("/backups")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("remove backup target: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("remove backup target: {e}")),
     }
 }
 
@@ -870,8 +860,7 @@ async fn queue(st: AppState, cx: Ctx, id: Uuid, drill: bool) -> Response {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("queue backup job: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("queue backup job: {e}"));
         }
     };
     let by = a.info.user_id;
@@ -899,10 +888,7 @@ async fn queue(st: AppState, cx: Ctx, id: Uuid, drill: bool) -> Response {
             redirect("/backups")
         }
         Ok(false) => super::deploy::refused(&cx, StatusCode::CONFLICT, "backups.invalid.busy"),
-        Err(e) => {
-            tracing::error!("queue backup job: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("queue backup job: {e}")),
     }
 }
 
@@ -986,15 +972,13 @@ async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>)
     let s = match backups::get_storage(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("storage page: {e}");
-            return internal(l);
+            return internal(l, format_args!("storage page: {e}"));
         }
     };
     let stored = match backups::stored_backups(&st.pool).await {
         Ok(n) => n,
         Err(e) => {
-            tracing::error!("storage page: {e}");
-            return internal(l);
+            return internal(l, format_args!("storage page: {e}"));
         }
     };
     let mut body = String::new();
@@ -1147,8 +1131,7 @@ pub async fn storage_post(
             n > 0 && old.is_some_and(|o| o.endpoint != endpoint || o.bucket != f.bucket.trim())
         }
         (Err(e), _) | (_, Err(e)) => {
-            tracing::error!("save backup storage: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("save backup storage: {e}"));
         }
     };
     if moved && f.move_ack.is_none() {
@@ -1192,10 +1175,7 @@ pub async fn storage_post(
             )
             .await
         }
-        Err(e) => {
-            tracing::error!("save backup storage: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("save backup storage: {e}")),
     }
 }
 
@@ -1232,8 +1212,7 @@ pub async fn download_get(
         Ok(Some(b)) => b,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("download: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("download: {e}"));
         }
     };
     let (Ok(size), Some(kind)) = (u64::try_from(row.size_bytes), Kind::parse(&row.kind)) else {
@@ -1244,8 +1223,7 @@ pub async fn download_get(
         Ok(Some(cfg)) => S3Store::connect(&cfg).await,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("download: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("download: {e}"));
         }
     };
     let store = match store {
@@ -1321,8 +1299,7 @@ pub async fn audit_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     let (storage, exports) = match loaded {
         Ok(x) => x,
         Err(e) => {
-            tracing::error!("audit export page: {e}");
-            return internal(l);
+            return internal(l, format_args!("audit export page: {e}"));
         }
     };
     let mut body = format!(

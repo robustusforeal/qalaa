@@ -102,10 +102,7 @@ pub(super) async fn redirect_stack(st: &AppState, l: Locale, id: Uuid) -> Option
     match stack_store::is_stack(&st.pool, id).await {
         Ok(false) => None,
         Ok(true) => Some(redirect(&format!("/stacks/{id}"))),
-        Err(e) => {
-            tracing::error!("stack check failed: {e}");
-            Some(internal(l))
-        }
+        Err(e) => Some(internal(l, format_args!("stack check failed: {e}"))),
     }
 }
 
@@ -165,8 +162,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let list = match stack_store::list(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("list stacks failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list stacks failed: {e}"));
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);
@@ -297,10 +293,7 @@ pub async fn new_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) 
     match store::list_server_records(&st.pool).await {
         Ok(s) if s.is_empty() => error_page(&cx, StatusCode::OK, "apps.no_servers"),
         Ok(s) => new_form(&cx, StatusCode::OK, &s, None, None),
-        Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("list servers failed: {e}")),
     }
 }
 
@@ -316,8 +309,7 @@ pub async fn new_post(
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("list servers failed: {e}"));
         }
     };
     let again = |status, p: Problem| new_form(&cx, status, &servers, Some(&p), Some(&f));
@@ -340,8 +332,7 @@ pub async fn new_post(
     };
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &[]) else {
-        tracing::error!("sealing the stack env failed");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("sealing the stack env failed"));
     };
     let outcome = stack_store::create(
         &st.pool,
@@ -369,8 +360,7 @@ pub async fn new_post(
             );
         }
         Err(e) => {
-            tracing::error!("create stack failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("create stack failed: {e}"));
         }
     }
     // Names only: the file holds no secret, but the audit log never needs its text.
@@ -394,10 +384,7 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<StackRow, Response> {
     match stack_store::get(&st.pool, id).await {
         Ok(Some(r)) => Ok(r),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get stack failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get stack failed: {e}"))),
     }
 }
 
@@ -405,10 +392,7 @@ async fn server_of(st: &AppState, cx: &Ctx, row: &StackRow) -> Result<ServerReco
     match store::get_server(&st.pool, row.server_id).await {
         Ok(Some(s)) => Ok(s),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get server failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get server failed: {e}"))),
     }
 }
 
@@ -518,8 +502,7 @@ pub async fn detail_get(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("get app failed: {e}"));
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageApps);
@@ -694,8 +677,7 @@ pub async fn edit_get(
             Ok(Some(text)) => text,
             Ok(None) => return not_found(cx.locale),
             Err(e) => {
-                tracing::error!("read stack version failed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("read stack version failed: {e}"));
             }
         },
     };
@@ -733,8 +715,7 @@ pub async fn edit_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("save stack failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("save stack failed: {e}"));
         }
     }
     audit(
@@ -906,22 +887,19 @@ pub async fn deploy_post(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("get app failed: {e}"));
         }
     };
     let env = match apps::open_env(&st.vault, id, &app.env_enc) {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("cannot open the env of stack {id}: {e}");
-            return internal(l);
+            return internal(l, format_args!("cannot open the env of stack {id}: {e}"));
         }
     };
     let routed = match stack_store::routed_services(&st.pool, id).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::error!("list stack routes failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list stack routes failed: {e}"));
         }
     };
     // The file is checked again here: what is stored is never trusted on its own.
@@ -961,8 +939,7 @@ pub async fn deploy_post(
         Ok(true) => {}
         Ok(false) => return error_page(&cx, StatusCode::CONFLICT, "stacks.busy"),
         Err(e) => {
-            tracing::error!("begin stack deploy failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("begin stack deploy failed: {e}"));
         }
     }
     let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
@@ -1261,8 +1238,10 @@ pub async fn delete_post(
     let checked = match stack::check(&row.compose, &row.name) {
         Ok(c) => c,
         Err(r) => {
-            tracing::error!("stored file of stack {id} no longer passes: {}", r.detail);
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("stored file of stack {id} no longer passes: {}", r.detail),
+            );
         }
     };
     let gone = docker_of(&server)
@@ -1297,21 +1276,24 @@ pub async fn delete_post(
     let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("monitoring: alerts not ended before a delete: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("monitoring: alerts not ended before a delete: {e}"),
+            );
         }
     };
     if f.drop_backups.is_none()
         && let Err(e) = qalaa_core::backups::keep_records(&mut *ending.tx, id).await
     {
-        tracing::error!("backup records not kept, so the stack was not deleted: {e}");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("backup records not kept, so the stack was not deleted: {e}"),
+        );
     }
     match stack_store::delete(&mut *ending.tx, id).await {
         Ok(_) => {
             if let Err(e) = ending.commit(&st).await {
-                tracing::error!("delete not committed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("delete not committed: {e}"));
             }
             audit(
                 &st,
@@ -1343,7 +1325,7 @@ pub async fn delete_post(
                 detail,
             )
             .await;
-            internal(cx.locale)
+            internal(cx.locale, "stack action failed")
         }
     }
 }

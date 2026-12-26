@@ -110,8 +110,7 @@ pub async fn set_post(
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     }
     let server = match domains::target(&st, &cx, id).await {
@@ -125,8 +124,10 @@ pub async fn set_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("saving maintenance of app {id} failed: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("saving maintenance of app {id} failed: {e}"),
+            );
         }
     }
     audit(

@@ -258,8 +258,7 @@ pub async fn get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("cleanup server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("cleanup server lookup failed: {e}"));
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageServers);
@@ -354,16 +353,17 @@ pub async fn run_post(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("cleanup server lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("cleanup server lookup failed: {e}"));
         }
     };
     let run = match cleanup_store::begin_run(&st.pool, id, "manual", Some(a.info.user_id)).await {
         Ok(Some(run)) => run,
         Ok(None) => return refused(&cx, StatusCode::CONFLICT, "cleanup.error.running"),
         Err(e) => {
-            tracing::error!("cleanup of {} not started: {e}", server.name);
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("cleanup of {} not started: {e}", server.name),
+            );
         }
     };
     audit(
@@ -417,8 +417,7 @@ pub async fn schedule_post(
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("cleanup server lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("cleanup server lookup failed: {e}"));
         }
     }
     match cleanup_store::set_settings(&st.pool, id, setting, now_secs()).await {
@@ -442,10 +441,10 @@ pub async fn schedule_post(
             StatusCode::UNPROCESSABLE_ENTITY,
             "cleanup.invalid.schedule",
         ),
-        Err(e) => {
-            tracing::error!("saving the cleanup schedule failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving the cleanup schedule failed: {e}"),
+        ),
     }
 }
 
