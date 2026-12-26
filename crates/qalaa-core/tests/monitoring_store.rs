@@ -481,6 +481,10 @@ async fn a_session_remembers_when_it_last_proved_its_user() {
 
 #[tokio::test]
 #[ignore = "needs QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_terminal_session_is_recorded_sealed_and_listed() {
     let _one = ONE_AT_A_TIME.lock().await;
     let pool = pool().await;

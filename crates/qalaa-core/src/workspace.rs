@@ -19,18 +19,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::app_env;
 use crate::apps;
+use crate::apps::env as app_env;
+use crate::apps::import::UNPINNED_DIGEST;
 use crate::auth::crypto::SecretBox;
 use crate::deploy::{
     AppName, Expect, ImageRepo, parse_health_path, parse_health_timeout, parse_port,
 };
 use crate::digest::sha256_hex;
-use crate::health_store::{self, HealthSettings};
-use crate::import::UNPINNED_DIGEST;
 use crate::limits::within_size;
-use crate::proxy_config::Hostname;
-use crate::proxy_store;
+use crate::proxy::config::Hostname;
+use crate::proxy::store as proxy_store;
+use crate::status::health_store::{self as health_store, HealthSettings};
 use crate::store;
 
 /// Every i18n key this module's parsing can return. A test checks each one exists.

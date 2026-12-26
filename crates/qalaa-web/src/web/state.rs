@@ -13,11 +13,11 @@ use sqlx::PgPool;
 use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
-use super::alerts::Alerts;
-use super::config::Config;
-use super::oidc_http::{Network, ProviderHttp};
-use super::tasks::Tasks;
-use super::update::Releases;
+use crate::web::auth::oidc_http::{Network, ProviderHttp};
+use crate::web::config::Config;
+use crate::web::monitoring::alerts::Alerts;
+use crate::web::settings::update::Releases;
+use crate::web::tasks::Tasks;
 
 /// The failure and request counters. Each bounds one thing.
 #[derive(Clone)]
@@ -234,8 +234,8 @@ impl AppState {
             look: SavedLook::default(),
             releases: Arc::default(),
             terminal_slots: slots(TERMINAL_SESSIONS),
-            follow_slots: slots(super::logs::MAX_FOLLOWS),
-            log_search_slots: slots(super::logs_search::MAX_SEARCHES),
+            follow_slots: slots(crate::web::apps::logs::MAX_FOLLOWS),
+            log_search_slots: slots(crate::web::apps::logs_search::MAX_SEARCHES),
             key_rotation: Arc::default(),
         }
     }

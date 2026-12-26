@@ -114,7 +114,7 @@ pub fn cutoffs(now: i64) -> Cutoffs {
 /// Days left on every valid certificate named in the proxy's `status.json`, from the
 /// certificate's own expiry date. A status file without `expires_at` gives no sample.
 pub fn proxy_tls_samples(status_json: &str, now: i64) -> Vec<(String, f64)> {
-    use crate::proxy_config::{CertState, ProxyStatus};
+    use crate::proxy::config::{CertState, ProxyStatus};
     let Some(status) = ProxyStatus::parse(status_json) else {
         return Vec::new();
     };

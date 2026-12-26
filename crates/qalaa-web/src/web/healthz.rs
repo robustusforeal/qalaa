@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use super::state::AppState;
+use crate::web::state::AppState;
 
 const DB_TIMEOUT: Duration = Duration::from_secs(3);
 

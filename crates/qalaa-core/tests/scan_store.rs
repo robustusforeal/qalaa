@@ -4,8 +4,8 @@
 
 mod common;
 
+use qalaa_core::scan::store as scan_store;
 use qalaa_core::scan::{self, Mode, Policy, Severity, Status};
-use qalaa_core::scan_store;
 use uuid::Uuid;
 
 /// A deployment row for the app, the way the deploy path creates it.

@@ -13,9 +13,9 @@ use axum::response::{IntoResponse, Response};
 use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::i18n::{Locale, t};
 
-use super::ctx::{locale_of, pick_ip};
-use super::html::{esc, page};
-use super::state::AppState;
+use crate::web::ctx::{locale_of, pick_ip};
+use crate::web::html::{esc, page};
+use crate::web::state::AppState;
 
 /// The only writes a demo visitor may make: sign in, sign out, and the demo entry button.
 const ALLOWED_POSTS: [&str; 3] = ["/login", "/logout", "/demo/enter"];
@@ -43,7 +43,7 @@ pub fn refuses(method: &Method, path: &str) -> bool {
 
 fn refusal(locale: Locale, path: &str) -> Response {
     if path.starts_with("/api/") {
-        let body = super::api::error_json("demo_disabled", "Disabled in the demo.");
+        let body = crate::web::api::error_json("demo_disabled", "Disabled in the demo.");
         return (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
     }
     let body = format!(

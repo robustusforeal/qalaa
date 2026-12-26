@@ -9,7 +9,8 @@ mod common;
 
 use common::{pool, vault};
 use qalaa_core::demo::{content, seed, tasks};
-use qalaa_core::{home_cards, home_store};
+use qalaa_core::home::cards as home_cards;
+use qalaa_core::home::store as home_store;
 use sqlx::PgPool;
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {

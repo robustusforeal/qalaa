@@ -10,8 +10,8 @@ use qalaa_core::runtime::RuntimeError;
 
 use crate::{SshDocker, cmd};
 
-/// The proxy writes this file in the SSH user's home (see `qalaa_core::proxy_config`).
-const PROXY_STATUS: &str = qalaa_core::proxy_config::STATUS_PATH;
+/// The proxy writes this file in the SSH user's home (see `qalaa_core::proxy::config`).
+const PROXY_STATUS: &str = qalaa_core::proxy::config::STATUS_PATH;
 
 const FIXED_HEAD: &str = "echo '@@stat1'; head -n1 /proc/stat; sleep 1; \
      echo '@@stat2'; head -n1 /proc/stat; \

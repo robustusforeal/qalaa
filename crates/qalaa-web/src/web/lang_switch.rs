@@ -3,7 +3,7 @@
 
 use qalaa_core::i18n::{Locale, t};
 
-use super::html::esc;
+use crate::web::html::esc;
 
 /// One `<option>` per interface language, by its own name, with `chosen` selected.
 pub fn options(chosen: Locale) -> String {

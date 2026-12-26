@@ -7,6 +7,7 @@ use axum::http::{Request, StatusCode};
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::{apps, db, secret::Secret};
 use qalaa_web::web::{AppState, Config, app};
+use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -67,25 +68,7 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
         .execute(&restricted)
         .await
         .expect("the one delete path");
-    // The panel's own two writes to the export records. Ids far past any real row, and
-    // removed again below: the table is shared with other tests.
-    let last: i64 = 9_000_000_000 + i64::from(std::process::id());
-    let export = qalaa_core::backups::NewExport {
-        first_id: last,
-        last_id: last,
-        rows: 1,
-        object_key: "role-check",
-        file_sha256: &"a".repeat(64),
-        prev_sha256: &"0".repeat(64),
-        stored_size: 1,
-        stored_sha256: &"b".repeat(64),
-    };
-    let id = qalaa_core::backups::record_export(&restricted, &export)
-        .await
-        .expect("records an export");
-    qalaa_core::backups::mark_export_verified(&restricted, id)
-        .await
-        .expect("marks it verified");
+    let id = record_and_verify(&restricted).await;
 
     // An install where an older script gave the role everything is narrowed by the migration.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -94,26 +77,7 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
     .execute(&owner)
     .await
     .expect("the old grant");
-    // A role that is not a panel role keeps what its owner gave it.
-    let other = format!("{role}_other");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE ROLE {other}; GRANT DELETE ON audit_exports TO {other}; \
-         GRANT INSERT ON audit_log TO {other}"
-    )))
-    .execute(&owner)
-    .await
-    .expect("another role");
-    sqlx::raw_sql(NARROW)
-        .execute(&owner)
-        .await
-        .expect("the migration runs again");
-    let kept: bool =
-        sqlx::query_scalar("SELECT has_table_privilege($1, 'audit_exports', 'DELETE')")
-            .bind(&other)
-            .fetch_one(&owner)
-            .await
-            .expect("reads the grant");
-    assert!(kept, "the migration leaves other roles alone");
+    let other = rerun_migration_beside_another_role(&owner, &role).await;
 
     for refused in [
         "UPDATE audit_exports SET last_id = last_id",
@@ -152,4 +116,52 @@ async fn the_restricted_role_runs_the_panel_but_cannot_touch_the_audit_log() {
             .await
             .expect("cleanup");
     }
+}
+
+/// The panel's own two writes to the export records. Ids far past any real row, and removed
+/// again by the caller: the table is shared with other tests.
+async fn record_and_verify(restricted: &PgPool) -> i64 {
+    let last: i64 = 9_000_000_000 + i64::from(std::process::id());
+    let export = qalaa_core::backup::records::NewExport {
+        first_id: last,
+        last_id: last,
+        rows: 1,
+        object_key: "role-check",
+        file_sha256: &"a".repeat(64),
+        prev_sha256: &"0".repeat(64),
+        stored_size: 1,
+        stored_sha256: &"b".repeat(64),
+    };
+    let id = qalaa_core::backup::records::record_export(restricted, &export)
+        .await
+        .expect("records an export");
+    qalaa_core::backup::records::mark_export_verified(restricted, id)
+        .await
+        .expect("marks it verified");
+    id
+}
+
+/// Runs migration 0073 again, with a second role beside the panel one. Returns its name.
+async fn rerun_migration_beside_another_role(owner: &PgPool, role: &str) -> String {
+    // A role that is not a panel role keeps what its owner gave it.
+    let other = format!("{role}_other");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {other}; GRANT DELETE ON audit_exports TO {other}; \
+         GRANT INSERT ON audit_log TO {other}"
+    )))
+    .execute(owner)
+    .await
+    .expect("another role");
+    sqlx::raw_sql(NARROW)
+        .execute(owner)
+        .await
+        .expect("the migration runs again");
+    let kept: bool =
+        sqlx::query_scalar("SELECT has_table_privilege($1, 'audit_exports', 'DELETE')")
+            .bind(&other)
+            .fetch_one(owner)
+            .await
+            .expect("reads the grant");
+    assert!(kept, "the migration leaves other roles alone");
+    other
 }

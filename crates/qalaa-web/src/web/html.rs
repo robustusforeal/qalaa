@@ -6,7 +6,7 @@ use qalaa_core::appearance::{Appearance, Density, Theme};
 use qalaa_core::digest::csp_hash;
 use qalaa_core::i18n::{Locale, t};
 
-use super::sidebar::SIDE_MARK;
+use crate::web::sidebar::SIDE_MARK;
 
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());

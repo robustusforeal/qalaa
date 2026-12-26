@@ -31,12 +31,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::actions;
-use super::approvals::{self, Verdict};
-use super::common::audit as audit_system;
-use super::ctx::pick_ip;
-use super::deploy::{Job, Managed, managed_kind, run_job};
-use super::state::AppState;
+use crate::web::actions;
+use crate::web::common::audit as audit_system;
+use crate::web::ctx::pick_ip;
+use crate::web::deploys::approvals::{self, Verdict};
+use crate::web::deploys::deploy::{Job, Managed, managed_kind, run_job};
+use crate::web::state::AppState;
 
 const MAX_BODY: usize = 16 * 1024;
 const DEPLOYMENTS_SHOWN: i64 = 10;
@@ -258,7 +258,7 @@ async fn audit_token(
     if let Err(e) = audit::append(&st.pool, &ev).await {
         tracing::error!("audit write failed for {action}: {e}");
     }
-    super::outgoing::emit_for_audit(st, action, resource, outcome, event_data);
+    crate::web::monitoring::outgoing::emit_for_audit(st, action, resource, outcome, event_data);
 }
 
 async fn authenticate(
@@ -456,7 +456,7 @@ async fn load_app(
     id: Uuid,
 ) -> Result<(AppRecord, ServerRecord), ApiError> {
     if !p.scope.allows(id) {
-        if super::scope::may_record(st, p.user) {
+        if crate::web::scope::may_record(st, p.user) {
             audit_token(
                 st,
                 p,

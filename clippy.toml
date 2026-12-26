@@ -1,0 +1,3 @@
+# Functions past these need splitting, or an #[expect] that says why.
+too-many-lines-threshold = 100
+cognitive-complexity-threshold = 25

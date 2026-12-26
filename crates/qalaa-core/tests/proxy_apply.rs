@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{new_app, pool};
 use qalaa_core::deploy::{ContainerSpec, HealthTarget};
-use qalaa_core::proxy_apply::{Applied, ApplyError, apply, confirm_loaded, restore_applied};
-use qalaa_core::proxy_config::{CONFIG_PATH, LOADED_PATH, RouteConfig};
-use qalaa_core::proxy_external::{CADDYFILE_PATH, ReverseProxy, render_caddyfile};
-use qalaa_core::proxy_store::{self as store, AddDomain};
+use qalaa_core::proxy::apply::{Applied, ApplyError, apply, confirm_loaded, restore_applied};
+use qalaa_core::proxy::config::{CONFIG_PATH, LOADED_PATH, RouteConfig};
+use qalaa_core::proxy::external::{CADDYFILE_PATH, ReverseProxy, render_caddyfile};
+use qalaa_core::proxy::store::{self as store, AddDomain};
 use qalaa_core::runtime::{Health, Runtime, RuntimeError};
-use qalaa_core::stack_store::{self, Status};
+use qalaa_core::stack::store::{self as stack_store, Status};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -341,7 +341,7 @@ async fn a_caddy_server_gets_a_caddyfile_that_follows_the_routes() {
         &pool,
         app,
         did,
-        Some(qalaa_core::proxy_config::RateLimit { rps: 5, burst: 5 }),
+        Some(qalaa_core::proxy::config::RateLimit { rps: 5, burst: 5 }),
         "",
     )
     .await

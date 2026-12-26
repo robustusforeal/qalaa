@@ -5,9 +5,9 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::i18n::t;
 
-use super::common::nav;
-use super::ctx::Ctx;
-use super::html::{esc, form, hidden, page, submit_danger};
+use crate::web::common::nav;
+use crate::web::ctx::Ctx;
+use crate::web::html::{esc, form, hidden, page, submit_danger};
 
 /// The page to answer with, or `None` when this post is already the confirmation. `action` is
 /// the label key of the button, `effect` the key of the sentence on what goes with `name`, and

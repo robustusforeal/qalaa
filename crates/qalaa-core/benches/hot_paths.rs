@@ -10,7 +10,7 @@ use qalaa_core::activity::Filter;
 use qalaa_core::cron::{Cron, Zone, next_run};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::monitor::parse::parse_snapshot;
-use qalaa_core::proxy_config::{Access, MAX_ROUTES, RouteConfig, RouteEntry};
+use qalaa_core::proxy::config::{Access, MAX_ROUTES, RouteConfig, RouteEntry};
 
 /// Runs `f` until about a quarter of a second has passed and prints the mean per call.
 fn bench<T>(name: &str, mut f: impl FnMut() -> T) {

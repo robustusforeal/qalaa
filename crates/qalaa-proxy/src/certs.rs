@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qalaa_core::proxy_config::Hostname;
+use qalaa_core::proxy::config::Hostname;
 
 use crate::files::write_atomic;
 

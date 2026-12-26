@@ -36,7 +36,7 @@ template, because the deploy path already mounts app volumes.
 
 ## Adding or changing a template
 
-Edit `crates/qalaa-core/src/templates.rs` (apps) or `crates/qalaa-core/src/database.rs`
+Edit `crates/qalaa-core/src/templates.rs` (apps) or `crates/qalaa-core/src/database/mod.rs`
 (engines). Every image needs a pinned tag. The unit tests check the repository, tag,
 port, health path, environment and, for engines, the digest, data directory and password
 variable. New text goes in both `locales/en.json` and `locales/ar.json`.

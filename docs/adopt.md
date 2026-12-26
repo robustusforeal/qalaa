@@ -2,7 +2,7 @@
 
 A server often holds containers that someone started by hand. Qalaa can list them and register one as an app, so you can see it in the panel and deploy to it. Adopting changes nothing on the server. This page says what is read, what is written, and why an adoption can be refused.
 
-The code is in [`crates/qalaa-web/src/web/containers.rs`](../crates/qalaa-web/src/web/containers.rs), [`crates/qalaa-ssh/src/adopt.rs`](../crates/qalaa-ssh/src/adopt.rs) and [`crates/qalaa-core/src/adopt.rs`](../crates/qalaa-core/src/adopt.rs).
+The code is in [`crates/qalaa-web/src/web/servers/containers.rs`](../crates/qalaa-web/src/web/servers/containers.rs), [`crates/qalaa-ssh/src/adopt.rs`](../crates/qalaa-ssh/src/adopt.rs) and [`crates/qalaa-core/src/apps/adopt.rs`](../crates/qalaa-core/src/apps/adopt.rs).
 
 ## Where to find the list
 

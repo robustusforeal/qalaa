@@ -7,9 +7,9 @@ mod common;
 
 use common::{new_app, pool};
 use qalaa_core::apps;
-use qalaa_core::backups::{self, TargetInput, validate_target};
+use qalaa_core::backup::records::{self as backups, TargetInput, validate_target};
+use qalaa_core::recovery::store::{self as recovery_store, Ended, Moved, ServerRef};
 use qalaa_core::recovery::{self, Data, StepKind};
-use qalaa_core::recovery_store::{self, Ended, Moved, ServerRef};
 use qalaa_core::store::{self, ServerRecord};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -140,6 +140,10 @@ async fn the_plan_reads_the_stored_backups_and_picks_the_one_at_the_point() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_recovery_is_one_at_a_time_and_its_steps_are_recorded() {
     let _one = ONE_AT_A_TIME.lock().await;
     let pool = clean_pool().await;
@@ -304,6 +308,10 @@ async fn a_recovery_is_one_at_a_time_and_its_steps_are_recorded() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_move_runs_on_the_same_checklist_and_flips_the_app_with_its_container() {
     let _one = ONE_AT_A_TIME.lock().await;
     let pool = clean_pool().await;

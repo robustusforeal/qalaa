@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use qalaa_core::store::ServerRecord;
 use qalaa_ssh::{KeyFiles, SshDocker, SshTarget};
 
-use super::state::AppState;
+use crate::web::state::AppState;
 
 impl AppState {
     /// The key file at `private_key`, with the passphrase file when one is configured.

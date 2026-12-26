@@ -2,7 +2,7 @@
 
 The panel can create a database container on one of your servers in one step, next to your apps. This page says which engines exist, where the data lives, what the connection string looks like, and how backups and restores apply to each engine.
 
-The code is in [`crates/qalaa-core/src/database.rs`](../crates/qalaa-core/src/database.rs), [`crates/qalaa-web/src/web/databases.rs`](../crates/qalaa-web/src/web/databases.rs) and [`crates/qalaa-ssh/src/dbcmd.rs`](../crates/qalaa-ssh/src/dbcmd.rs).
+The code is in [`crates/qalaa-core/src/database/mod.rs`](../crates/qalaa-core/src/database/mod.rs), [`crates/qalaa-web/src/web/backups/databases.rs`](../crates/qalaa-web/src/web/backups/databases.rs) and [`crates/qalaa-ssh/src/dbcmd.rs`](../crates/qalaa-ssh/src/dbcmd.rs).
 
 ## Engines
 

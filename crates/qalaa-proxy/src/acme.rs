@@ -12,7 +12,7 @@ use instant_acme::{
     Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
     LetsEncrypt, NewAccount, NewOrder, OrderStatus, RetryPolicy,
 };
-use qalaa_core::proxy_config::{CertState, CertStatus, ProxyStatus};
+use qalaa_core::proxy::config::{CertState, CertStatus, ProxyStatus};
 
 use crate::certs::{CertDir, Validity};
 use crate::files::write_atomic;
@@ -251,6 +251,10 @@ pub fn write_status(dir: &CertDir, status: &ProxyStatus) {
 
 /// Runs for ever. `on_issued` is called with the host after a certificate was stored, so
 /// the TLS layer can load it.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 pub async fn run(
     store: Arc<RouteStore>,
     challenges: Arc<Challenges>,
