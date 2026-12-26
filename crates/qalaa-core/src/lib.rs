@@ -85,6 +85,8 @@ pub mod forget_store;
 #[cfg(feature = "db")]
 pub mod health_store;
 #[cfg(feature = "db")]
+pub mod history;
+#[cfg(feature = "db")]
 pub mod home_store;
 #[cfg(feature = "db")]
 pub mod hook;
