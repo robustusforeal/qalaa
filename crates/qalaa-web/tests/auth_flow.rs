@@ -381,7 +381,8 @@ async fn failures_from_one_network_do_not_lock_the_account_for_another() {
         ..Config::default()
     };
     // Only the password step runs here, so any vault key will do.
-    let vault = SecretBox::from_key_bytes(&[7u8; 32]).unwrap();
+    let vault =
+        SecretBox::from_key_bytes(&qalaa_core::auth::token::random_bytes::<32>().unwrap()).unwrap();
     let state = AppState::new(e.pool.clone(), vault, cfg);
     let at = |ip| {
         let mut c = Client::new(&state);
