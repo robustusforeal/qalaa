@@ -67,6 +67,10 @@ Rotate when the key may have been seen by someone it should not. The panel must 
 6. Keep the old key listed until the last backup made before the rotation has expired. A backup is readable only while the key it was sealed with is the current key or is listed in `QALAA_SECRET_KEY_OLD`. After that, remove it.
 
 Rotation does not cover the SSH keys of the managed servers: the private keys stored in the panel are re-sealed, but the public keys on the servers stay as they are. Replace those separately (see issue 156).
+## Old history
+
+The Owner chooses on Settings, Panel update, how many days deploy, build and server cleanup history is kept: 30 to 3650, or `0` to keep everything, which is the default. An hourly job deletes older rows and clears older logs, for good. It never removes what a rollback, the running version, an open approval or a job in progress needs, and it keeps the newest entry of each app and server.
+
 ## Health check
 
 `GET /healthz` needs no cookie and sets none. It answers `200` with `{"status":"ok"}` when a trivial database query works, and `503` with `{"status":"unavailable"}` otherwise. It shows no version and no host name.

@@ -375,6 +375,7 @@ async fn viewer_gets_403_on_every_write() {
             "tag=v9.9.9&confirm=yes".to_owned(),
         ),
         ("/settings/update/cancel".to_owned(), String::new()),
+        ("/settings/update/history".to_owned(), "days=90".to_owned()),
         ("/servers/key/new".to_owned(), "confirm=yes".to_owned()),
         ("/servers/key/test".to_owned(), String::new()),
         ("/servers/key/switch".to_owned(), "force=yes".to_owned()),
@@ -542,6 +543,7 @@ async fn only_the_owner_reaches_the_panel_update() {
             ("/settings/update", "prereleases=yes"),
             ("/settings/update/apply", "tag=v9.9.9&confirm=yes"),
             ("/settings/update/cancel", ""),
+            ("/settings/update/history", "days=90"),
         ] {
             assert_eq!(
                 status(as_role(role), post(path, body)).await,

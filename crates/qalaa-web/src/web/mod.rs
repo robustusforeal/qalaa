@@ -181,6 +181,7 @@ pub fn routes() -> Router<AppState> {
             get(update::get).post(update::settings_post),
         )
         .route("/settings/update/apply", post(update::apply_post))
+        .route("/settings/update/history", post(update::history_post))
         .route("/settings/update/cancel", post(update::cancel_post))
         .route("/apps/{id}/progress", get(progress::get))
         .route("/apps/{id}/builds", get(builds::get))
