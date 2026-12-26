@@ -95,6 +95,16 @@ async fn applied(pool: &PgPool) -> Vec<(i64, Vec<u8>)> {
         .unwrap()
 }
 
+/// Foreign keys that no whole index (not a partial one) starts with.
+const UNINDEXED_FOREIGN_KEYS: &str = "
+    SELECT c.conname::text FROM pg_constraint c
+     WHERE c.contype = 'f' AND c.connamespace = $1::regnamespace
+       AND NOT EXISTS (
+           SELECT 1 FROM pg_index i
+            WHERE i.indrelid = c.conrelid AND i.indpred IS NULL
+              AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey)
+     ORDER BY 1";
+
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn every_migration_applies_to_an_empty_schema_and_twice_changes_nothing() {
@@ -117,6 +127,11 @@ async fn every_migration_applies_to_an_empty_schema_and_twice_changes_nothing() 
 
     let first = db::migrate(&fresh).await;
     let after_first = (tables_in(&admin, &schema).await, applied(&fresh).await);
+    let unindexed: Vec<String> = sqlx::query_scalar(UNINDEXED_FOREIGN_KEYS)
+        .bind(&schema)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
     let second = db::migrate(&fresh).await;
     let after_second = (tables_in(&admin, &schema).await, applied(&fresh).await);
 
@@ -136,4 +151,9 @@ async fn every_migration_applies_to_an_empty_schema_and_twice_changes_nothing() 
     );
     assert_eq!(after_first.0, expected_tables(&files));
     assert_eq!(after_second, after_first, "a second run changes nothing");
+    assert_eq!(
+        unindexed,
+        Vec::<String>::new(),
+        "foreign keys without an index: add one, or name the exception here"
+    );
 }
