@@ -5,6 +5,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::auth::token::ct_eq;
+use crate::digest::hex;
 
 const BLOCK: usize = 64;
 
@@ -26,16 +27,6 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     outer.update(k.map(|b| b ^ 0x5c));
     outer.update(inner_hash);
     outer.finalize().into()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
 }
 
 /// The header value a sender with `secret` produces for `body`.

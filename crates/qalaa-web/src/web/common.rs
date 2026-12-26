@@ -11,7 +11,7 @@ use qalaa_core::store::{self, Stage};
 use uuid::Uuid;
 
 use super::actions;
-use super::ctx::{Authed, Ctx, SESSION_COOKIE, cookie, expired_cookie};
+use super::ctx::{Authed, Ctx, cookie, expired_cookie, session_cookie_name};
 use super::html::{esc, page, redirect};
 use super::state::AppState;
 
@@ -94,11 +94,18 @@ fn dead_end(locale: Locale, status: StatusCode, key: &str, more: &str) -> Respon
     )
 }
 
-pub fn internal(locale: Locale) -> Response {
+/// The internal error page. The caller names the cause, so none is dropped silently: it is
+/// logged here, once, under the reference the page shows.
+pub fn internal(locale: Locale, cause: impl std::fmt::Display) -> Response {
     let reference = REFERENCE
         .try_with(Clone::clone)
         .unwrap_or_else(|_| new_reference());
-    tracing::error!(reference, "answered with the internal error page");
+    let cause = cause.to_string();
+    tracing::error!(
+        reference,
+        "internal error page: {}",
+        qalaa_core::logging::redact(&cause)
+    );
     let more = format!(
         "<p>{}: <code dir=\"ltr\">{}</code></p>",
         esc(&t(locale, "error.reference")),
@@ -303,7 +310,7 @@ async fn revoke_previous(st: &AppState, previous: Option<&Authed>) -> Result<(),
 /// The cookie that carries the session id `id`.
 pub fn session_cookie(st: &AppState, id: &str) -> String {
     cookie(
-        SESSION_COOKIE,
+        session_cookie_name(st.cfg.cookie_secure),
         id,
         st.cfg.cookie_secure,
         st.cfg.absolute_timeout.as_secs(),
@@ -311,7 +318,10 @@ pub fn session_cookie(st: &AppState, id: &str) -> String {
 }
 
 pub fn clear_session_cookie(st: &AppState) -> String {
-    expired_cookie(SESSION_COOKIE, st.cfg.cookie_secure)
+    expired_cookie(
+        session_cookie_name(st.cfg.cookie_secure),
+        st.cfg.cookie_secure,
+    )
 }
 
 /// The sidebar for a full session (logout is a POST form with the CSRF token), or just the
@@ -372,10 +382,49 @@ mod nav_tests {
 mod error_page_tests {
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_store_call_is_logged_under_the_reference_of_its_page() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://u:p@localhost/x").unwrap();
+        pool.close().await;
+        let error = qalaa_core::store::list_users(&pool).await.unwrap_err();
+
+        let log = Captured::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            REFERENCE.sync_scope("abc12345".to_owned(), || {
+                internal(Locale::En, format_args!("list users failed: {error}"))
+            })
+        });
+
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("abc12345"), "{text}");
+        assert!(text.contains("list users failed: "), "{text}");
+    }
+
     #[tokio::test]
     async fn the_internal_error_page_shows_its_reference_and_the_way_home() {
         let page = REFERENCE
-            .scope("abc12345".to_owned(), async { internal(Locale::En) })
+            .scope("abc12345".to_owned(), async {
+                internal(Locale::En, "test cause")
+            })
             .await;
         let body = axum::body::to_bytes(page.into_body(), 1 << 20)
             .await

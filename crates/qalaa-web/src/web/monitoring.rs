@@ -1,6 +1,7 @@
 //! The monitoring pages: the overview with live values and sparklines, the rules editor
 //! and the alert history. Everyone signed in reads; the Owner and Admin change rules.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
 
 use axum::Form;
@@ -395,10 +396,7 @@ pub async fn mute_post(
             redirect("/monitoring")
         }
         Ok(None) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("mute not added: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("mute not added: {e}")),
     }
 }
 
@@ -425,10 +423,7 @@ pub async fn unmute_post(
             redirect("/monitoring")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("mute not removed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("mute not removed: {e}")),
     }
 }
 
@@ -446,8 +441,7 @@ pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<C
     let (servers, apps, latest, firing) = match loaded {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("monitoring overview failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("monitoring overview failed: {e}"));
         }
     };
     let targets: Vec<String> = servers.iter().map(|s| format!("server:{}", s.id)).collect();
@@ -463,9 +457,7 @@ pub async fn overview_get(State(st): State<AppState>, Extension(cx): Extension<C
         .collect();
 
     let mut body = links(l);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let now = now_secs();
     if st.monitor_age(now).is_some_and(|age| age > STALLED_SECS) {
         body.push_str(&format!(
             "<p role=\"alert\" class=\"err\">{}</p>",
@@ -683,8 +675,7 @@ async fn rules_page(
     let (rules, servers, apps) = match loaded {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("rules page failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("rules page failed: {e}"));
         }
     };
     let mut body = format!(
@@ -823,10 +814,7 @@ pub async fn rules_add_post(
             )
             .await
         }
-        Err(e) => {
-            tracing::error!("rule not added: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("rule not added: {e}")),
     }
 }
 
@@ -869,10 +857,7 @@ pub async fn rule_toggle_post(
             redirect("/monitoring/rules")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("rule not toggled: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("rule not toggled: {e}")),
     }
 }
 
@@ -888,8 +873,7 @@ pub async fn rule_delete_post(
     let rules = match mstore::list_rules(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("alert rules not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("alert rules not read: {e}"));
         }
     };
     let Some(rule) = rules.into_iter().find(|r| r.id == id) else {
@@ -915,15 +899,16 @@ pub async fn rule_delete_post(
     let mut ending = match retire_rule(&st, id).await {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("monitoring: alerts of the rule not ended: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("monitoring: alerts of the rule not ended: {e}"),
+            );
         }
     };
     match mstore::delete_rule(&mut *ending.tx, id).await {
         Ok(true) => {
             if let Err(e) = ending.commit(&st).await {
-                tracing::error!("delete rule not committed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("delete rule not committed: {e}"));
             }
             audit(
                 &st,
@@ -937,10 +922,7 @@ pub async fn rule_delete_post(
             redirect("/monitoring/rules")
         }
         Ok(false) => refused(&cx, StatusCode::NOT_FOUND, "error.not_found"),
-        Err(e) => {
-            tracing::error!("rule not deleted: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("rule not deleted: {e}")),
     }
 }
 
@@ -1001,8 +983,7 @@ pub async fn history_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     let rows = match mstore::list_history(&st.pool, HISTORY_ROWS).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::error!("history failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("history failed: {e}"));
         }
     };
     let mut body = format!(

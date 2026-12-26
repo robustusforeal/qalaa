@@ -19,8 +19,24 @@ use super::common::{REFERENCE, audit, new_reference, parent_page, who};
 use super::html::{BACK, esc, page, redirect};
 use super::state::AppState;
 
-pub const SESSION_COOKIE: &str = "qalaa_session";
-pub const CSRF_COOKIE: &str = "qalaa_csrf";
+// With Secure cookies the names carry `__Host-`: a browser then accepts them only from this
+// exact host, so an app on a sibling subdomain cannot plant one. Plain names on loopback HTTP.
+pub fn session_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-qalaa_session"
+    } else {
+        "qalaa_session"
+    }
+}
+
+pub fn csrf_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-qalaa_csrf"
+    } else {
+        "qalaa_csrf"
+    }
+}
+
 const LANG_COOKIE: &str = "qalaa_lang";
 /// The page a visitor asked for before signing in. The first visit to `/` after sign-in,
 /// whichever way they signed in, goes there.
@@ -86,9 +102,17 @@ pub fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
-pub fn pick_ip(xff: Option<&str>, peer: Option<IpAddr>, trust_proxy: bool) -> String {
+/// The client address: behind a trusted proxy, the right-most `X-Forwarded-For` entry over
+/// all header lines (a proxy may append its own line), otherwise the TCP peer.
+pub fn pick_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> String {
     if trust_proxy
-        && let Some(last) = xff.and_then(|v| v.rsplit(',').next()).map(str::trim)
+        && let Some(last) = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .map(str::trim)
         && let Ok(ip) = last.parse::<IpAddr>()
     {
         return ip.to_string();
@@ -317,7 +341,7 @@ fn harden(resp: &mut Response) {
         h.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             ),
         );
     }
@@ -362,13 +386,9 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let xff = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok());
-    let ip = pick_ip(xff, peer, st.cfg.trust_proxy);
+    let ip = pick_ip(req.headers(), peer, st.cfg.trust_proxy);
 
-    let session = match read_cookie(req.headers(), SESSION_COOKIE) {
+    let session = match read_cookie(req.headers(), session_cookie_name(st.cfg.cookie_secure)) {
         Some(raw) => {
             let id_hash = hash_token(raw);
             match store::touch_session(
@@ -423,7 +443,10 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
     let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query(), saved);
     keep_language(&st, session.as_ref(), saved, locale, lang_from_query).await;
 
-    let (csrf, new_csrf_cookie) = match (&session, read_cookie(req.headers(), CSRF_COOKIE)) {
+    let (csrf, new_csrf_cookie) = match (
+        &session,
+        read_cookie(req.headers(), csrf_cookie_name(st.cfg.cookie_secure)),
+    ) {
         (Some(s), _) => (s.info.csrf_token.clone(), false),
         (None, Some(c)) => (c.to_owned(), false),
         (None, None) => match new_token() {
@@ -515,7 +538,12 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
     if new_csrf_cookie {
         add_cookie(
             &mut resp,
-            &cookie(CSRF_COOKIE, &csrf, st.cfg.cookie_secure, 24 * 3600),
+            &cookie(
+                csrf_cookie_name(st.cfg.cookie_secure),
+                &csrf,
+                st.cfg.cookie_secure,
+                24 * 3600,
+            ),
         );
     }
     if lang_from_query {
@@ -608,10 +636,23 @@ mod tests {
     #[test]
     fn client_ip_uses_rightmost_forwarded_entry_only_when_trusted() {
         let peer: Option<IpAddr> = "10.0.0.1".parse().ok();
-        assert_eq!(pick_ip(Some("6.6.6.6, 1.2.3.4"), peer, true), "1.2.3.4");
-        assert_eq!(pick_ip(Some("6.6.6.6, 1.2.3.4"), peer, false), "10.0.0.1");
-        assert_eq!(pick_ip(Some("garbage"), peer, true), "10.0.0.1");
-        assert_eq!(pick_ip(None, None, false), "unknown");
+        let xff = |lines: &[&'static str]| {
+            let mut h = HeaderMap::new();
+            for l in lines {
+                h.append("x-forwarded-for", HeaderValue::from_static(l));
+            }
+            h
+        };
+        let chain = xff(&["6.6.6.6, 1.2.3.4"]);
+        assert_eq!(pick_ip(&chain, peer, true), "1.2.3.4");
+        assert_eq!(pick_ip(&chain, peer, false), "10.0.0.1");
+        // A proxy that adds its own line: the client's forged first line does not count.
+        assert_eq!(
+            pick_ip(&xff(&["6.6.6.6", "1.2.3.4"]), peer, true),
+            "1.2.3.4"
+        );
+        assert_eq!(pick_ip(&xff(&["garbage"]), peer, true), "10.0.0.1");
+        assert_eq!(pick_ip(&xff(&[]), None, false), "unknown");
     }
 
     #[test]

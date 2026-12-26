@@ -11,7 +11,6 @@ use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::i18n::Locale;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
-use qalaa_core::{db, secret::Secret};
 use qalaa_web::web::{AppState, Authed, Config, Ctx, Side, routes};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -50,10 +49,7 @@ fn ctx(confirmed: bool) -> Ctx {
 }
 
 async fn setup() -> (AppState, Uuid) {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     let st = AppState::new(
         pool.clone(),
         SecretBox::from_key_bytes(&random_key()).unwrap(),

@@ -14,13 +14,14 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::digest::sha256_hex;
 use qalaa_core::dns_store;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply::{self, Applied, ApplyError};
 use qalaa_core::proxy_config::{
     CONFIG_PATH, CertState, Drift, HSTS_CHOICES, Hostname, MAX_USER_CHARS, ProxyStatus, RateLimit,
     RouteConfig, STATUS_PATH, cidr_list_text, drift, parse_cidr_list, parse_hsts, parse_rate_limit,
-    sha256_hex, valid_auth_user,
+    valid_auth_user,
 };
 use qalaa_core::proxy_external::{DEFAULT_ENTRYPOINT, ReverseProxy, valid_entrypoint};
 use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow, SetEdge};
@@ -76,10 +77,10 @@ pub(super) async fn enforceable(
             StatusCode::UNPROCESSABLE_ENTITY,
             "proxy.rule_refused",
         )),
-        Err(e) => {
-            tracing::error!("reading the proxy mode failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("reading the proxy mode failed: {e}"),
+        )),
     }
 }
 
@@ -223,8 +224,10 @@ pub async fn mode_post(
                 );
             }
             Err(e) => {
-                tracing::error!("reading the access rules failed: {e}");
-                return internal(cx.locale);
+                return internal(
+                    cx.locale,
+                    format_args!("reading the access rules failed: {e}"),
+                );
             }
         }
     }
@@ -232,8 +235,7 @@ pub async fn mode_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("saving the proxy mode failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("saving the proxy mode failed: {e}"));
         }
     }
     audit(
@@ -260,17 +262,13 @@ pub(super) async fn target(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerRe
         Ok(Some(a)) => a,
         Ok(None) => return Err(not_found(cx.locale)),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return Err(internal(cx.locale));
+            return Err(internal(cx.locale, format_args!("get app failed: {e}")));
         }
     };
     match store::get_server(&st.pool, app.server_id).await {
         Ok(Some(server)) => Ok(server),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get server failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("get server failed: {e}"))),
     }
 }
 
@@ -388,8 +386,7 @@ pub async fn add_post(
         },
         Ok(None) => None,
         Err(e) => {
-            tracing::error!("stack check failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("stack check failed: {e}"));
         }
     };
     let did = Uuid::new_v4();
@@ -401,17 +398,15 @@ pub async fn add_post(
             return refused_add(&st, &cx, status, id, &f, key).await;
         }
         Err(e) => {
-            tracing::error!("add domain failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("add domain failed: {e}"));
         }
     }
     if let Some((service, port)) = &route
         && let Err(e) = stack_store::add_route(&st.pool, did, id, service, *port).await
     {
-        tracing::error!("add stack route failed: {e}");
         // Without its route the domain would point nowhere: take it back.
         let _ = proxy_store::remove_domain(&st.pool, id, did).await;
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("add stack route failed: {e}"));
     }
     audit(
         &st,
@@ -486,8 +481,7 @@ pub async fn verify_post(
         Ok(Some(d)) => d,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get domain failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get domain failed: {e}"));
         }
     };
     let ok = verify(&st, id, &d, &server).await;
@@ -514,7 +508,7 @@ pub async fn verify_post(
             StatusCode::UNPROCESSABLE_ENTITY,
             "domains.dns_mismatch",
         ),
-        None => internal(cx.locale),
+        None => internal(cx.locale, "domain check gave no answer"),
     }
 }
 
@@ -559,8 +553,7 @@ pub async fn remove_post(
     let domain = match proxy_store::get_domain(&st.pool, id, did).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("domain not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("domain not read: {e}"));
         }
     };
     // A domain that is already gone has nothing to confirm; the config is still reconciled.
@@ -615,8 +608,7 @@ pub async fn remove_post(
         // Already gone: removing twice is harmless, but the config is still reconciled.
         Ok(false) => {}
         Err(e) => {
-            tracing::error!("remove domain failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("remove domain failed: {e}"));
         }
     }
     if let Err(r) = reapply(&st, &cx, who(a), &resource, &server).await {
@@ -706,8 +698,7 @@ pub async fn access_post(
         Ok(Some(d)) => d.basic_auth_user,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get domain failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get domain failed: {e}"));
         }
     };
     let (allow, auth) = match validate_access(&f, current.as_deref()) {
@@ -730,8 +721,7 @@ pub async fn access_post(
                     );
                 }
                 Err(e) => {
-                    tracing::error!("password hashing task failed: {e}");
-                    return internal(cx.locale);
+                    return internal(cx.locale, format_args!("password hashing task failed: {e}"));
                 }
             }
         }
@@ -748,8 +738,7 @@ pub async fn access_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("saving access rules failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("saving access rules failed: {e}"));
         }
     }
     // Never the password or its hash: only what changed.
@@ -818,8 +807,7 @@ pub async fn limits_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("saving limits failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("saving limits failed: {e}"));
         }
     }
     audit(
@@ -897,8 +885,10 @@ pub async fn edge_post(
             );
         }
         Err(e) => {
-            tracing::error!("saving redirect and hsts failed: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("saving redirect and hsts failed: {e}"),
+            );
         }
     }
     audit(
@@ -1434,7 +1424,7 @@ mod tests {
         assert_eq!(proxy_state(Some("x"), Ok(None)), Missing);
         assert_eq!(proxy_state(Some("x"), Ok(Some("changed"))), Drifted);
         let text = "{}";
-        let sha = qalaa_core::proxy_config::sha256_hex(text);
+        let sha = qalaa_core::digest::sha256_hex(text);
         assert_eq!(proxy_state(Some(&sha), Ok(Some(text))), InSync);
     }
 

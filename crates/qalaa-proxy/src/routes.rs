@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use crate::files::write_atomic;
-use qalaa_core::proxy_config::{MAX_FILE_BYTES, Route, RouteConfig, Upstream, sha256_hex};
+use qalaa_core::digest::sha256_hex;
+use qalaa_core::proxy_config::{MAX_FILE_BYTES, Route, RouteConfig, Upstream};
 
 pub struct Active {
     pub config: RouteConfig,

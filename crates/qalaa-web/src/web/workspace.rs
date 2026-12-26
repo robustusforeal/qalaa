@@ -198,10 +198,10 @@ async fn make_plan(st: &AppState, cx: &Ctx, text: &str) -> Result<(Workspace, Pl
             let plan = workspace::plan(&file, &servers, &panel);
             Ok((file, plan))
         }
-        Err(e) => {
-            tracing::error!("reading the panel for a workspace plan failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("reading the panel for a workspace plan failed: {e}"),
+        )),
     }
 }
 
@@ -304,7 +304,7 @@ pub async fn apply_post(
                 serde_json::json!({ "plan": plan.digest() }),
             )
             .await;
-            internal(l)
+            internal(l, "workspace import failed")
         }
     }
 }

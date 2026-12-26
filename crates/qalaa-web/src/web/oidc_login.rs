@@ -2,8 +2,9 @@
 //! flow is the authorization code flow with PKCE (S256), `state` and `nonce`. A verified
 //! login creates the same session as a password plus second factor login; see docs/oidc.md.
 
+use qalaa_core::clock::now_secs;
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -29,12 +30,6 @@ use super::state::{AppState, OidcFake};
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
 const CALLBACK: &str = "/login/oidc/callback";
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
 
 /// Lax, because the provider sends the browser back with a cross-site navigation, which a
 /// Strict cookie would not survive. Scoped to the login path and gone after ten minutes.
@@ -114,8 +109,7 @@ pub async fn start_get(
         Ok(Some(l)) => l,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("oidc settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not read: {e}"));
         }
     };
     // Each start costs a request to the provider, so starts are counted and never refunded.
@@ -147,11 +141,12 @@ pub async fn start_get(
         Ok(e) => e,
         Err(why) => return refuse(&st, &cx, why, None, StatusCode::BAD_GATEWAY).await,
     };
-    let Ok((flow, challenge)) = Flow::new(&uri, now_secs()) else {
-        return internal(cx.locale);
+    let (flow, challenge) = match Flow::new(&uri, now_secs()) {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("new failed: {e}")),
     };
     let Some(sealed) = flow.seal(&st.vault) else {
-        return internal(cx.locale);
+        return internal(cx.locale, "sign-in flow not sealed");
     };
     let query = serde_urlencoded::to_string([
         ("response_type", "code"),
@@ -163,8 +158,9 @@ pub async fn start_get(
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
     ]);
-    let Ok(query) = query else {
-        return internal(cx.locale);
+    let query = match query {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("query failed: {e}")),
     };
     let sep = if ep.authorization.contains('?') {
         '&'
@@ -242,12 +238,12 @@ async fn resolve_user(
             tracing::error!("oidc user lookup failed: {e}");
             "database_error"
         })?;
-    match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
-        Decision::Refuse(why) => Err(why.code()),
-        Decision::SignIn(uid) => Ok((
+    let user = match decide(&login.stored.rules(), &id.email, &id.groups, existing) {
+        Decision::Refuse(why) => return Err(why.code()),
+        Decision::SignIn(uid) => (
             uid,
             existing.map_or(Role::Viewer, |Existing { role, .. }| role),
-        )),
+        ),
         Decision::Create(role) => {
             let created = store::create_user(&st.pool, &id.email, role)
                 .await
@@ -265,9 +261,19 @@ async fn resolve_user(
                 serde_json::json!({ "role": role.as_str(), "account": id.email }),
             )
             .await;
-            Ok((uid, role))
+            (uid, role)
         }
+    };
+    let linked = store::link_subject(&st.pool, user.0, &login.stored.issuer, &id.subject)
+        .await
+        .map_err(|e| {
+            tracing::error!("oidc subject link failed: {e}");
+            "database_error"
+        })?;
+    if !linked {
+        return Err("subject_mismatch");
     }
+    Ok(user)
 }
 
 /// GET /login/oidc/callback: checks everything, then starts the session.
@@ -305,8 +311,7 @@ pub async fn callback_get(
             return refuse(&st, &cx, "not_configured", None, StatusCode::UNAUTHORIZED).await;
         }
         Err(e) => {
-            tracing::error!("oidc settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not read: {e}"));
         }
     };
     let identity = match endpoints(&st, &login).await {
@@ -344,7 +349,7 @@ pub async fn callback_get(
                 )
                 .await;
             }
-            Err(()) => return internal(cx.locale),
+            Err(()) => return internal(cx.locale, "session not started after company sign-in"),
         };
     refund(&st, &ik, &uk);
     audit(

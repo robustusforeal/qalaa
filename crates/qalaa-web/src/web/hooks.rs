@@ -53,7 +53,7 @@ pub async fn git_post(
     body: Bytes,
 ) -> Reply {
     let ip = pick_ip(
-        header(&headers, "x-forwarded-for"),
+        &headers,
         peer.map(|Extension(ConnectInfo(a))| a.ip()),
         st.cfg.trust_proxy,
     );

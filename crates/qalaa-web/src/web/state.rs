@@ -13,6 +13,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::alerts::Alerts;
+use super::tasks::Tasks;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -344,7 +345,10 @@ pub struct AppState {
     pub oidc_fake: Option<OidcFake>,
     pub pool: PgPool,
     pub vault: Arc<SecretBox>,
+    /// Counts per account and client network, so one client cannot lock out another.
     pub account_limiter: Arc<FailureLimiter>,
+    /// Counts per account over all networks: the bound on parallel guessing.
+    pub account_ceiling: Arc<FailureLimiter>,
     pub ip_limiter: Arc<FailureLimiter>,
     pub cfg: Arc<Config>,
     pub proxy_locks: Arc<ProxyLocks>,
@@ -370,6 +374,8 @@ pub struct AppState {
     pub demo_limiter: Arc<FailureLimiter>,
     /// Audit rows for refusals of the per-app limit, so probing cannot flood the log.
     pub scope_audit_limiter: Arc<FailureLimiter>,
+    /// Background loops and jobs, so a stop of the panel can wait for them.
+    pub tasks: Tasks,
     /// Builders with a "Detect now" running: one at a time each.
     previews: Arc<Mutex<HashSet<Uuid>>>,
     /// Wakes the build worker when a build is queued.
@@ -398,6 +404,7 @@ impl AppState {
             pool,
             vault: Arc::new(vault),
             account_limiter: Arc::new(FailureLimiter::new(5, window)),
+            account_ceiling: Arc::new(FailureLimiter::new(50, window)),
             ip_limiter: Arc::new(FailureLimiter::new(20, window)),
             cfg: Arc::new(cfg),
             proxy_locks: Arc::new(ProxyLocks::default()),
@@ -412,6 +419,7 @@ impl AppState {
             invite_mail_limiter: Arc::new(FailureLimiter::new(10, Duration::from_secs(3600))),
             demo_limiter: Arc::new(FailureLimiter::new(240, Duration::from_secs(60))),
             scope_audit_limiter: Arc::new(FailureLimiter::new(10, window)),
+            tasks: Tasks::default(),
             previews: Arc::default(),
             build_wake: Arc::new(tokio::sync::Notify::new()),
             backup_wake: Arc::new(tokio::sync::Notify::new()),

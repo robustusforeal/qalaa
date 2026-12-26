@@ -7,7 +7,8 @@
 //! here can review, so it was not chosen. The cost is that programs that redraw the whole
 //! screen do not display properly. Shells, log tails and one-off commands do.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
+use std::time::{Duration, Instant};
 
 use axum::Form;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -38,29 +39,11 @@ use super::state::AppState;
 
 const TERM_JS: &str = include_str!("../../assets/term.js");
 
-/// The terminal pages run one script, from this same origin, and talk to this same origin.
-const TERMINAL_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
-    connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-
 const LIST_LIMIT: Duration = Duration::from_secs(20);
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(10);
 const SESSION_RECHECK_EVERY: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_secs(5);
 const DEFAULT_SIZE: (u32, u32) = (100, 30);
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
-
-fn with_terminal_csp(mut r: Response) -> Response {
-    r.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(TERMINAL_CSP),
-    );
-    r
-}
 
 // ---- guards ----------------------------------------------------------------
 
@@ -138,10 +121,10 @@ async fn gate<'a>(st: &AppState, cx: &'a Ctx, next: &str) -> Result<&'a Authed, 
             Err(Deny::NotOwner) => Err(forbidden(cx.locale)),
             Err(Deny::NeedReauth) => Err(reauth_page(cx, next, None, StatusCode::OK)),
         },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("re-authentication age not read: {e}"),
+        )),
     }
 }
 
@@ -159,10 +142,10 @@ pub(super) async fn not_just_confirmed(
             Err(Deny::NotOwner) => Some(forbidden(cx.locale)),
             Err(Deny::NeedReauth) => Some(reauth_page(cx, next, None, StatusCode::OK)),
         },
-        Err(e) => {
-            tracing::error!("re-authentication age not read: {e}");
-            Some(internal(cx.locale))
-        }
+        Err(e) => Some(internal(
+            cx.locale,
+            format_args!("re-authentication age not read: {e}"),
+        )),
     }
 }
 
@@ -219,8 +202,10 @@ pub async fn reauth_post(
                 Ok(true) => {}
                 Ok(false) => return redirect("/login"),
                 Err(e) => {
-                    tracing::error!("re-authentication not recorded: {e}");
-                    return internal(cx.locale);
+                    return internal(
+                        cx.locale,
+                        format_args!("re-authentication not recorded: {e}"),
+                    );
                 }
             }
             audit(
@@ -248,7 +233,7 @@ pub async fn reauth_post(
         }
         Err(()) => {
             refund(&st, &ik, &uk);
-            internal(cx.locale)
+            internal(cx.locale, "terminal identity check failed")
         }
     }
 }
@@ -278,8 +263,7 @@ pub async fn servers_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("terminal server list failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("terminal server list failed: {e}"));
         }
     };
     let mut body = format!(
@@ -310,7 +294,7 @@ pub async fn containers_get(
     let server = match server_of(&st, sid).await {
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
-        Err(()) => return internal(l),
+        Err(()) => return internal(l, "terminal: server not read"),
     };
     let names = tokio::time::timeout(LIST_LIMIT, docker_of(&server).running_containers()).await;
     let body = match names {
@@ -357,7 +341,7 @@ pub async fn terminal_get(
     match server_of(&st, sid).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(l),
-        Err(()) => return internal(l),
+        Err(()) => return internal(l, "terminal: server not read"),
     }
     let body = format!(
         "<p class=\"banner\" role=\"status\">{banner}</p>\
@@ -378,7 +362,7 @@ pub async fn terminal_get(
         csrf = esc(&cx.csrf),
         closed = esc(&t(l, "terminal.closed")),
     );
-    with_terminal_csp(page(l, StatusCode::OK, "terminal.title", &nav(&cx), &body))
+    page(l, StatusCode::OK, "terminal.title", &nav(&cx), &body)
 }
 
 // ---- the session -----------------------------------------------------------
@@ -760,8 +744,7 @@ pub async fn sessions_get(
     let rows = match terminal::list(&st.pool, SESSIONS_PAGE, q.before).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::error!("terminal sessions not listed: {e}");
-            return internal(l);
+            return internal(l, format_args!("terminal sessions not listed: {e}"));
         }
     };
     let mut body = String::new();
@@ -843,8 +826,7 @@ pub async fn replay_get(
         Ok(Some(r)) if r.has_recording => r,
         Ok(_) => return not_found(l),
         Err(e) => {
-            tracing::error!("terminal session not read: {e}");
-            return internal(l);
+            return internal(l, format_args!("terminal session not read: {e}"));
         }
     };
     let truncated = if row.truncated {
@@ -868,7 +850,7 @@ pub async fn replay_get(
         failed = esc(&t(l, "terminal.replay.failed")),
         noscript = esc(&t(l, "terminal.noscript")),
     );
-    with_terminal_csp(page(l, StatusCode::OK, "terminal.replay", &nav(&cx), &body))
+    page(l, StatusCode::OK, "terminal.replay", &nav(&cx), &body)
 }
 
 /// Deletes one recording and keeps the session row. Owner only, with the same recent
@@ -910,7 +892,7 @@ pub async fn recording_delete_post(
                 serde_json::json!({}),
             )
             .await;
-            internal(cx.locale)
+            internal(cx.locale, "terminal recording not deleted")
         }
     }
 }
@@ -928,13 +910,14 @@ pub async fn cast_get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("terminal recording not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("terminal recording not read: {e}"));
         }
     };
     let Ok(cast) = terminal::open_recording(&st.vault, id, &sealed) else {
-        tracing::error!("terminal recording {id} could not be opened");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("terminal recording {id} could not be opened"),
+        );
     };
     audit(
         &st,
@@ -1051,18 +1034,6 @@ mod tests {
         ] {
             assert_eq!(parse_resize(bad), None, "{bad:?}");
         }
-    }
-
-    #[test]
-    fn the_terminal_policy_allows_one_script_from_this_origin_and_nothing_else() {
-        assert!(TERMINAL_CSP.contains("script-src 'self'"));
-        assert!(
-            !TERMINAL_CSP.contains("unsafe-inline'")
-                || TERMINAL_CSP.contains("style-src 'unsafe-inline'")
-        );
-        assert!(!TERMINAL_CSP.contains("script-src 'unsafe"));
-        assert!(TERMINAL_CSP.contains("frame-ancestors 'none'"));
-        assert!(TERMINAL_CSP.contains("default-src 'none'"));
     }
 
     #[test]

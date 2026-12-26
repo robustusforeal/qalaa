@@ -559,6 +559,26 @@ pub async fn list_deployments(
     .collect()
 }
 
+/// One deployment of this app, however old. None when the id is another app's.
+pub async fn get_deployment(
+    pool: &PgPool,
+    app: Uuid,
+    id: Uuid,
+) -> Result<Option<DeploymentRow>, sqlx::Error> {
+    sqlx::query(
+        "SELECT id, digest, status, error_code, error, logs, rollback_of,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS created
+         FROM deployments WHERE app_id = $1 AND id = $2",
+    )
+    .bind(app)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .as_ref()
+    .map(deployment_of)
+    .transpose()
+}
+
 /// Earlier successful deployments to roll back to: the latest success of each digest
 /// the app is not running now, newest first.
 /// How many distinct earlier digests a rollback request may name. Cleanup keeps this many

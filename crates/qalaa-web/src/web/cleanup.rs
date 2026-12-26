@@ -23,7 +23,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::backups::human_size;
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
@@ -35,6 +34,7 @@ use super::monitoring::utc_text;
 use super::ops_worker::run_cleanup;
 use super::servers::docker_of;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 const INVENTORY_LIMIT: Duration = Duration::from_secs(45);
 const RUNS_SHOWN: i64 = 10;
@@ -258,8 +258,7 @@ pub async fn get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("cleanup server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("cleanup server lookup failed: {e}"));
         }
     };
     let can_manage = policy::allowed(a.info.role, Action::ManageServers);
@@ -354,16 +353,17 @@ pub async fn run_post(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("cleanup server lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("cleanup server lookup failed: {e}"));
         }
     };
     let run = match cleanup_store::begin_run(&st.pool, id, "manual", Some(a.info.user_id)).await {
         Ok(Some(run)) => run,
         Ok(None) => return refused(&cx, StatusCode::CONFLICT, "cleanup.error.running"),
         Err(e) => {
-            tracing::error!("cleanup of {} not started: {e}", server.name);
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("cleanup of {} not started: {e}", server.name),
+            );
         }
     };
     audit(
@@ -376,7 +376,9 @@ pub async fn run_post(
     )
     .await;
     let by = who(a);
-    tokio::spawn(async move { run_cleanup(&st, &server, run, by).await });
+    st.tasks.clone().job("cleanup", async move {
+        run_cleanup(&st, &server, run, by).await
+    });
     redirect(&format!("/servers/{id}/cleanup"))
 }
 
@@ -417,8 +419,7 @@ pub async fn schedule_post(
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("cleanup server lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("cleanup server lookup failed: {e}"));
         }
     }
     match cleanup_store::set_settings(&st.pool, id, setting, now_secs()).await {
@@ -442,10 +443,10 @@ pub async fn schedule_post(
             StatusCode::UNPROCESSABLE_ENTITY,
             "cleanup.invalid.schedule",
         ),
-        Err(e) => {
-            tracing::error!("saving the cleanup schedule failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving the cleanup schedule failed: {e}"),
+        ),
     }
 }
 

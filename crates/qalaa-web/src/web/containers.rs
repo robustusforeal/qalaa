@@ -95,8 +95,7 @@ pub async fn get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("containers server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("containers server lookup failed: {e}"));
         }
     };
     let can_adopt = policy::allowed(a.info.role, Action::ManageApps);
@@ -255,8 +254,7 @@ pub async fn adopt_post(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("adopt server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("adopt server lookup failed: {e}"));
         }
     };
     let docker = docker_of(&server);
@@ -308,8 +306,10 @@ pub async fn adopt_post(
     }
     let app_id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, app_id, &[]) else {
-        tracing::error!("sealing the empty env of an adopted app failed");
-        return internal(l);
+        return internal(
+            l,
+            format_args!("sealing the empty env of an adopted app failed"),
+        );
     };
     let new = NewApp {
         id: app_id,
@@ -345,10 +345,7 @@ pub async fn adopt_post(
             notice(&cx, StatusCode::CONFLICT, id, "apps.invalid.duplicate")
         }
         Ok(AdoptOutcome::NoServer) => not_found(l),
-        Err(e) => {
-            tracing::error!("adopting {} failed: {e}", d.name);
-            internal(l)
-        }
+        Err(e) => internal(l, format_args!("adopting {} failed: {e}", d.name)),
     }
 }
 

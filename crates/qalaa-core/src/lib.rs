@@ -9,6 +9,7 @@ pub mod build;
 pub mod build_flow;
 pub mod build_source;
 pub mod cleanup;
+pub mod clock;
 #[cfg(feature = "db")]
 pub mod cloudflare;
 pub mod cron;
@@ -17,6 +18,7 @@ pub mod database;
 pub mod demo;
 pub mod deploy;
 pub mod deploy_gate;
+pub mod digest;
 pub mod egress;
 pub mod home;
 pub mod home_cards;

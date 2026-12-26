@@ -17,7 +17,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::app_env;
@@ -26,6 +25,7 @@ use crate::auth::crypto::SecretBox;
 use crate::deploy::{
     AppName, Expect, ImageRepo, parse_health_path, parse_health_timeout, parse_port,
 };
+use crate::digest::sha256_hex;
 use crate::health_store::{self, HealthSettings};
 use crate::import::UNPINNED_DIGEST;
 use crate::limits::within_size;
@@ -538,10 +538,7 @@ impl Plan {
                 }
             }
         }
-        Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        sha256_hex(text)
     }
 }
 

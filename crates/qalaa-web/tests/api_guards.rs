@@ -82,7 +82,7 @@ async fn no_credentials_is_a_json_401() {
 #[tokio::test]
 async fn a_session_cookie_alone_is_refused() {
     let req = Request::get("/api/v1/apps")
-        .header(header::COOKIE, "qalaa_session=abc")
+        .header(header::COOKIE, "__Host-qalaa_session=abc")
         .body(Body::empty())
         .unwrap();
     let (s, _, j) = call(app(state()), req).await;

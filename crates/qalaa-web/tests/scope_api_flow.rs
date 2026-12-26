@@ -12,7 +12,7 @@ use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::auth::scope::AppScope;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord};
-use qalaa_core::{db, secret::Secret};
+
 use qalaa_web::web::{AppState, Config, app};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -63,10 +63,7 @@ async fn call(st: &AppState, token: &str, req: Request<Body>) -> (StatusCode, Va
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn a_limited_token_sees_and_acts_on_its_app_only() {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     let key: Vec<u8> = [Uuid::new_v4(), Uuid::new_v4()]
         .iter()
         .flat_map(|u| u.as_bytes().to_vec())

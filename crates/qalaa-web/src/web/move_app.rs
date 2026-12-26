@@ -22,7 +22,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::common::{audit, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
@@ -30,6 +29,7 @@ use super::html::{alert, esc, field, form, page, redirect, submit};
 use super::recovery::{ack_box, reachable};
 use super::restore::{name_matches, owner_gate};
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 fn path_of(app: Uuid) -> String {
     format!("/apps/{app}/move")
@@ -152,8 +152,7 @@ async fn inputs(
         Ok(Some(a)) => a,
         Ok(None) => return Err(not_found(l)),
         Err(e) => {
-            tracing::error!("move: app not read: {e}");
-            return Err(internal(l));
+            return Err(internal(l, format_args!("move: app not read: {e}")));
         }
     };
     match database_store::is_database(&st.pool, id).await {
@@ -162,23 +161,21 @@ async fn inputs(
             return Err(refused(cx, StatusCode::CONFLICT, "move.invalid.database"));
         }
         Err(e) => {
-            tracing::error!("move: database check failed: {e}");
-            return Err(internal(l));
+            return Err(internal(
+                l,
+                format_args!("move: database check failed: {e}"),
+            ));
         }
     }
     if let Some(r) = super::stacks::redirect_stack(st, l, id).await {
         return Err(r);
     }
-    let servers = store::list_server_records(&st.pool).await.map_err(|e| {
-        tracing::error!("move: servers not listed: {e}");
-        internal(l)
-    })?;
+    let servers = store::list_server_records(&st.pool)
+        .await
+        .map_err(|e| internal(l, format_args!("move: servers not listed: {e}")))?;
     let inputs = recovery_store::plan_inputs(&st.pool, app.server_id)
         .await
-        .map_err(|e| {
-            tracing::error!("move: plan inputs not read: {e}");
-            internal(l)
-        })?;
+        .map_err(|e| internal(l, format_args!("move: plan inputs not read: {e}")))?;
     let mine: Vec<_> = inputs.into_iter().filter(|a| a.app == id).collect();
     let Some(plan) = recovery::build_plan(mine, now_secs()).into_iter().next() else {
         return Err(not_found(l));
@@ -300,10 +297,7 @@ pub async fn move_post(
             redirect(&format!("/recoveries/{run}"))
         }
         Ok(None) => refused(&cx, StatusCode::CONFLICT, "recover.invalid.busy"),
-        Err(e) => {
-            tracing::error!("move not started: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("move not started: {e}")),
     }
 }
 

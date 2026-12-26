@@ -63,15 +63,13 @@ pub async fn get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("security server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("security server lookup failed: {e}"));
         }
     };
     let stored = match security_store::load(&st.pool, id).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("security results unavailable: {e}");
-            return internal(l);
+            return internal(l, format_args!("security results unavailable: {e}"));
         }
     };
     let last = stored.iter().map(|s| s.checked_at).max();
@@ -117,8 +115,10 @@ pub async fn run_post(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("security server lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("security server lookup failed: {e}"),
+            );
         }
     };
     audit(

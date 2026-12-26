@@ -4,6 +4,7 @@ description = "Qalaa panel: Leptos SSR on Axum, Arabic and English"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [lib]
@@ -51,6 +52,9 @@ futures-util = { version = "0.3", default-features = false, optional = true }
 qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }
 
 [dev-dependencies]
+qalaa-core = { workspace = true, features = ["test-support"] }
+# Paused time, so the supervisor tests do not sleep.
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 getrandom = "0.4.4"
@@ -58,9 +62,8 @@ getrandom = "0.4.4"
 ring = "0.17.14"
 base64 = "0.23.1"
 
-[lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
+[lints]
+workspace = true
 
 [package.metadata.leptos]
 output-name = "qalaa-web"

@@ -14,6 +14,7 @@ an optional lifetime (30, 90 or 365 days).
 - A token has the app limit of its owner, read on every call (see [permissions per app](app-permissions.md)). The app list shows only the chosen apps, and any other app answers `404 not_found`.
 - An Owner sees and revokes every token, an Admin only their own. A revoked or expired token stops working at once.
 - A user can hold at most 50 active tokens.
+- Changing your password, or a second-factor reset of your account, revokes all your tokens. Create new ones afterwards.
 
 | Role | Can call |
 | --- | --- |
@@ -153,7 +154,7 @@ curl -sS -X POST $QALAA/api/v1/apps/$APP_ID/rollback \
 
 ### Deployment status
 
-`GET /api/v1/apps/{id}/deployments/{deployment}` (the app's latest 100 deployments).
+`GET /api/v1/apps/{id}/deployments/{deployment}` (any deployment of that app).
 
 ```sh
 curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps/$APP_ID/deployments/$DEP_ID

@@ -13,7 +13,7 @@ use qalaa_core::role::Role;
 use qalaa_core::scan::{Mode, Policy, Severity};
 use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
-use qalaa_core::{db, secret::Secret};
+
 use qalaa_web::web::{AppState, Authed, Config, Ctx, routes};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -43,10 +43,7 @@ fn ctx(role: Role) -> Ctx {
 }
 
 async fn setup() -> (AppState, PgPool, Uuid) {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     let key: Vec<u8> = [Uuid::new_v4(), Uuid::new_v4()]
         .iter()
         .flat_map(|u| u.as_bytes().to_vec())

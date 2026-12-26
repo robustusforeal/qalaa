@@ -269,7 +269,7 @@ async fn render(
         )
     };
     let (Ok(hook), Ok(chat)) = (webhook_block(st, cx).await, channels_block(st, cx).await) else {
-        return internal(l);
+        return internal(l, "alert channel settings not read");
     };
     let error = error.map(|k| alert(l, k)).unwrap_or_default();
     let failed = match outbox::recent_failures(&st.pool).await {
@@ -379,14 +379,13 @@ pub async fn webhook_post(
     let exists = match mstore::webhook_view(&st.pool).await {
         Ok(v) => v.is_some(),
         Err(e) => {
-            tracing::error!("webhook settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("webhook settings not read: {e}"));
         }
     };
     let new_secret = if !exists || f.rotate.is_some() {
         match new_secret_hex() {
             Ok(s) => Some(s),
-            Err(_) => return internal(cx.locale),
+            Err(e) => return internal(cx.locale, format_args!("no new webhook secret: {e}")),
         }
     } else {
         None
@@ -402,10 +401,9 @@ pub async fn webhook_post(
     .await
     {
         Ok(true) => {}
-        Ok(false) => return internal(cx.locale),
+        Ok(false) => return internal(cx.locale, "webhook settings not saved: no row written"),
         Err(e) => {
-            tracing::error!("webhook not saved: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("webhook not saved: {e}"));
         }
     }
     audit(
@@ -445,8 +443,7 @@ pub async fn webhook_delete_post(
     let hook = match mstore::webhook_view(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("webhook not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("webhook not read: {e}"));
         }
     };
     if let Some(w) = hook {
@@ -463,8 +460,7 @@ pub async fn webhook_delete_post(
         }
     }
     if let Err(e) = mstore::delete_webhook(&st.pool).await {
-        tracing::error!("webhook not deleted: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("webhook not deleted: {e}"));
     }
     audit(
         &st,
@@ -531,8 +527,7 @@ pub async fn channel_post(
     let exists = match channels::list_views(&st.pool).await {
         Ok(v) => v.iter().any(|c| c.kind == kind),
         Err(e) => {
-            tracing::error!("alert channels not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("alert channels not read: {e}"));
         }
     };
     let secret = f.secret.trim();
@@ -577,10 +572,9 @@ pub async fn channel_post(
     .await
     {
         Ok(true) => {}
-        Ok(false) => return internal(cx.locale),
+        Ok(false) => return internal(cx.locale, "alert channel not saved: no row written"),
         Err(e) => {
-            tracing::error!("alert channel not saved: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("alert channel not saved: {e}"));
         }
     }
     audit(
@@ -623,8 +617,7 @@ pub async fn channel_delete_post(
         return r;
     }
     if let Err(e) = channels::delete(&st.pool, kind).await {
-        tracing::error!("alert channel not deleted: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("alert channel not deleted: {e}"));
     }
     audit(
         &st,

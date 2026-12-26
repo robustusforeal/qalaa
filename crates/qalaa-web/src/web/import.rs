@@ -3,7 +3,7 @@
 //! are never shown: the preview shows counts, and the plan reaches the apply step as a
 //! sealed field bound to the user. Needs the same permission as creating an app.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
 
 use axum::Form;
 use axum::extract::{Extension, State};
@@ -35,12 +35,6 @@ pub struct PreviewForm {
 #[derive(Deserialize)]
 pub struct ApplyForm {
     plan: String,
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 fn input_form(
@@ -101,10 +95,10 @@ async fn servers_or_page(st: &AppState, cx: &Ctx) -> Result<Vec<ServerRecord>, R
             &alert(cx.locale, "import.no_servers"),
         )),
         Ok(s) => Ok(s),
-        Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("list servers failed: {e}"),
+        )),
     }
 }
 
@@ -208,10 +202,14 @@ pub async fn preview_post(
     }
     body.push_str(&skipped_table(l, &plan.skipped));
     if !plan.apps.is_empty() {
-        let Some(sealed) = import::seal_plan(&st.vault, a.info.user_id, server, now(), &plan.apps)
-        else {
-            tracing::error!("sealing an import plan failed");
-            return internal(l);
+        let Some(sealed) = import::seal_plan(
+            &st.vault,
+            a.info.user_id,
+            server,
+            u64::try_from(now_secs()).unwrap_or(0),
+            &plan.apps,
+        ) else {
+            return internal(l, format_args!("sealing an import plan failed"));
         };
         let inner = format!("{}{}", hidden("plan", &sealed), submit(l, "import.apply"));
         body.push_str(&form("/apps/import/apply", &cx.csrf, &inner));
@@ -243,8 +241,12 @@ pub async fn apply_post(
         Err(r) => return r,
     };
     let l = cx.locale;
-    let Some((server, planned)) = import::open_plan(&st.vault, a.info.user_id, now(), &f.plan)
-    else {
+    let Some((server, planned)) = import::open_plan(
+        &st.vault,
+        a.info.user_id,
+        u64::try_from(now_secs()).unwrap_or(0),
+        &f.plan,
+    ) else {
         return page(
             l,
             StatusCode::UNPROCESSABLE_ENTITY,

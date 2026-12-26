@@ -1,7 +1,7 @@
 //! The home page: a greeting, four stat cards, what needs attention, and the setup guide.
 //! Every number comes from rows the panel already stores. Nothing here talks to a server.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use qalaa_core::clock::now_secs;
 
 use axum::Form;
 use axum::extract::{Extension, Query, State};
@@ -19,13 +19,6 @@ use super::ctx::Ctx;
 use super::home_table::{self, TableQuery};
 use super::html::{alert, esc, form, hidden, page, redirect, submit_quiet};
 use super::state::AppState;
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
 
 /// Setup steps still open, from four plain counts. The sidebar asks on every page, so
 /// this reads counts and never lists rows. Same rule as the home page: `steps_left`.
@@ -102,8 +95,10 @@ pub async fn dismiss_post(
     let facts = match home_store::load_facts(&st.pool, now_secs()).await {
         Ok(x) => x,
         Err(e) => {
-            tracing::error!("home dismiss failed to read: {e}");
-            return super::common::internal(cx.locale);
+            return super::common::internal(
+                cx.locale,
+                format_args!("home dismiss failed to read: {e}"),
+            );
         }
     };
     if let Some(p) = home_cards::problems(&facts)
@@ -112,8 +107,7 @@ pub async fn dismiss_post(
         && let Err(e) =
             home_store::dismiss(&st.pool, a.info.user_id, &p.key(), &p.fingerprint).await
     {
-        tracing::error!("home dismiss failed: {e}");
-        return super::common::internal(cx.locale);
+        return super::common::internal(cx.locale, format_args!("home dismiss failed: {e}"));
     }
     redirect("/home")
 }

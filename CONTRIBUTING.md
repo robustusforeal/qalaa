@@ -26,7 +26,7 @@ This appends a line such as `Signed-off-by: Your Name <you@example.com>`. Pull r
 
 ## Build and test
 
-You need stable Rust (at least the version in `rust-version` in `Cargo.toml`) and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database and the rules for migrations (how to choose the next number, and why applied migrations are never edited). The pages are listed in the [documentation index](docs/README.md); [docs/architecture.md](docs/architecture.md) is a good first read.
+You need [rustup](https://rustup.rs), which installs the Rust version named in `rust-toolchain.toml` (see [Pinned tools](#pinned-tools)), and Postgres 14 or newer. See [docs/development.md](docs/development.md) for a one-command test database and the rules for migrations (how to choose the next number, and why applied migrations are never edited). The pages are listed in the [documentation index](docs/README.md); [docs/architecture.md](docs/architecture.md) is a good first read.
 
 ```bash
 cargo fmt --all --check
@@ -42,11 +42,27 @@ cargo test --workspace -- --include-ignored
 
 ## What CI checks
 
-Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, the minimum supported Rust version (MSRV), ShellCheck on `install.sh`, `scripts/proxy-update.sh`, `deploy/demo/check.sh`, `scripts/e2e/deploy.sh`, the self-update script and its tests (`scripts/self-update-test.sh` also runs it against stubbed tools) and `scripts/install-test.sh` (which also runs: the installer must keep an existing sealing key), `cargo deny` (licenses and sources) and a secret scan, and on pull requests a build of both Docker images. The `End to end` workflow runs a real deploy (see [docs/development.md](docs/development.md)). The `Audit` workflow checks advisories separately. Run the commands above before you push.
+Every pull request must pass the `CI` workflow: format, clippy with warnings denied, the full test suite against Postgres, the proxy build and tests, the translation key check, the deploy action tests, the repository rules (`scripts/repo-check.sh`: Rust files live in `crates/` or `fuzz/`, actions are pinned by SHA), the minimum supported Rust version (MSRV), ShellCheck on `install.sh`, `scripts/proxy-update.sh`, `deploy/demo/check.sh`, `scripts/e2e/deploy.sh`, the self-update script and its tests (`scripts/self-update-test.sh` also runs it against stubbed tools) and `scripts/install-test.sh` (which also runs: the installer must keep an existing sealing key), `cargo deny` (licenses and sources) and a secret scan, and on pull requests a build of both Docker images. The `End to end` workflow runs a real deploy (see [docs/development.md](docs/development.md)). The `Audit` workflow checks advisories separately. Run the commands above before you push.
+
+## Changelog
+
+A change that users or operators notice gets a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Anything they must do before or after upgrading goes under "Before you upgrade".
+
+## Pinned tools
+
+Builds use fixed tool versions, so a release can be rebuilt and a new lint never turns an unrelated pull request red. Move a pin in a pull request of its own.
+
+| Tool | Where it is pinned | How to move it |
+|------|--------------------|----------------|
+| Rust (local, CI, releases, images) | `channel` in `rust-toolchain.toml` | Change the version and fix what the new clippy reports. |
+| Nightly Rust for fuzzing | `RUSTUP_TOOLCHAIN` of the `fuzz` job in `ci.yml` | Change the date and check that the job passes. |
+| `cargo-fuzz` | the `Install cargo-fuzz` step in `ci.yml` | Change `--version`. |
+| Playwright for the demo screenshots | `scripts/demo-shots/package-lock.json` | `npm update --package-lock-only` in that folder. |
+| GitHub Actions | the commit SHA after each `uses:`, with the version in a comment | Dependabot proposes them. `sh scripts/repo-check.sh` fails on an unpinned one. |
 
 ## Minimum supported Rust version
 
-`rust-version` in `Cargo.toml` is the oldest compiler that builds every crate, and the `msrv` job in the CI workflow checks it with `--locked`. Raise it only when a dependency or a language feature we want needs it, in the same pull request as that change, and change the version in `.github/workflows/ci.yml` with it. Never lower it without running that job. Dependabot proposes dependency, action and base image updates weekly; a dependency update that needs a newer Rust is a reason to raise the MSRV on purpose, not to merge it silently.
+`rust-version` in `Cargo.toml` is the oldest compiler that builds every crate, and the `msrv` job in the CI workflow checks it with `--locked`. Raise it only when a dependency or a language feature we want needs it, in the same pull request as that change, and change `RUSTUP_TOOLCHAIN` of that job in `.github/workflows/ci.yml` with it. Never lower it without running that job. Dependabot proposes dependency, action and base image updates weekly; a dependency update that needs a newer Rust is a reason to raise the MSRV on purpose, not to merge it silently.
 
 ## Dependency checks
 

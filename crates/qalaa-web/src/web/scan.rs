@@ -250,10 +250,10 @@ pub async fn policy_post(
             app_done(id, "scan_policy_saved")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("saving the scan rule of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving the scan rule of app {id} failed: {e}"),
+        ),
     }
 }
 

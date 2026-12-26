@@ -218,8 +218,7 @@ pub async fn get(
     let stored = match store::load(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("oidc settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not read: {e}"));
         }
     };
     let notes = if q.contains_key("saved") {
@@ -256,8 +255,7 @@ pub async fn post(
     let has_secret = match store::load(&st.pool).await {
         Ok(s) => s.is_some(),
         Err(e) => {
-            tracing::error!("oidc settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not read: {e}"));
         }
     };
     let settings = match f.input().validate(has_secret) {
@@ -290,8 +288,7 @@ pub async fn post(
             );
         }
         Err(e) => {
-            tracing::error!("oidc settings not saved: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("oidc settings not saved: {e}"));
         }
     }
     // The secret itself never goes to the log, only whether it changed.

@@ -4,8 +4,9 @@
 //! job with `UPDATE ... WHERE status = 'due' ... SKIP LOCKED`, and a target never has two
 //! jobs at once (unique index). Qalaa runs as one instance, so the tick lives in-process.
 
+use qalaa_core::clock::now_secs;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use qalaa_core::audit::Outcome;
 use qalaa_core::backup::job::{self, BackupRequest, Failed, StoredBackup};
@@ -30,12 +31,6 @@ const TICK: Duration = Duration::from_secs(60);
 const SLOTS: usize = 2;
 const DAY: i64 = 86_400;
 
-pub fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
-
 /// Marks jobs a stopped panel left running as failed, then starts the worker.
 pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
     let cut_off = backups::running_restores(&st.pool).await?;
@@ -51,12 +46,14 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
             super::restore::alert_failed(&st, &t, safety, "interrupted", why).await;
         }
     }
-    tokio::spawn(worker(st));
+    let slots = Arc::new(tokio::sync::Semaphore::new(SLOTS));
+    st.tasks
+        .clone()
+        .worker("backups", move || worker(st.clone(), slots.clone()));
     Ok(())
 }
 
-async fn worker(st: AppState) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(SLOTS));
+async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     loop {
         tick(&st, &slots).await;
         tokio::select! {
@@ -67,6 +64,9 @@ async fn worker(st: AppState) {
 }
 
 async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
+    if st.tasks.stopping() {
+        return;
+    }
     let now = now_secs();
     match backups::enqueue_due_backups(&st.pool, now).await {
         Ok(n) if n > 0 => tracing::info!("{n} backup(s) queued"),
@@ -80,7 +80,9 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
     }
     {
         let st = st.clone();
-        tokio::spawn(async move { audit_export::run(&st, false).await });
+        st.tasks.clone().job("audit export", async move {
+            audit_export::run(&st, false).await
+        });
     }
     loop {
         let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -89,7 +91,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
         match backups::claim_next_backup(&st.pool).await {
             Ok(Some(row)) => {
                 let st = st.clone();
-                tokio::spawn(async move {
+                st.tasks.clone().job("backup", async move {
                     run_backup(&st, row).await;
                     drop(permit);
                     st.backup_wake.notify_one();
@@ -105,7 +107,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
         match backups::claim_next_drill(&st.pool).await {
             Ok(Some(row)) => {
                 let st = st.clone();
-                tokio::spawn(async move {
+                st.tasks.clone().job("restore drill", async move {
                     run_drill(&st, row).await;
                     drop(permit);
                     st.backup_wake.notify_one();

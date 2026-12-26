@@ -182,8 +182,7 @@ pub async fn post(
         }
     };
     if let Err(e) = appearance::save(&st.pool, &new).await {
-        tracing::error!("appearance not saved: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("appearance not saved: {e}"));
     }
     audit(
         &st,

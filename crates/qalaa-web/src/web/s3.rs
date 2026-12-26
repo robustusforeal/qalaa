@@ -12,7 +12,7 @@ use qalaa_core::backup::store::{ObjectStore, StoreError};
 use qalaa_core::backups::StorageConfig;
 use reqwest::{Method, StatusCode};
 
-use super::backup_worker::now_secs;
+use qalaa_core::clock::now_secs;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -131,7 +131,7 @@ impl S3Store {
         body: Vec<u8>,
     ) -> Result<(StatusCode, reqwest::header::HeaderMap, String), StoreError> {
         let path = self.path(key);
-        let payload = sigv4::sha256_hex(&body);
+        let payload = qalaa_core::digest::sha256_hex(&body);
         let signed_in: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let signed = sigv4::sign(
             &Credentials {
@@ -313,7 +313,7 @@ impl ObjectStore for S3Store {
         let range = format!("bytes={start}-{}", start + len.max(1) - 1);
         // Read as bytes: the body is ciphertext, so `call` (which reads text) is not used.
         let path = self.path(key);
-        let payload = sigv4::sha256_hex(b"");
+        let payload = qalaa_core::digest::sha256_hex(b"");
         let signed = sigv4::sign(
             &Credentials {
                 access_key: &self.access_key,

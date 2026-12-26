@@ -515,7 +515,7 @@ pub fn spawn_failure(st: &AppState, alert: FailureAlert, env: Vec<(String, Strin
 
 pub fn spawn_send(st: &AppState, alert: FailureAlert, mail: Mail) {
     let st = st.clone();
-    tokio::spawn(async move {
+    st.tasks.clone().job("alert mail", async move {
         let resource = match alert.kind {
             Kind::Test => "alerts".to_owned(),
             Kind::BackupFailed | Kind::DrillFailed | Kind::RestoreFailed => {

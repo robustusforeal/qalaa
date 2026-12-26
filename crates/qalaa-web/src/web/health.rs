@@ -126,8 +126,7 @@ pub async fn set_post(
         Ok(Some(_)) => {}
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get app failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     }
     match health_store::save(&st.pool, id, &settings).await {
@@ -149,10 +148,10 @@ pub async fn set_post(
             app_done(id, "health_saved")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("saving health settings of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving health settings of app {id} failed: {e}"),
+        ),
     }
 }
 

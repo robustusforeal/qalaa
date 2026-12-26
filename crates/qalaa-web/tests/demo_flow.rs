@@ -7,17 +7,14 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use qalaa_core::auth::crypto::SecretBox;
-use qalaa_core::{db, secret::Secret, store};
+use qalaa_core::store;
 use qalaa_web::web::{AppState, Config, app};
 use tower::ServiceExt;
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn state(demo: bool) -> AppState {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     sqlx::query("TRUNCATE users, setup_state CASCADE")
         .execute(&pool)
         .await
@@ -84,22 +81,22 @@ async fn the_demo_button_signs_in_a_viewer_who_cannot_write() {
     assert!(
         body.contains("You&#39;re looking at a demo") || body.contains("You're looking at a demo")
     );
-    let csrf = pair(&set, "qalaa_csrf");
+    let csrf = pair(&set, "__Host-qalaa_csrf");
     assert!(!csrf.is_empty());
 
     let (st, set, _) = call(
         &router,
         Method::POST,
         "/demo/enter",
-        &format!("qalaa_csrf={csrf}"),
+        &format!("__Host-qalaa_csrf={csrf}"),
         &csrf,
     )
     .await;
     assert_eq!(st, StatusCode::SEE_OTHER);
-    let session = pair(&set, "qalaa_session");
+    let session = pair(&set, "__Host-qalaa_session");
     assert!(!session.is_empty());
 
-    let jar = format!("qalaa_session={session}");
+    let jar = format!("__Host-qalaa_session={session}");
     let (st, _, body) = call(&router, Method::GET, "/home", &jar, "").await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.contains("Install Qalaa on your own server"));
@@ -140,12 +137,12 @@ async fn outside_demo_mode_the_entry_does_not_exist() {
     let router = app(state(false).await);
     let (_, set, body) = call(&router, Method::GET, "/login", "", "").await;
     assert!(!body.contains("/demo/enter") && !body.contains("looking at a demo"));
-    let csrf = pair(&set, "qalaa_csrf");
+    let csrf = pair(&set, "__Host-qalaa_csrf");
     let (st, _, _) = call(
         &router,
         Method::POST,
         "/demo/enter",
-        &format!("qalaa_csrf={csrf}"),
+        &format!("__Host-qalaa_csrf={csrf}"),
         &csrf,
     )
     .await;

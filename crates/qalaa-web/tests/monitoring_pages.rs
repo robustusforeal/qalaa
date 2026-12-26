@@ -13,7 +13,7 @@ use qalaa_core::i18n::Locale;
 use qalaa_core::monitor::store as mstore;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, SessionInfo, Stage};
-use qalaa_core::{db, secret::Secret};
+
 use qalaa_web::web::{AppState, Authed, Config, Ctx, Side, routes};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -35,10 +35,7 @@ fn random_key() -> [u8; 32] {
 }
 
 async fn setup() -> Fixture {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     let user: Uuid = sqlx::query_scalar(
         "INSERT INTO users (username, password_hash, role) VALUES ($1, 'x', 'admin') RETURNING id",
     )

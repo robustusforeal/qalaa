@@ -15,7 +15,7 @@ use qalaa_core::i18n::Locale;
 use qalaa_core::proxy_store;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
-use qalaa_core::{db, previews, secret::Secret, volumes_store};
+use qalaa_core::{previews, volumes_store};
 use qalaa_web::web::{AppState, Authed, Config, Ctx, hook_routes, routes};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -67,10 +67,7 @@ struct Fixture {
 }
 
 async fn setup() -> Fixture {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     let st = AppState::new(
         pool.clone(),
         SecretBox::from_key_bytes(&random_key()).unwrap(),

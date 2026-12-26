@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 
 use crate::backup::spec::valid_docker_name;
-use crate::cron::days_from_civil;
+use crate::clock::days_from_civil;
 use crate::deploy::{Digest, ImageRepo};
 
 /// Nothing younger than this is removed, so a build or deploy in progress is safe.

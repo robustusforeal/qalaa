@@ -5,6 +5,7 @@
 //! `policy::require` as the panel, and deploys and rollbacks go through the same
 //! `apps::begin_*` and `run_job` as the buttons.
 
+use qalaa_core::clock::now_secs;
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -40,10 +41,8 @@ use super::state::AppState;
 
 const MAX_BODY: usize = 16 * 1024;
 const DEPLOYMENTS_SHOWN: i64 = 10;
-/// How far back a single deployment can be looked up by id.
 /// Most lines of a deployment log the API returns (the end of it).
 const DEPLOY_LOG_LINES: usize = 2000;
-const DEPLOYMENT_LOOKUP: i64 = 100;
 
 // ---- errors ----------------------------------------------------------------
 
@@ -268,9 +267,8 @@ async fn authenticate(
     headers: &HeaderMap,
     peer: Peer,
 ) -> Result<Principal, ApiError> {
-    let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
     let ip = pick_ip(
-        xff,
+        headers,
         peer.map(|Extension(ConnectInfo(a))| a.ip()),
         st.cfg.trust_proxy,
     );
@@ -634,17 +632,14 @@ async fn deployment_get(
     let (id, dep) = (parse_id(&id)?, parse_id(&dep)?);
     allow(&st, &p, Action::ViewApps, &format!("app:{id}")).await?;
     load_app(&st, &p, id).await?;
-    // shortcut: only the latest DEPLOYMENT_LOOKUP deployments of an app can be looked up.
-    let deps = apps::list_deployments(&st.pool, id, DEPLOYMENT_LOOKUP)
+    let d = apps::get_deployment(&st.pool, id, dep)
         .await
         .map_err(|e| {
-            tracing::error!("api: list deployments failed: {e}");
+            tracing::error!("api: get deployment failed: {e}");
             ApiError::INTERNAL
-        })?;
-    deps.iter()
-        .find(|d| d.id == dep)
-        .map(|d| ok(json!({ "deployment": deployment_json(d) })))
-        .ok_or(ApiError::NOT_FOUND)
+        })?
+        .ok_or(ApiError::NOT_FOUND)?;
+    Ok(ok(json!({ "deployment": deployment_json(&d) })))
 }
 
 async fn refuse_managed(st: &AppState, id: Uuid) -> Result<(), ApiError> {
@@ -672,15 +667,12 @@ async fn deployment_log_get(
     let resource = format!("app:{id}");
     allow(&st, &p, Action::ViewLogs, &resource).await?;
     load_app(&st, &p, id).await?;
-    let deps = apps::list_deployments(&st.pool, id, DEPLOYMENT_LOOKUP)
+    let d = apps::get_deployment(&st.pool, id, dep)
         .await
         .map_err(|e| {
-            tracing::error!("api: list deployments failed: {e}");
+            tracing::error!("api: get deployment failed: {e}");
             ApiError::INTERNAL
-        })?;
-    let d = deps
-        .iter()
-        .find(|d| d.id == dep)
+        })?
         .ok_or(ApiError::NOT_FOUND)?;
     audit_token(
         &st,
@@ -762,7 +754,7 @@ async fn deploy_post(
                 actor: Some((p.user, p.role)),
                 rollback_of: None,
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
             Ok(accepted(dep, false))
         }
         Ok(Begin::Replay(dep)) => Ok(accepted(dep, true)),
@@ -827,7 +819,7 @@ async fn rollback_post(
                 actor: Some((p.user, p.role)),
                 rollback_of: Some(target),
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
             Ok(accepted(dep, false))
         }
         Ok(Begin::Replay(dep)) => Ok(accepted(dep, true)),
@@ -893,9 +885,7 @@ async fn metrics_get(
     let mut counts = mstore::panel_counts(&st.pool)
         .await
         .map_err(|e| internal("counts", e))?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let now = now_secs();
     counts.monitor_age_secs = st.monitor_age(now).map(|s| s as f64);
     let names = Names {
         servers: servers.into_iter().map(|s| (s.id, s.name)).collect(),

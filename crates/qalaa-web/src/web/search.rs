@@ -225,10 +225,10 @@ pub async fn page_get(
         ),
         Err(Fail::Anon) => match need_full(&cx) {
             Err(r) => r,
-            Ok(_) => internal(l),
+            Ok(_) => internal(l, "search: unexpected sign-in state"),
         },
         Err(Fail::Limited) => limited(),
-        Err(Fail::Db) => internal(l),
+        Err(Fail::Db) => internal(l, "search query failed"),
     }
 }
 

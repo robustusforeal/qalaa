@@ -271,8 +271,7 @@ async fn handle(st: AppState, cx: Ctx, p: Params, searching: bool) -> Response {
         match tokio::try_join!(visible_apps(&st, a), store::list_server_records(&st.pool)) {
             Ok(v) => v,
             Err(e) => {
-                tracing::error!("log search: lists not read: {e}");
-                return internal(l);
+                return internal(l, format_args!("log search: lists not read: {e}"));
             }
         };
     let head = format!(
