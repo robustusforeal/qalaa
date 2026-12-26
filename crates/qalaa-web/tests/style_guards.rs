@@ -151,11 +151,13 @@ fn markup_is_trusted_only_in_known_places() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("read source");
+            // A Windows checkout has CRLF line ends and `\\` between folders.
+            let text = text.replace("\r\n", "\n");
             let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
             let count = code.matches("Markup::trusted(").count();
             if count > 0 {
                 let name = path.strip_prefix(&root).expect("inside web");
-                found.push((name.to_string_lossy().into_owned(), count));
+                found.push((name.to_string_lossy().replace('\\', "/"), count));
             }
         }
     }
