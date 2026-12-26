@@ -141,11 +141,11 @@ mod tests {
             .nth(1)
             .and_then(|r| r.split('"').next())
         else {
-            panic!("no points in {s}");
+            panic!("no points");
         };
         let n = pts.split(' ').count();
         assert!(n <= MAX_POINTS + 1 && n > 10, "{n}");
-        assert!(pts.ends_with("120.0,1.0"), "{pts}");
+        assert!(pts.ends_with("120.0,1.0"));
     }
 
     #[test]
