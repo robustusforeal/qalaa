@@ -73,8 +73,7 @@ pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>)
     let list = match store_db::list(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("list databases failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list databases failed: {e}"));
         }
     };
     let role = a.info.role;
@@ -265,10 +264,7 @@ pub async fn new_get(
     match store::list_server_records(&st.pool).await {
         Ok(s) if s.is_empty() => error_page(&cx, StatusCode::OK, "apps.no_servers"),
         Ok(s) => new_form(&cx, StatusCode::OK, &s, None, prefill.as_ref()),
-        Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("list servers failed: {e}")),
     }
 }
 
@@ -284,8 +280,7 @@ pub async fn new_post(
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("list servers failed: {e}"));
         }
     };
     let again = |status, key| new_form(&cx, status, &servers, Some(key), Some(&f));
@@ -304,14 +299,15 @@ pub async fn new_post(
         return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server");
     };
     let Ok(password) = new_token() else {
-        tracing::error!("generating a database password failed");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("generating a database password failed"),
+        );
     };
     let env = database::env(engine, name.as_str(), &password);
     let id = Uuid::new_v4();
     let Ok(sealed) = apps::seal_env(&st.vault, id, &env) else {
-        tracing::error!("sealing the database env failed");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("sealing the database env failed"));
     };
     let container = database::container_name(name.as_str());
     let outcome = store_db::create(
@@ -335,8 +331,7 @@ pub async fn new_post(
             return again(StatusCode::UNPROCESSABLE_ENTITY, "apps.invalid.server");
         }
         Err(e) => {
-            tracing::error!("create database failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("create database failed: {e}"));
         }
     }
     audit(
@@ -360,7 +355,7 @@ pub async fn new_post(
         actor: who(a),
     };
     let st = st.clone();
-    tokio::spawn(async move {
+    st.tasks.clone().job("database create", async move {
         // Logged and audited inside; nobody waits for the result here.
         let _ = run_create(st, job).await;
     });
@@ -522,8 +517,7 @@ pub async fn backup_post(
         Ok(Some(d)) => d,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get database failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get database failed: {e}"));
         }
     };
     let Some(kind) = d.engine.backup_kind() else {
@@ -580,10 +574,10 @@ pub async fn backup_post(
             redirect("/databases")
         }
         Ok(false) => error_page(&cx, StatusCode::CONFLICT, "backups.invalid.duplicate"),
-        Err(e) => {
-            tracing::error!("add database backup target failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("add database backup target failed: {e}"),
+        ),
     }
 }
 
@@ -643,10 +637,10 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<DatabaseRow, Response
     match store_db::get(&st.pool, id).await {
         Ok(Some(d)) => Ok(d),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("get database failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("get database failed: {e}"),
+        )),
     }
 }
 
@@ -697,8 +691,7 @@ pub async fn delete_post(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get server failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get server failed: {e}"));
         }
     };
     let docker = docker_of(&server);
@@ -730,21 +723,24 @@ pub async fn delete_post(
     let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("monitoring: alerts not ended before a delete: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("monitoring: alerts not ended before a delete: {e}"),
+            );
         }
     };
     if f.drop_backups.is_none()
         && let Err(e) = keep_records(&mut *ending.tx, id).await
     {
-        tracing::error!("backup records not kept, so the database was not deleted: {e}");
-        return internal(cx.locale);
+        return internal(
+            cx.locale,
+            format_args!("backup records not kept, so the database was not deleted: {e}"),
+        );
     }
     match store_db::delete(&mut *ending.tx, id).await {
         Ok(_) => {
             if let Err(e) = ending.commit(&st).await {
-                tracing::error!("delete not committed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("delete not committed: {e}"));
             }
             audit(
                 &st,
@@ -768,7 +764,7 @@ pub async fn delete_post(
                 detail,
             )
             .await;
-            internal(cx.locale)
+            internal(cx.locale, "database delete failed")
         }
     }
 }

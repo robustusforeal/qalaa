@@ -47,7 +47,9 @@ const RESTART_WINDOW_SECS: i64 = 600;
 pub fn start(st: AppState) {
     // Counted from the start, so a monitor that never finishes a reading shows too.
     st.monitor_seen.store(now_secs(), Ordering::Relaxed);
-    tokio::spawn(worker(st));
+    st.tasks
+        .clone()
+        .worker("monitoring", move || worker(st.clone()));
 }
 
 async fn worker(st: AppState) {
@@ -57,6 +59,9 @@ async fn worker(st: AppState) {
     let busy = InFlight::default();
     loop {
         tick.tick().await;
+        if st.tasks.stopping() {
+            return;
+        }
         let (state, held) = (st.clone(), busy.clone());
         // In its own task, so a panic ends this round and not the loop.
         if let Err(e) = tokio::spawn(async move { round(&state, &held).await }).await {
@@ -1089,10 +1094,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn a_server_lost_twice_counts_against_its_published_apps() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
@@ -1211,10 +1213,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn ending_a_firing_alert_writes_one_resolved_row() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let rule: Uuid = sqlx::query_scalar(
             "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs, enabled)
              VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0, false) RETURNING id",
@@ -1256,10 +1255,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn a_transition_is_stored_whole_and_not_between_an_end_and_a_delete() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
@@ -1344,10 +1340,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn a_rule_added_while_a_delete_waits_is_ended_with_it() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
@@ -1409,10 +1402,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn a_muted_alert_is_held_and_sent_when_the_mute_ends() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();

@@ -37,10 +37,10 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<(ServerRecord, Vec<Le
     match read.await {
         Ok((Some(server), left)) => Ok((server, left)),
         Ok((None, _)) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("forget server: not read: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("forget server: not read: {e}"),
+        )),
     }
 }
 
@@ -154,8 +154,10 @@ pub async fn post(
     let mut ending = match super::monitor_worker::retire_all(&st, &ids).await {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("monitoring: alerts of the server not ended: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("monitoring: alerts of the server not ended: {e}"),
+            );
         }
     };
     match forget_store::recovering(&mut ending.tx, id).await {
@@ -170,8 +172,10 @@ pub async fn post(
             );
         }
         Err(e) => {
-            tracing::error!("forget server: recoveries not read: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("forget server: recoveries not read: {e}"),
+            );
         }
     }
     let keep = f.drop_backups.is_none();
@@ -179,13 +183,11 @@ pub async fn post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("forget server failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("forget server failed: {e}"));
         }
     }
     if let Err(e) = ending.commit(&st).await {
-        tracing::error!("forget server not committed: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("forget server not committed: {e}"));
     }
     let apps: Vec<&str> = left.iter().map(|a| a.name.as_str()).collect();
     let volumes: Vec<&String> = left.iter().flat_map(|a| &a.volumes).collect();

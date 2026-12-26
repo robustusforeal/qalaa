@@ -131,8 +131,7 @@ pub async fn app_get(
         Ok(Some(a)) => a,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("usage: app not read: {e}");
-            return internal(l);
+            return internal(l, format_args!("usage: app not read: {e}"));
         }
     };
     let range = Range::parse(q.get("range").map(String::as_str));
@@ -143,8 +142,7 @@ pub async fn app_get(
     ) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("usage: series not read: {e}");
-            return internal(l);
+            return internal(l, format_args!("usage: series not read: {e}"));
         }
     };
     let body = format!(
@@ -218,8 +216,7 @@ pub async fn ranking_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     ) {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("usage ranking failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("usage ranking failed: {e}"));
         }
     };
     // A limited user ranks only the chosen apps, and sees only the servers they run on.
@@ -233,8 +230,7 @@ pub async fn ranking_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     let avg = match mstore::usage_average(&st.pool, &targets, &METRICS, RANK_SECS).await {
         Ok(m) => m,
         Err(e) => {
-            tracing::error!("usage averages failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("usage averages failed: {e}"));
         }
     };
     let get = |a: &AppRecord, metric: &str| {

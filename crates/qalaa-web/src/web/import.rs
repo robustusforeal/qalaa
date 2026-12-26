@@ -95,10 +95,10 @@ async fn servers_or_page(st: &AppState, cx: &Ctx) -> Result<Vec<ServerRecord>, R
             &alert(cx.locale, "import.no_servers"),
         )),
         Ok(s) => Ok(s),
-        Err(e) => {
-            tracing::error!("list servers failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("list servers failed: {e}"),
+        )),
     }
 }
 
@@ -209,8 +209,7 @@ pub async fn preview_post(
             u64::try_from(now_secs()).unwrap_or(0),
             &plan.apps,
         ) else {
-            tracing::error!("sealing an import plan failed");
-            return internal(l);
+            return internal(l, format_args!("sealing an import plan failed"));
         };
         let inner = format!("{}{}", hidden("plan", &sealed), submit(l, "import.apply"));
         body.push_str(&form("/apps/import/apply", &cx.csrf, &inner));

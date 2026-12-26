@@ -188,6 +188,17 @@ pub async fn list_servers(pool: &PgPool) -> Result<Vec<ServerView>, sqlx::Error>
         .collect()
 }
 
+/// The pool of the database tests: `QALAA_TEST_DATABASE_URL`, connected and migrated.
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::expect_used)]
+pub async fn test_pool() -> PgPool {
+    let url =
+        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
+    let pool = connect(&Secret::new(url)).await.expect("connect");
+    migrate(&pool).await.expect("migrate");
+    pool
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

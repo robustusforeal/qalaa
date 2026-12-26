@@ -52,6 +52,9 @@ futures-util = { version = "0.3", default-features = false, optional = true }
 qrcode = { version = "0.15", default-features = false, features = ["svg"], optional = true }
 
 [dev-dependencies]
+qalaa-core = { workspace = true, features = ["test-support"] }
+# Paused time, so the supervisor tests do not sleep.
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 getrandom = "0.4.4"

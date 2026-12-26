@@ -89,7 +89,7 @@ pub fn emit(
     data: Value,
 ) {
     let st = st.clone();
-    tokio::spawn(async move {
+    st.tasks.clone().job("webhook delivery", async move {
         let hooks = match outgoing::subscribers(&st.pool, &st.vault, event).await {
             Ok(h) => h,
             Err(e) => return tracing::error!("outgoing webhooks not read: {e}"),
@@ -107,7 +107,9 @@ pub fn emit(
                 event: event.to_owned(),
                 body,
             };
-            tokio::spawn(run(st.clone(), hook, job, 0));
+            st.tasks
+                .clone()
+                .job("webhook delivery", run(st.clone(), hook, job, 0));
         }
     });
 }
@@ -118,7 +120,9 @@ pub(super) async fn resume(st: &AppState) -> Result<(), sqlx::Error> {
     for (job, tried) in outgoing::claim_pending(&st.pool).await? {
         match outgoing::config(&st.pool, &st.vault, job.webhook).await {
             Ok(Some(hook)) => {
-                tokio::spawn(run(st.clone(), hook, job, tried));
+                st.tasks
+                    .clone()
+                    .job("webhook delivery", run(st.clone(), hook, job, tried));
             }
             // The webhook was removed, and its deliveries with it.
             Ok(None) => {}
@@ -404,8 +408,7 @@ async fn render_page(
     let (hooks, rows) = match loaded {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("outgoing webhooks page failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("outgoing webhooks page failed: {e}"));
         }
     };
     let body = format!(
@@ -459,8 +462,9 @@ pub async fn add_post(
     if let Err(e) = check(&url, &SystemResolver).await {
         return render(&st, &cx, unproc, Some(e.key())).await;
     }
-    let Ok(secret) = new_secret_hex() else {
-        return internal(cx.locale);
+    let secret = match new_secret_hex() {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("new_secret_hex failed: {e}")),
     };
     let id = Uuid::new_v4();
     match outgoing::add(&st.pool, &st.vault, id, &url, &events, secret.as_bytes()).await {
@@ -469,8 +473,7 @@ pub async fn add_post(
             return render(&st, &cx, StatusCode::CONFLICT, Some("hooks.invalid.limit")).await;
         }
         Err(e) => {
-            tracing::error!("outgoing webhook not saved: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("outgoing webhook not saved: {e}"));
         }
     }
     audit(
@@ -534,8 +537,7 @@ pub async fn edit_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("outgoing webhook not changed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("outgoing webhook not changed: {e}"));
         }
     }
     audit(
@@ -564,8 +566,7 @@ pub async fn test_post(
         Ok(Some(h)) => h,
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("outgoing webhook not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("outgoing webhook not read: {e}"));
         }
     };
     let (delivery, at) = (Uuid::new_v4(), now_secs());
@@ -578,8 +579,7 @@ pub async fn test_post(
         &json!({}),
     );
     if let Err(e) = outgoing::create_delivery(&st.pool, delivery, id, TEST_EVENT, &body).await {
-        tracing::error!("test delivery not recorded: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("test delivery not recorded: {e}"));
     }
     audit(
         &st,
@@ -596,7 +596,9 @@ pub async fn test_post(
         event: TEST_EVENT.to_owned(),
         body,
     };
-    tokio::spawn(run(st.clone(), hook, job, 0));
+    st.tasks
+        .clone()
+        .job("webhook delivery", run(st.clone(), hook, job, 0));
     redirect("/integrations/webhooks")
 }
 
@@ -613,8 +615,7 @@ pub async fn delete_post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("outgoing webhook not deleted: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("outgoing webhook not deleted: {e}"));
         }
     }
     audit(
@@ -642,8 +643,7 @@ pub async fn resend_post(
         Ok(Some(j)) => j,
         Ok(None) => return refused(&cx, StatusCode::CONFLICT, "hooks.resend.not_failed"),
         Err(e) => {
-            tracing::error!("outgoing delivery not reset: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("outgoing delivery not reset: {e}"));
         }
     };
     let hook = match outgoing::config(&st.pool, &st.vault, job.webhook).await {
@@ -658,7 +658,7 @@ pub async fn resend_post(
             if let Err(e) = back {
                 tracing::error!("outgoing delivery not restored: {e}");
             }
-            return internal(cx.locale);
+            return internal(cx.locale, "outgoing delivery not queued");
         }
     };
     audit(
@@ -670,7 +670,9 @@ pub async fn resend_post(
         json!({ "delivery": job.id, "event": job.event }),
     )
     .await;
-    tokio::spawn(run(st.clone(), hook, job, 0));
+    st.tasks
+        .clone()
+        .job("webhook delivery", run(st.clone(), hook, job, 0));
     redirect("/integrations/webhooks")
 }
 

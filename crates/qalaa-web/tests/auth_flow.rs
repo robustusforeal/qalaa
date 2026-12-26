@@ -18,7 +18,7 @@ use qalaa_core::auth::totp;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::oidc::{SettingsInput, store as oidc_store};
 use qalaa_core::role::Role;
-use qalaa_core::{db, secret::Secret, store};
+use qalaa_core::store;
 use qalaa_web::web::{AppState, Config, app};
 use ring::rand::SystemRandom;
 use ring::signature::{self, EcdsaKeyPair, KeyPair};
@@ -42,10 +42,7 @@ struct Env {
 
 async fn env() -> Env {
     let guard = LOCK.lock().await;
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
+    let pool = qalaa_core::db::test_pool().await;
     sqlx::query("TRUNCATE users, setup_state, oidc_settings CASCADE")
         .execute(&pool)
         .await

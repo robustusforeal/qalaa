@@ -81,8 +81,7 @@ pub async fn post(
         Ok(true) => {}
         Ok(false) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("language not saved: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("language not saved: {e}"));
         }
     }
     audit(

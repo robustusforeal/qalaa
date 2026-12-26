@@ -252,15 +252,13 @@ pub async fn paste_post(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("paste: get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("paste: get app failed: {e}"));
         }
     };
     let env = match apps::open_env(&st.vault, id, &app.env_enc) {
         Ok(env) => env,
         Err(e) => {
-            tracing::error!("cannot open the env of app {id}: {e}");
-            return internal(l);
+            return internal(l, format_args!("cannot open the env of app {id}: {e}"));
         }
     };
     if let Err(key) = app_env::merge_paste(&env, &pasted) {
@@ -352,10 +350,10 @@ pub async fn paste_confirm_post(
         }
         Ok(Imported::Refused(key)) => refused(&cx, StatusCode::UNPROCESSABLE_ENTITY, key),
         Ok(Imported::NoApp) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("importing the env of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("importing the env of app {id} failed: {e}"),
+        ),
     }
 }
 
@@ -387,8 +385,10 @@ async fn apply(st: AppState, cx: Ctx, id: Uuid, action: &str, change: Change) ->
         Ok(Edited::NoApp) => not_found(cx.locale),
         Err(e) => {
             // The error type holds no value, so it is safe to log.
-            tracing::error!("changing the env of app {id} failed: {e}");
-            internal(cx.locale)
+            internal(
+                cx.locale,
+                format_args!("changing the env of app {id} failed: {e}"),
+            )
         }
     }
 }

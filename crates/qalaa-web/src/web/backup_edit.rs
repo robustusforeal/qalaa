@@ -45,10 +45,7 @@ async fn load(st: &AppState, cx: &Ctx, id: Uuid) -> Result<Target, Response> {
     match backups::get_target(&st.pool, id).await {
         Ok(Some(t)) => Ok(t),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("load backup target: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(cx.locale, format_args!("load backup target: {e}"))),
     }
 }
 
@@ -63,8 +60,7 @@ async fn edit_page(
     let servers = match store::list_server_records(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("edit backup target: {e}");
-            return internal(l);
+            return internal(l, format_args!("edit backup target: {e}"));
         }
     };
     let mut drill_srv = vec![(String::new(), t(l, "backups.field.same_server"))];
@@ -170,8 +166,7 @@ pub async fn post(
                 return edit_page(&st, &cx, &tg, StatusCode::UNPROCESSABLE_ENTITY, k).await;
             }
             Err(e) => {
-                tracing::error!("edit backup target: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("edit backup target: {e}"));
             }
         }
     }
@@ -195,10 +190,7 @@ pub async fn post(
             redirect("/backups")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("edit backup target: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("edit backup target: {e}")),
     }
 }
 
@@ -242,9 +234,9 @@ async fn enable(st: AppState, cx: Ctx, id: Uuid, on: bool) -> Response {
             redirect("/backups")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("pause or resume backup target: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("pause or resume backup target: {e}"),
+        ),
     }
 }

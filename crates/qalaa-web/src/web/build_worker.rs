@@ -42,20 +42,25 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
     if stale > 0 {
         tracing::warn!("{stale} build(s) were interrupted by the last stop and are marked failed");
     }
-    tokio::spawn(worker(st));
+    let slots = Arc::new(tokio::sync::Semaphore::new(st.cfg.build_concurrency));
+    st.tasks
+        .clone()
+        .worker("builds", move || worker(st.clone(), slots.clone()));
     Ok(())
 }
 
-async fn worker(st: AppState) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(st.cfg.build_concurrency));
+async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     loop {
         let Ok(permit) = slots.clone().acquire_owned().await else {
             return;
         };
+        if st.tasks.stopping() {
+            return;
+        }
         match builds::claim_next(&st.pool).await {
             Ok(Some(row)) => {
                 let st = st.clone();
-                tokio::spawn(async move {
+                st.tasks.clone().job("build", async move {
                     run_build(&st, row, permit).await;
                 });
             }
@@ -432,7 +437,7 @@ impl AutoDeploy<'_> {
                     actor: None,
                     rollback_of: None,
                 };
-                tokio::spawn(run_job(st.clone(), job));
+                st.tasks.clone().job("deploy", run_job(st.clone(), job));
                 Ok(Attempt::Done(Launch::Started))
             }
             Ok(Begin::Replay(_)) => Ok(Attempt::Done(Launch::Started)),
@@ -447,7 +452,6 @@ impl AutoDeploy<'_> {
 mod tests {
     use qalaa_core::apps::{CreateOutcome, NewApp};
     use qalaa_core::auth::crypto::SecretBox;
-    use qalaa_core::db;
 
     use super::*;
     use crate::web::Config;
@@ -457,10 +461,7 @@ mod tests {
 
     /// An app whose one deploy slot is taken by a pending deployment.
     async fn busy_app() -> (AppState, Uuid, Uuid) {
-        let url =
-            std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-        let pool = db::connect(&Secret::new(url)).await.expect("connect");
-        db::migrate(&pool).await.expect("migrate");
+        let pool = qalaa_core::db::test_pool().await;
         let key = [Uuid::new_v4(), Uuid::new_v4()].map(|u| u.into_bytes());
         let vault = SecretBox::from_key_bytes(key.as_flattened()).unwrap();
         let st = AppState::new(pool.clone(), vault, Config::default());

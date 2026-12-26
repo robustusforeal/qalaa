@@ -82,8 +82,7 @@ pub async fn get(
     {
         Ok(i) => i,
         Err(e) => {
-            tracing::error!("list sessions failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list sessions failed: {e}"));
         }
     };
     let note = ["ended", "ended_others"]
@@ -122,10 +121,7 @@ pub async fn end_post(
             redirect("/settings/sessions?ended=1")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("end session failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("end session failed: {e}")),
     }
 }
 
@@ -150,10 +146,7 @@ pub async fn end_others_post(
             .await;
             redirect("/settings/sessions?ended_others=1")
         }
-        Err(e) => {
-            tracing::error!("end other sessions failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("end other sessions failed: {e}")),
     }
 }
 

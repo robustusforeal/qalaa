@@ -63,8 +63,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     let users = match store::list_users(&st.pool).await {
         Ok(u) => u,
         Err(e) => {
-            tracing::error!("list users failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list users failed: {e}"));
         }
     };
     let rows: String = users
@@ -139,8 +138,7 @@ pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     let pending = match store::list_pending_invites(&st.pool).await {
         Ok(v) => pending_invites(&cx, &v),
         Err(e) => {
-            tracing::error!("list invites failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list invites failed: {e}"));
         }
     };
     // Only offered when the panel can send mail. Without SMTP settings the form is as before.
@@ -237,10 +235,7 @@ pub async fn invite_revoke_post(
         }
         // Already used, already revoked or never existed.
         Ok(None) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("revoke invite failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("revoke invite failed: {e}")),
     }
 }
 
@@ -328,10 +323,7 @@ pub async fn email_post(
             &nav(&cx),
             &alert(l, "users.email_err"),
         ),
-        Err(e) => {
-            tracing::error!("set email failed: {e}");
-            internal(l)
-        }
+        Err(e) => internal(l, format_args!("set email failed: {e}")),
     }
 }
 
@@ -373,8 +365,7 @@ pub async fn apps_get(
         match tokio::try_join!(store::list_users(&st.pool), apps::list_apps(&st.pool)) {
             Ok(v) => v,
             Err(e) => {
-                tracing::error!("user apps page failed: {e}");
-                return internal(l);
+                return internal(l, format_args!("user apps page failed: {e}"));
             }
         };
     let Some(user) = users.iter().find(|u| u.id == id && u.role != Role::Owner) else {
@@ -452,8 +443,7 @@ pub async fn apps_post(
         let known = match apps::list_apps(&st.pool).await {
             Ok(v) => v,
             Err(e) => {
-                tracing::error!("user apps save failed: {e}");
-                return internal(l);
+                return internal(l, format_args!("user apps save failed: {e}"));
             }
         };
         let keep = known
@@ -479,10 +469,7 @@ pub async fn apps_post(
             redirect("/users")
         }
         Ok(false) => not_found(l),
-        Err(e) => {
-            tracing::error!("set app scope failed: {e}");
-            internal(l)
-        }
+        Err(e) => internal(l, format_args!("set app scope failed: {e}")),
     }
 }
 
@@ -596,8 +583,9 @@ pub async fn invite_post(
         }
         recipient = Some(to);
     }
-    let Ok(token) = new_token() else {
-        return internal(l);
+    let token = match new_token() {
+        Ok(v) => v,
+        Err(e) => return internal(l, format_args!("new_token failed: {e}")),
     };
     if let Err(e) = store::create_invite(
         &st.pool,
@@ -608,8 +596,7 @@ pub async fn invite_post(
     )
     .await
     {
-        tracing::error!("create invite failed: {e}");
-        return internal(l);
+        return internal(l, format_args!("create invite failed: {e}"));
     }
     // The token itself is never written to the audit log.
     audit(
@@ -679,10 +666,7 @@ pub async fn role_post(
             redirect("/users")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("set role failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("set role failed: {e}")),
     }
 }
 
@@ -698,8 +682,7 @@ async fn set_disabled(st: AppState, cx: Ctx, id: Uuid, disabled: bool) -> Respon
         let user = match store::find_user(&st.pool, id).await {
             Ok(v) => v,
             Err(e) => {
-                tracing::error!("user not read: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("user not read: {e}"));
             }
         };
         // The Owner and a missing user are refused below; there is nothing to confirm.
@@ -741,10 +724,7 @@ async fn set_disabled(st: AppState, cx: Ctx, id: Uuid, disabled: bool) -> Respon
             &nav(&cx),
             &alert(cx.locale, "users.status_err"),
         ),
-        Err(e) => {
-            tracing::error!("set user disabled failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("set user disabled failed: {e}")),
     }
 }
 
@@ -785,8 +765,7 @@ pub async fn reset_2fa_post(
     let user = match store::find_user(&st.pool, id).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("user not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("user not read: {e}"));
         }
     };
     if let Some(u) = user.filter(|u| u.role != Role::Owner)
@@ -801,8 +780,9 @@ pub async fn reset_2fa_post(
     {
         return r;
     }
-    let Ok(token) = new_token() else {
-        return internal(l);
+    let token = match new_token() {
+        Ok(v) => v,
+        Err(e) => return internal(l, format_args!("new_token failed: {e}")),
     };
     let done = store::reset_second_factor_by_owner(
         &st.pool,
@@ -833,10 +813,7 @@ pub async fn reset_2fa_post(
             &nav(&cx),
             &alert(l, "users.reset_err"),
         ),
-        Err(e) => {
-            tracing::error!("owner 2fa reset failed: {e}");
-            internal(l)
-        }
+        Err(e) => internal(l, format_args!("owner 2fa reset failed: {e}")),
     }
 }
 
@@ -859,8 +836,7 @@ pub async fn reset_password_post(
     let user = match store::find_user(&st.pool, id).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("user not read: {e}");
-            return internal(l);
+            return internal(l, format_args!("user not read: {e}"));
         }
     };
     if let Some(u) = user.filter(|u| u.role != Role::Owner)
@@ -875,8 +851,9 @@ pub async fn reset_password_post(
     {
         return r;
     }
-    let Ok(token) = new_token() else {
-        return internal(l);
+    let token = match new_token() {
+        Ok(v) => v,
+        Err(e) => return internal(l, format_args!("new_token failed: {e}")),
     };
     let done = store::issue_password_reset(
         &st.pool,
@@ -905,10 +882,7 @@ pub async fn reset_password_post(
             &nav(&cx),
             &alert(l, "users.password_err"),
         ),
-        Err(e) => {
-            tracing::error!("owner password reset failed: {e}");
-            internal(l)
-        }
+        Err(e) => internal(l, format_args!("owner password reset failed: {e}")),
     }
 }
 
@@ -984,10 +958,7 @@ pub async fn accept_get(
     match store::invite_is_valid(&st.pool, &hash_token(&token)).await {
         Ok(true) => accept_page(&cx, &token, StatusCode::OK, None),
         Ok(false) => invalid_invite(cx.locale),
-        Err(e) => {
-            tracing::error!("invite check failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("invite check failed: {e}")),
     }
 }
 
@@ -1053,7 +1024,7 @@ pub async fn accept_post(
             .await;
             match start_session(&st, id, Stage::Enrol, None).await {
                 Ok(c) => with_cookies(redirect("/2fa/enrol"), &[c]),
-                Err(()) => internal(cx.locale),
+                Err(()) => internal(cx.locale, "enrolment session not started"),
             }
         }
         Ok(InviteOutcome::Invalid) => {
@@ -1074,8 +1045,7 @@ pub async fn accept_post(
         }
         Err(e) => {
             st.ip_limiter.refund(&key);
-            tracing::error!("accept invite failed: {e}");
-            internal(cx.locale)
+            internal(cx.locale, format_args!("accept invite failed: {e}"))
         }
     }
 }

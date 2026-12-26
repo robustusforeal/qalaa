@@ -239,8 +239,7 @@ async fn admin_page(
     let (cfg, chosen, all) = match loaded {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("status admin page failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("status admin page failed: {e}"));
         }
     };
     let cfg = cfg.unwrap_or(Config {
@@ -369,8 +368,7 @@ pub async fn admin_post(
     let known: Vec<(Uuid, String)> = match apps::list_apps(&st.pool).await {
         Ok(v) => v.into_iter().map(|a| (a.id, a.name)).collect(),
         Err(e) => {
-            tracing::error!("status save: apps not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("status save: apps not read: {e}"));
         }
     };
     let (cfg, chosen) = match validate(&fields, &known) {
@@ -380,8 +378,7 @@ pub async fn admin_post(
         }
     };
     if let Err(e) = status_store::save(&st.pool, &cfg, &chosen).await {
-        tracing::error!("status page not saved: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("status page not saved: {e}"));
     }
     audit(
         &st,

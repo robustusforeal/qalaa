@@ -141,10 +141,10 @@ pub async fn set_post(
             app_done(id, "autorollback_saved")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("saving auto rollback of app {id} failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(
+            cx.locale,
+            format_args!("saving auto rollback of app {id} failed: {e}"),
+        ),
     }
 }
 
@@ -161,7 +161,10 @@ pub(super) fn watch_after_deploy(
     container: &str,
 ) {
     let (digest, container) = (digest.as_str().to_owned(), container.to_owned());
-    tokio::spawn(begin(st.clone(), app, dep, digest, container));
+    st.tasks.clone().job(
+        "health watch",
+        begin(st.clone(), app, dep, digest, container),
+    );
 }
 
 /// Whether the app still runs the container this watch belongs to.
@@ -198,7 +201,9 @@ async fn begin(st: AppState, app: Uuid, dep: Uuid, digest: String, container: St
 pub(super) async fn resume(st: &AppState) -> Result<(), sqlx::Error> {
     for w in store_of::watches(&st.pool).await? {
         if w.elapsed_secs < u64::from(w.watch.watch_secs) {
-            tokio::spawn(watch_to_the_end(st.clone(), w));
+            st.tasks
+                .clone()
+                .job("health watch", watch_to_the_end(st.clone(), w));
             continue;
         }
         store_of::end_watch(&st.pool, w.deployment).await?;

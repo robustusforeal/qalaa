@@ -319,12 +319,11 @@ pub async fn replace_post(
     let host = match proxy_store::get_domain(&st.pool, app, did).await {
         Ok(Some(d)) => match Hostname::parse(&d.hostname) {
             Ok(h) => h,
-            Err(_) => return internal(cx.locale),
+            Err(e) => return internal(cx.locale, format_args!("stored hostname not valid: {e}")),
         },
         Ok(None) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("get domain failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("get domain failed: {e}"));
         }
     };
     let ask = Ask {
@@ -496,8 +495,7 @@ pub async fn get(
     let stored = match dns_store::has_token(&st.pool).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("dns settings not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("dns settings not read: {e}"));
         }
     };
     let notes = if q.contains_key("saved") {
@@ -530,15 +528,11 @@ pub async fn save_post(
         let notes = alert(cx.locale, "dns.invalid_token");
         return match dns_store::has_token(&st.pool).await {
             Ok(stored) => render(&cx, StatusCode::UNPROCESSABLE_ENTITY, &notes, stored),
-            Err(e) => {
-                tracing::error!("dns settings not read: {e}");
-                internal(cx.locale)
-            }
+            Err(e) => internal(cx.locale, format_args!("dns settings not read: {e}")),
         };
     }
     if let Err(e) = dns_store::save_token(&st.pool, &st.vault, &Secret::new(token)).await {
-        tracing::error!("dns token not saved: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("dns token not saved: {e}"));
     }
     audit(
         &st,
@@ -571,8 +565,7 @@ pub async fn remove_post(State(st): State<AppState>, Extension(cx): Extension<Ct
         }
         Ok(false) => {}
         Err(e) => {
-            tracing::error!("dns token not removed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("dns token not removed: {e}"));
         }
     }
     redirect("/settings/dns?removed=1")

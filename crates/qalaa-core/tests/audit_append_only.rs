@@ -5,14 +5,9 @@
 
 use qalaa_core::audit::{AuditEvent, Outcome, append};
 use qalaa_core::role::Role;
-use qalaa_core::{db, secret::Secret};
 
 async fn pool() -> sqlx::PgPool {
-    let url =
-        std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL must be set");
-    let pool = db::connect(&Secret::new(url)).await.expect("connect");
-    db::migrate(&pool).await.expect("migrate");
-    pool
+    qalaa_core::db::test_pool().await
 }
 
 fn event() -> AuditEvent {

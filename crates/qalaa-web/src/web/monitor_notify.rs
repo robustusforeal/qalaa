@@ -311,7 +311,7 @@ pub fn spawn_job_failure(st: &AppState, a: &FailureAlert, cause: String) {
     };
     let st = st.clone();
     // Nothing raises a job failure again, so a queue that cannot be written is retried.
-    tokio::spawn(async move {
+    st.tasks.clone().job("job failure notice", async move {
         let mut tries = 0;
         loop {
             let queued = match st.pool.acquire().await {
@@ -529,45 +529,52 @@ async fn report(st: &AppState) -> Result<(), sqlx::Error> {
 /// The one sender of queued notices. It also picks up what an earlier run left unsent.
 /// Call once, after migrations.
 pub fn start_sender(st: AppState) {
-    tokio::spawn(async move {
-        let busy: Arc<Mutex<HashSet<i64>>> = Arc::default();
-        loop {
-            // Taken before the read: a row finished while it runs must not be sent again.
-            let was_busy = busy.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            match outbox::due(&st.pool).await {
-                Ok(rows) => {
-                    for due in rows {
-                        let claimed = !was_busy.contains(&due.id)
-                            && busy
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .insert(due.id);
-                        if !claimed {
-                            continue;
-                        }
-                        let (st, busy) = (st.clone(), busy.clone());
-                        tokio::spawn(async move {
-                            let result = attempt(&st, &due).await;
-                            if let Err(e) = record(&st, &due, result).await {
-                                tracing::error!("alert delivery not recorded: {e}");
-                            }
-                            busy.lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .remove(&due.id);
-                        });
-                    }
-                }
-                Err(e) => tracing::error!("queued alerts not read: {e}"),
-            }
-            if let Err(e) = report(&st).await {
-                tracing::error!("alert delivery not reported: {e}");
-            }
-            tokio::select! {
-                () = st.alert_sender.notified() => {}
-                () = tokio::time::sleep(SENDER_TICK) => {}
-            }
+    let busy: Arc<Mutex<HashSet<i64>>> = Arc::default();
+    st.tasks
+        .clone()
+        .worker("alert sender", move || sender(st.clone(), busy.clone()));
+}
+
+async fn sender(st: AppState, busy: Arc<Mutex<HashSet<i64>>>) {
+    loop {
+        if st.tasks.stopping() {
+            return;
         }
-    });
+        // Taken before the read: a row finished while it runs must not be sent again.
+        let was_busy = busy.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        match outbox::due(&st.pool).await {
+            Ok(rows) => {
+                for due in rows {
+                    let claimed = !was_busy.contains(&due.id)
+                        && busy
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(due.id);
+                    if !claimed {
+                        continue;
+                    }
+                    let (st, busy) = (st.clone(), busy.clone());
+                    st.tasks.clone().job("alert delivery", async move {
+                        let result = attempt(&st, &due).await;
+                        if let Err(e) = record(&st, &due, result).await {
+                            tracing::error!("alert delivery not recorded: {e}");
+                        }
+                        busy.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&due.id);
+                    });
+                }
+            }
+            Err(e) => tracing::error!("queued alerts not read: {e}"),
+        }
+        if let Err(e) = report(&st).await {
+            tracing::error!("alert delivery not reported: {e}");
+        }
+        tokio::select! {
+            () = st.alert_sender.notified() => {}
+            () = tokio::time::sleep(SENDER_TICK) => {}
+        }
+    }
 }
 
 /// The Owner's test button: one `test` event, sent now, and the answer shown.
@@ -627,10 +634,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
     async fn a_receiver_that_fails_once_gets_the_alert_and_no_other_channel_gets_it_twice() {
-        use qalaa_core::secret::Secret;
-        let url = std::env::var("QALAA_TEST_DATABASE_URL").expect("QALAA_TEST_DATABASE_URL");
-        let pool = qalaa_core::db::connect(&Secret::new(url)).await.unwrap();
-        qalaa_core::db::migrate(&pool).await.unwrap();
+        let pool = qalaa_core::db::test_pool().await;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();

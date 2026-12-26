@@ -278,10 +278,13 @@ pub async fn create_post(
                 "servers.key_rotate.err_no_active",
             ),
         ),
-        Err(e) => {
-            tracing::error!("key rotation: new key not created: {e}");
-            (Outcome::Failure, internal(cx.locale))
-        }
+        Err(e) => (
+            Outcome::Failure,
+            internal(
+                cx.locale,
+                format_args!("key rotation: new key not created: {e}"),
+            ),
+        ),
     };
     audit(
         &st,
@@ -314,12 +317,14 @@ pub async fn test_post(State(st): State<AppState>, Extension(cx): Extension<Ctx>
             );
         }
         Err(e) => {
-            tracing::error!("key rotation: staged key not read: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("key rotation: staged key not read: {e}"),
+            );
         }
     }
     let Some(servers) = affected(&st).await else {
-        return internal(cx.locale);
+        return internal(cx.locale, "servers for key rotation not read");
     };
     let results = probe_all(servers, &qalaa_ssh::staged_path(&st.cfg.ssh_key_path)).await;
     audit(
@@ -362,12 +367,14 @@ pub async fn switch_post(
             );
         }
         Err(e) => {
-            tracing::error!("key rotation: staged key not read: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("key rotation: staged key not read: {e}"),
+            );
         }
     }
     let Some(servers) = affected(&st).await else {
-        return internal(cx.locale);
+        return internal(cx.locale, "servers for key rotation not read");
     };
     // Tested again now, under the lock: an earlier test says nothing about this moment.
     let results = probe_all(servers, &qalaa_ssh::staged_path(&st.cfg.ssh_key_path)).await;
@@ -453,10 +460,13 @@ pub async fn discard_post(State(st): State<AppState>, Extension(cx): Extension<C
                 "servers.key_rotate.err_no_staged",
             ),
         ),
-        Err(e) => {
-            tracing::error!("key rotation: staged key not removed: {e}");
-            (Outcome::Failure, internal(cx.locale))
-        }
+        Err(e) => (
+            Outcome::Failure,
+            internal(
+                cx.locale,
+                format_args!("key rotation: staged key not removed: {e}"),
+            ),
+        ),
     };
     audit(
         &st,

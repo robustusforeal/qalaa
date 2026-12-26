@@ -108,8 +108,7 @@ pub async fn logs_get(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("logs: get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("logs: get app failed: {e}"));
         }
     };
     let head = format!(
@@ -151,8 +150,7 @@ pub async fn logs_get(
             Ok(Some(s)) => s,
             Ok(None) => return not_found(l),
             Err(e) => {
-                tracing::error!("logs: server lookup failed: {e}");
-                return internal(l);
+                return internal(l, format_args!("logs: server lookup failed: {e}"));
             }
         };
         audit(
@@ -260,8 +258,7 @@ pub async fn download_get(
         Ok(Some(app)) => app,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("logs download: get app failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("logs download: get app failed: {e}"));
         }
     };
     let Some(container) = app.current_container.clone().filter(|c| valid_container(c)) else {
@@ -271,8 +268,7 @@ pub async fn download_get(
         Ok(Some(s)) => s,
         Ok(None) => return not_found(l),
         Err(e) => {
-            tracing::error!("logs download: server lookup failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("logs download: server lookup failed: {e}"));
         }
     };
     // The outcome is recorded once the read is known, and never holds log text.

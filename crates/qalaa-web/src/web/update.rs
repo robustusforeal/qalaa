@@ -241,8 +241,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
     let prereleases = match update_store::prereleases(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("read update settings failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("read update settings failed: {e}"));
         }
     };
     let waiting = pending().await;
@@ -343,8 +342,7 @@ pub async fn settings_post(
     };
     let on = !f.prereleases.is_empty();
     if let Err(e) = update_store::set_prereleases(&st.pool, on).await {
-        tracing::error!("save update settings failed: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("save update settings failed: {e}"));
     }
     audit(
         &st,
@@ -381,8 +379,7 @@ pub async fn apply_post(
     let prereleases = match update_store::prereleases(&st.pool).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("read update settings failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("read update settings failed: {e}"));
         }
     };
     // The release comes from the saved list and the request is built from it. The posted

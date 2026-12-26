@@ -182,13 +182,12 @@ pub async fn demo_enter_post(
     let id = match store::ensure_demo_user(&st.pool).await {
         Ok(id) => id,
         Err(e) => {
-            tracing::error!("demo user unavailable: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("demo user unavailable: {e}"));
         }
     };
     match start_session(&st, id, Stage::Full, cx.session.as_ref()).await {
         Ok(c) => with_cookies(redirect("/"), &[c]),
-        Err(()) => internal(cx.locale),
+        Err(()) => internal(cx.locale, "demo session not started"),
     }
 }
 
@@ -260,10 +259,7 @@ pub async fn setup_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>
     match store::user_count(&st.pool).await {
         Ok(0) => setup_page(&cx, StatusCode::OK, None),
         Ok(_) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("setup check failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("setup check failed: {e}")),
     }
 }
 
@@ -278,8 +274,7 @@ pub async fn setup_post(
         Ok(0) => {}
         Ok(_) => return not_found(cx.locale),
         Err(e) => {
-            tracing::error!("setup check failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("setup check failed: {e}"));
         }
     }
     if limited(&st, &ik, &uk) {
@@ -323,7 +318,7 @@ pub async fn setup_post(
             .await;
             match start_session(&st, id, Stage::Enrol, None).await {
                 Ok(c) => with_cookies(redirect("/2fa/enrol"), &[c]),
-                Err(()) => internal(cx.locale),
+                Err(()) => internal(cx.locale, "enrolment session not started"),
             }
         }
         Ok(SetupOutcome::Closed) => {
@@ -344,8 +339,7 @@ pub async fn setup_post(
         }
         Err(e) => {
             refund(&st, &ik, &uk);
-            tracing::error!("create owner failed: {e}");
-            internal(cx.locale)
+            internal(cx.locale, format_args!("create owner failed: {e}"))
         }
     }
 }
@@ -443,7 +437,7 @@ pub async fn recover_post(
         qalaa_core::auth::token::new_token(),
     ) else {
         st.ip_limiter.refund(&ik);
-        return internal(cx.locale);
+        return internal(cx.locale, "no session tokens made");
     };
     let token_hash = hash_token(f.token.trim());
     match store::enrol_token_account(&st.pool, &token_hash).await {
@@ -476,8 +470,7 @@ pub async fn recover_post(
         Ok(_) => {}
         Err(e) => {
             st.ip_limiter.refund(&ik);
-            tracing::error!("recovery token lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("recovery token lookup failed: {e}"));
         }
     }
     // Token and session are stored together: a failed insert leaves the token unspent.
@@ -520,8 +513,7 @@ pub async fn recover_post(
         }
         Err(e) => {
             st.ip_limiter.refund(&ik);
-            tracing::error!("recovery token check failed: {e}");
-            internal(cx.locale)
+            internal(cx.locale, format_args!("recovery token check failed: {e}"))
         }
     }
 }
@@ -568,8 +560,7 @@ pub async fn login_post(
     let user = match store::find_user_by_name(&st.pool, &uk["user:".len()..]).await {
         Ok(u) => u,
         Err(e) => {
-            tracing::error!("login lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("login lookup failed: {e}"));
         }
     };
     // A disabled account fails exactly like a wrong password, after the same hashing work.
@@ -619,7 +610,7 @@ pub async fn login_post(
     refund(&st, &ik, &uk);
     match start_password_session(&st, u.id, &cx, &u.password_hash).await {
         Ok(c) => with_cookies(redirect("/2fa/verify"), &[c]),
-        Err(()) => internal(cx.locale),
+        Err(()) => internal(cx.locale, "password session not started"),
     }
 }
 
@@ -692,7 +683,7 @@ pub async fn verify_post(
             .await;
             match start_factor_session(&st, a.info.user_id, &cx).await {
                 Ok(c) => with_cookies(redirect("/"), &[c]),
-                Err(()) => internal(cx.locale),
+                Err(()) => internal(cx.locale, "session not started after the factor"),
             }
         }
         Ok(false) => {
@@ -710,7 +701,7 @@ pub async fn verify_post(
         }
         Err(()) => {
             refund(&st, &ik, &uk); // a server fault is not a guess
-            internal(cx.locale)
+            internal(cx.locale, "second factor not checked")
         }
     }
 }
@@ -806,31 +797,32 @@ async fn start_enrolment(
             .and_then(|u| u.totp_secret_enc)
             .and_then(|s| st.vault.open(&s, user.as_bytes()).ok()),
         Err(e) => {
-            tracing::error!("pending totp lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("pending totp lookup failed: {e}"));
         }
     };
     let secret = match pending {
         Some(s) => s,
         None => {
-            let Ok(secret) = totp::new_secret() else {
-                return internal(cx.locale);
+            let secret = match totp::new_secret() {
+                Ok(v) => v,
+                Err(e) => return internal(cx.locale, format_args!("new_secret failed: {e}")),
             };
-            let Ok(sealed) = st.vault.seal(&secret, user.as_bytes()) else {
-                return internal(cx.locale);
+            let sealed = match st.vault.seal(&secret, user.as_bytes()) {
+                Ok(v) => v,
+                Err(e) => return internal(cx.locale, format_args!("seal failed: {e}")),
             };
             match store::put_pending_totp(&st.pool, user, &sealed).await {
                 Ok(true) => secret,
                 Ok(false) => return redirect("/"),
                 Err(e) => {
-                    tracing::error!("pending totp store failed: {e}");
-                    return internal(cx.locale);
+                    return internal(cx.locale, format_args!("pending totp store failed: {e}"));
                 }
             }
         }
     };
-    let Ok(url) = totp::otpauth_url(&secret, name) else {
-        return internal(cx.locale);
+    let url = match totp::otpauth_url(&secret, name) {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("otpauth_url failed: {e}")),
     };
     enrol_page(
         cx,
@@ -884,8 +876,7 @@ pub async fn enrol_post(
         Ok(Some(u)) => u,
         Ok(None) => return redirect("/login"),
         Err(e) => {
-            tracing::error!("enrol lookup failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("enrol lookup failed: {e}"));
         }
     };
     let step = user
@@ -914,16 +905,16 @@ pub async fn enrol_post(
         .await;
     };
     refund(&st, &ik, &uk);
-    let Ok(codes) = totp::new_recovery_codes() else {
-        return internal(cx.locale);
+    let codes = match totp::new_recovery_codes() {
+        Ok(v) => v,
+        Err(e) => return internal(cx.locale, format_args!("new_recovery_codes failed: {e}")),
     };
     let hashes: Vec<[u8; 32]> = codes.iter().map(|c| totp::recovery_hash(c)).collect();
     match store::confirm_totp(&st.pool, user.id, step, &hashes).await {
         Ok(true) => {}
         Ok(false) => return redirect("/"),
         Err(e) => {
-            tracing::error!("confirm totp failed: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("confirm totp failed: {e}"));
         }
     }
     audit(
@@ -937,7 +928,7 @@ pub async fn enrol_post(
     .await;
     let cookie = match start_factor_session(&st, user.id, &cx).await {
         Ok(c) => c,
-        Err(()) => return internal(cx.locale),
+        Err(()) => return internal(cx.locale, "session not started after recovery"),
     };
     with_cookies(recovery_page(cx.locale, &codes), &[cookie])
 }
@@ -962,8 +953,7 @@ pub async fn logout_post(State(st): State<AppState>, Extension(cx): Extension<Ct
         return redirect("/login");
     };
     if let Err(e) = store::revoke_session(&st.pool, &a.id_hash).await {
-        tracing::error!("logout revoke failed: {e}");
-        return internal(cx.locale);
+        return internal(cx.locale, format_args!("logout revoke failed: {e}"));
     }
     audit(
         &st,

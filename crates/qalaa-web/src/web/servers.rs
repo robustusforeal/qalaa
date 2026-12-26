@@ -573,10 +573,7 @@ pub async fn confirm_post(
             Some(&f),
             "",
         ),
-        Err(e) => {
-            tracing::error!("add server failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("add server failed: {e}")),
     }
 }
 
@@ -672,10 +669,10 @@ async fn server_or_error(st: &AppState, cx: &Ctx, id: Uuid) -> Result<ServerReco
     match store::get_server(&st.pool, id).await {
         Ok(Some(s)) => Ok(s),
         Ok(None) => Err(not_found(cx.locale)),
-        Err(e) => {
-            tracing::error!("server lookup failed: {e}");
-            Err(internal(cx.locale))
-        }
+        Err(e) => Err(internal(
+            cx.locale,
+            format_args!("server lookup failed: {e}"),
+        )),
     }
 }
 
@@ -863,10 +860,7 @@ pub async fn edit_confirm_post(
         }
         Ok(store::TargetUpdate::Busy) => refused(&cx, StatusCode::CONFLICT, "servers.edit.busy"),
         Ok(store::TargetUpdate::NotFound) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("update server failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("update server failed: {e}")),
     }
 }
 
@@ -891,12 +885,10 @@ pub async fn key_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) 
     let key = match made {
         Ok(Ok(k)) => k,
         Ok(Err(e)) => {
-            tracing::error!("panel ssh key unavailable: {e}");
-            return internal(l);
+            return internal(l, format_args!("panel ssh key unavailable: {e}"));
         }
         Err(e) => {
-            tracing::error!("panel ssh key task failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("panel ssh key task failed: {e}"));
         }
     };
     if key.generated {
@@ -940,8 +932,7 @@ pub async fn remove_post(
     let server = match store::get_server(&st.pool, id).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("server not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("server not read: {e}"));
         }
     };
     let Some(server) = server else {
@@ -961,15 +952,16 @@ pub async fn remove_post(
     let mut ending = match super::monitor_worker::retire_scoped(&st, id).await {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("monitoring: alerts of the server not ended: {e}");
-            return internal(cx.locale);
+            return internal(
+                cx.locale,
+                format_args!("monitoring: alerts of the server not ended: {e}"),
+            );
         }
     };
     match store::remove_server(&mut *ending.tx, id).await {
         Ok(true) => {
             if let Err(e) = ending.commit(&st).await {
-                tracing::error!("server removal not committed: {e}");
-                return internal(cx.locale);
+                return internal(cx.locale, format_args!("server removal not committed: {e}"));
             }
             audit(
                 &st,
@@ -995,10 +987,7 @@ pub async fn remove_post(
                 &alert(cx.locale, "servers.has_apps"),
             )
         }
-        Err(e) => {
-            tracing::error!("remove server failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("remove server failed: {e}")),
     }
 }
 
@@ -1036,10 +1025,7 @@ pub async fn builder_post(
             .await;
             redirect("/")
         }
-        Err(e) => {
-            tracing::error!("set builder failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("set builder failed: {e}")),
     }
 }
 

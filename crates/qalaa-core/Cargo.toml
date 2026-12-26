@@ -9,6 +9,8 @@ rust-version.workspace = true
 
 [features]
 default = ["db"]
+# The database pool of the tests, shared with the other crates' tests.
+test-support = ["db"]
 # What the backup host trait needs (channels). Kept apart from db so the SSH crate can use it.
 runtime = ["dep:tokio"]
 # Argon2 verification and the basic auth check, without the database stack. The proxy
@@ -45,6 +47,8 @@ totp-rs = { version = "6.0.0", features = ["otpauth"], optional = true }
 ring = { version = "0.17.14", optional = true }
 
 [dev-dependencies]
+# The integration tests of this crate use `db::test_pool` too.
+qalaa-core = { path = ".", features = ["test-support"] }
 # Property tests for the cron, CIDR and backup stream code.
 proptest = { version = "1", default-features = false, features = ["std"] }
 

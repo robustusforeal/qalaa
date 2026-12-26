@@ -160,8 +160,7 @@ async fn render(
     let items = match api_token::list(&st.pool, only_user).await {
         Ok(i) => i,
         Err(e) => {
-            tracing::error!("list api tokens failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("list api tokens failed: {e}"));
         }
     };
     let body = format!(
@@ -250,8 +249,9 @@ pub async fn create_post(
     {
         return r;
     }
-    let Ok(g) = api_token::generate() else {
-        return internal(l);
+    let g = match api_token::generate() {
+        Ok(v) => v,
+        Err(e) => return internal(l, format_args!("generate failed: {e}")),
     };
     let session = Some(a.id_hash.as_slice());
     let created =
@@ -260,8 +260,7 @@ pub async fn create_post(
         Ok(Some(id)) => id,
         Ok(None) => return refuse(&st, &cx, "tokens.err.limit", user, creator).await,
         Err(e) => {
-            tracing::error!("create api token failed: {e}");
-            return internal(l);
+            return internal(l, format_args!("create api token failed: {e}"));
         }
     };
     audit(
@@ -297,8 +296,7 @@ pub async fn revoke_post(
     let tokens = match api_token::list(&st.pool, only_user).await {
         Ok(v) => v,
         Err(e) => {
-            tracing::error!("api tokens not read: {e}");
-            return internal(cx.locale);
+            return internal(cx.locale, format_args!("api tokens not read: {e}"));
         }
     };
     let Some(token) = tokens.into_iter().find(|i| i.id == id) else {
@@ -328,10 +326,7 @@ pub async fn revoke_post(
             redirect("/settings/tokens?revoked=1")
         }
         Ok(false) => not_found(cx.locale),
-        Err(e) => {
-            tracing::error!("revoke api token failed: {e}");
-            internal(cx.locale)
-        }
+        Err(e) => internal(cx.locale, format_args!("revoke api token failed: {e}")),
     }
 }
 

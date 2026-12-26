@@ -95,8 +95,10 @@ pub async fn dismiss_post(
     let facts = match home_store::load_facts(&st.pool, now_secs()).await {
         Ok(x) => x,
         Err(e) => {
-            tracing::error!("home dismiss failed to read: {e}");
-            return super::common::internal(cx.locale);
+            return super::common::internal(
+                cx.locale,
+                format_args!("home dismiss failed to read: {e}"),
+            );
         }
     };
     if let Some(p) = home_cards::problems(&facts)
@@ -105,8 +107,7 @@ pub async fn dismiss_post(
         && let Err(e) =
             home_store::dismiss(&st.pool, a.info.user_id, &p.key(), &p.fingerprint).await
     {
-        tracing::error!("home dismiss failed: {e}");
-        return super::common::internal(cx.locale);
+        return super::common::internal(cx.locale, format_args!("home dismiss failed: {e}"));
     }
     redirect("/home")
 }
