@@ -690,7 +690,7 @@ mod tests {
         for locale in [Locale::En, Locale::Ar] {
             let h = table_head(locale);
             assert_eq!(h.matches("<th scope=\"col\">").count(), 6);
-            assert!(!h.contains("<th scope=\"col\"></th>"), "{h}");
+            assert!(!h.contains("<th scope=\"col\"></th>"));
             assert!(h.contains(&*esc(&t(locale, "servers.col.actions"))));
         }
     }

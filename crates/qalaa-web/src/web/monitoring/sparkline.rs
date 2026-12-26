@@ -103,17 +103,14 @@ mod tests {
     fn the_line_runs_from_edge_to_edge_and_is_scaled() {
         let s = sparkline(EN, &[0.0, 100.0], 100.0, "cpu");
         assert!(s.starts_with("<svg role=\"img\" aria-label=\"cpu: "));
-        assert!(s.contains("points=\"0.0,27.0 120.0,1.0\""), "{s}");
+        assert!(s.contains("points=\"0.0,27.0 120.0,1.0\""));
         assert!(!s.contains("<script"));
     }
 
     #[test]
     fn the_label_has_the_newest_value_and_the_range() {
         let s = sparkline(EN, &[3.4, 41.0, 12.2], 100.0, "CPU");
-        assert!(
-            s.contains("aria-label=\"CPU: 12 percent now, 3 to 41 over the period\""),
-            "{s}"
-        );
+        assert!(s.contains("aria-label=\"CPU: 12 percent now, 3 to 41 over the period\""));
         let ar = sparkline(Locale::Ar, &[3.4, 41.0, 12.2], 100.0, "CPU");
         assert!(ar.contains("CPU: 12 ") && !ar.contains("{last}") && !ar.contains("{name}"));
     }
@@ -121,21 +118,15 @@ mod tests {
     #[test]
     fn a_flat_series_says_it_was_steady() {
         let s = sparkline(EN, &[7.0, 7.2, 6.9], 100.0, "RAM");
-        assert!(
-            s.contains("aria-label=\"RAM: 7 percent, steady over the period\""),
-            "{s}"
-        );
+        assert!(s.contains("aria-label=\"RAM: 7 percent, steady over the period\""));
         assert!(!s.contains("{min}"));
     }
 
     #[test]
     fn out_of_range_and_broken_values_stay_inside_the_box() {
         let s = sparkline(EN, &[-50.0, 500.0, f64::NAN], 100.0, "x");
-        assert!(
-            s.contains("0.0,27.0") && s.contains("60.0,1.0") && s.contains("120.0,27.0"),
-            "{s}"
-        );
-        assert!(s.contains("0 percent now, 0 to 100 over"), "{s}");
+        assert!(s.contains("0.0,27.0") && s.contains("60.0,1.0") && s.contains("120.0,27.0"));
+        assert!(s.contains("0 percent now, 0 to 100 over"));
     }
 
     #[test]

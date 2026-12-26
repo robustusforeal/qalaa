@@ -857,8 +857,8 @@ mod tests {
             session: None,
         };
         let h = deliveries_block(Locale::En, &cx, &rows);
-        assert!(!h.contains("SECRETTOKEN") && !h.contains("k=v"), "{h}");
-        assert!(h.contains("example") && h.contains("/resend"), "{h}");
+        assert!(!h.contains("SECRETTOKEN") && !h.contains("k=v"));
+        assert!(h.contains("example") && h.contains("/resend"));
         let ok = DeliveryRow {
             status: "ok".into(),
             ..rows[0].clone()

@@ -380,7 +380,7 @@ mod nav_tests {
             };
             let h = nav(&cx);
             for o in Locale::ALL {
-                assert!(h.contains(&*html!("<option value=\"{}\"", o.code())), "{h}");
+                assert!(h.contains(&*html!("<option value=\"{}\"", o.code())));
             }
             assert!(h.contains("name=\"next\" value=\"/apps\""), "{h}");
             assert!(h.contains("action=\"/login\""), "{h}");

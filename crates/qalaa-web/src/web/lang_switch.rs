@@ -83,7 +83,7 @@ mod tests {
     fn the_public_links_name_every_language_and_hold_no_form() {
         let h = links(Locale::En);
         for o in Locale::ALL {
-            assert!(h.contains(&format!("href=\"?lang={}\"", o.code())), "{h}");
+            assert!(h.contains(&format!("href=\"?lang={}\"", o.code())));
         }
         assert!(h.contains("hreflang=\"en\" aria-current=\"true\""));
         assert!(!h.contains("<form"));
@@ -97,7 +97,7 @@ mod tests {
                 h.contains(&format!("<option value=\"{}\"", o.code())),
                 "{h}"
             );
-            assert!(h.contains(&*esc(o.endonym())), "{h}");
+            assert!(h.contains(&*esc(o.endonym())));
         }
         assert!(h.contains("<option value=\"en\" lang=\"en\" selected>"));
         assert!(!h.contains("<option value=\"ar\" lang=\"ar\" selected>"));
