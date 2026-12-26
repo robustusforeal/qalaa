@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::Settings;
 use super::rules::{DomainRule, Existing, GroupRule, Rules};
+use crate::audit::{AuditEvent, Outcome};
 use crate::auth::crypto::SecretBox;
 use crate::role::Role;
 use crate::secret::Secret;
@@ -220,6 +221,58 @@ pub async fn save(pool: &PgPool, vault: &SecretBox, s: &Settings) -> Result<(), 
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Sets the role that a company sign-in's groups give, in one transaction with the end of
+/// the user's sessions and the audit row. It decides under the user's row lock and only while
+/// the setting is still on and the account is enabled, not the Owner's and still linked to
+/// `email`. Returns the role the user holds now (`None` if this sign-in may not decide it)
+/// and, when it was changed, the one held before.
+pub async fn sync_role(
+    pool: &PgPool,
+    id: Uuid,
+    email: &str,
+    role: Role,
+    action: &str,
+) -> Result<Option<(Role, Option<Role>)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM users
+         WHERE id = $1 AND email = $2 AND role <> 'owner' AND disabled_at IS NULL
+           AND EXISTS (SELECT 1 FROM oidc_settings WHERE sync_roles)
+         FOR UPDATE",
+    )
+    .bind(id)
+    .bind(email)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(old) = current.and_then(|r| Role::parse(&r)) else {
+        return Ok(None);
+    };
+    if old == role || role == Role::Owner {
+        return Ok(Some((old, None)));
+    }
+    sqlx::query("UPDATE users SET role = $2 WHERE id = $1")
+        .bind(id)
+        .bind(role.as_str())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let ev = AuditEvent {
+        actor_kind: "user",
+        actor_id: id.to_string(),
+        actor_role: Some(role),
+        action: action.to_owned(),
+        resource: format!("user:{id}"),
+        outcome: Outcome::Success,
+        detail: serde_json::json!({ "from": old.as_str(), "role": role.as_str(), "source": "oidc" }),
+    };
+    crate::audit::append(&mut *tx, &ev).await?;
+    tx.commit().await?;
+    Ok(Some((role, Some(old))))
 }
 
 pub async fn find_user_by_email(

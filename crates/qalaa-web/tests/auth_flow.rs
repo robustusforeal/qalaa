@@ -1899,9 +1899,11 @@ async fn company_sign_in_keeps_the_role_in_step_only_when_asked() {
     let cases = [
         (false, vec!["ops"], Role::Viewer),
         (true, vec!["ops"], Role::Admin),
+        (true, vec!["ops"], Role::Admin),
         (true, vec![], Role::Viewer),
     ];
     let mut earlier: Vec<Client> = Vec::new();
+    let mut held = Role::Viewer;
     for (on, groups, want) in cases {
         settings.sync_roles = on;
         oidc_store::save(&e.pool, &e.state.vault, &settings.validate(false).unwrap())
@@ -1918,13 +1920,19 @@ async fn company_sign_in_keeps_the_role_in_step_only_when_asked() {
         assert_eq!(c.get("/").await.status, StatusCode::OK);
         let user = store::find_user(&e.pool, ann).await.unwrap().unwrap();
         assert_eq!(user.role, want);
-        // A changed role ends the sessions of the old one.
-        if on {
-            for old in &mut earlier {
-                assert_ne!(old.get("/").await.status, StatusCode::OK);
+        // A changed role ends the sessions of the old one; an unchanged one keeps them.
+        for old in &mut earlier {
+            let r = old.get("/").await;
+            if want == held {
+                assert_eq!(r.status, StatusCode::OK);
+            } else {
+                assert_eq!(r.location(), "/login");
             }
+        }
+        if want != held {
             earlier.clear();
         }
+        held = want;
         earlier.push(c);
     }
     let changes: i64 = sqlx::query_scalar(

@@ -13,8 +13,8 @@ use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::i18n::t;
 use qalaa_core::oidc::flow::{FLOW_TTL_SECS, Flow};
 use qalaa_core::oidc::rules::{Decision, Existing, decide, resolve_role};
-use qalaa_core::oidc::store::{self, Login};
-use qalaa_core::oidc::token::{Expect, Identity, parse_jwks, verify_id_token};
+use qalaa_core::oidc::store::{self, Login, sync_role};
+use qalaa_core::oidc::token::{Expect, Identity, MAX_GROUPS, parse_jwks, verify_id_token};
 use qalaa_core::oidc::{Endpoints, TokenAuth, discovery_url, parse_discovery};
 use qalaa_core::role::Role;
 use qalaa_core::store::Stage;
@@ -25,6 +25,7 @@ use super::common::{audit, internal, not_found, start_session_checked, with_cook
 use super::ctx::Ctx;
 use super::html::{esc, page, redirect};
 use super::oidc_http::{self, MAX_DOCUMENT, MAX_TOKEN_RESPONSE};
+use super::outgoing;
 use super::state::{AppState, OidcFake};
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
@@ -247,33 +248,32 @@ async fn resolve_user(
         Decision::SignIn(uid) => {
             let old = existing.map_or(Role::Viewer, |Existing { role, .. }| role);
             let rules = login.stored.rules();
-            // With no group rules there is nothing to stay in step with.
-            if !login.stored.sync_roles || rules.groups.is_empty() {
+            // With no group rules there is nothing to stay in step with, and a group list cut
+            // at the limit may be missing the group that decides.
+            if !login.stored.sync_roles || rules.groups.is_empty() || id.groups.len() >= MAX_GROUPS
+            {
                 return Ok((uid, old));
             }
-            let role = resolve_role(&rules, &id.groups);
-            if role == old {
-                return Ok((uid, old));
-            }
-            // Ends the sessions of the old role; API tokens follow their owner's role.
-            let changed = qalaa_core::store::set_role(&st.pool, uid, role)
+            let want = resolve_role(&rules, &id.groups);
+            // API tokens follow their owner's role.
+            let synced = sync_role(&st.pool, uid, &id.email, want, actions::ROLE_CHANGE)
                 .await
                 .map_err(|e| {
                     tracing::error!("oidc role update failed: {e}");
                     "database_error"
                 })?;
-            if !changed {
-                return Err("role_update_failed");
+            let Some((role, previous)) = synced else {
+                return Ok((uid, old));
+            };
+            if let Some(previous) = previous {
+                outgoing::emit_for_audit(
+                    st,
+                    actions::ROLE_CHANGE,
+                    &format!("user:{uid}"),
+                    Outcome::Success,
+                    serde_json::json!({ "from": previous.as_str(), "role": role.as_str(), "source": "oidc" }),
+                );
             }
-            audit(
-                st,
-                Some((uid, role)),
-                actions::ROLE_CHANGE,
-                &format!("user:{uid}"),
-                Outcome::Success,
-                serde_json::json!({ "from": old.as_str(), "role": role.as_str(), "source": "oidc" }),
-            )
-            .await;
             Ok((uid, role))
         }
         Decision::Create(role) => {

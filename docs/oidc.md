@@ -45,7 +45,7 @@ The signature primitives are `ring`'s; nothing is hand written.
 ## Not included
 
 - Single logout or back-channel logout; the provider's session is not touched when a panel session ends.
-- Changing a role between sign-ins: a user removed from a group keeps the old role until they sign in again. Disable the account to cut access at once.
+- Changing a role between sign-ins: a user removed from a group keeps the old role until they sign in again with role synchronization on and a group rule set; otherwise the Owner changes the role on the Users page. Disable the account to cut access at once.
 - Refresh tokens and the access token: only the ID token is used.
 - A provider that sits on a private address.
 
