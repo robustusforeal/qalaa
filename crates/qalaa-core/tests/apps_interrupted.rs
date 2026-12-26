@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{DIGEST_A, DIGEST_B, new_app, pool};
 use qalaa_core::apps::{self, Begin, DeployStatus};
+use qalaa_core::deploy::reconcile::{self as reconcile, Interrupted, pending};
 use qalaa_core::deploy::{AppName, ContainerSpec, HealthTarget};
-use qalaa_core::proxy_store;
-use qalaa_core::reconcile::{self, Interrupted, pending};
+use qalaa_core::proxy::store as proxy_store;
 use qalaa_core::runtime::{Health, Runtime, RuntimeError};
-use qalaa_core::stack_store::{self, NewStack, Status};
+use qalaa_core::stack::store::{self as stack_store, NewStack, Status};
 use sqlx::PgPool;
 use uuid::Uuid;
 

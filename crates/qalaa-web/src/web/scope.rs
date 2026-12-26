@@ -16,11 +16,11 @@ use qalaa_core::auth::scope::{PathVerdict, check_path};
 use qalaa_core::store::Stage;
 use uuid::Uuid;
 
-use super::actions;
-use super::common::{audit, forbidden, not_found};
-use super::ctx::Ctx;
-use super::html::redirect;
-use super::state::AppState;
+use crate::web::actions;
+use crate::web::common::{audit, forbidden, not_found};
+use crate::web::ctx::Ctx;
+use crate::web::html::redirect;
+use crate::web::state::AppState;
 
 /// A path is attacker text; only this much of it is stored.
 const MAX_RESOURCE: usize = 200;

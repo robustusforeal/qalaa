@@ -8,7 +8,7 @@ use bytes::Bytes;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::prelude::*;
 use pingora::server::configuration::ServerConf;
-use qalaa_core::proxy_config::Upstream;
+use qalaa_core::proxy::config::Upstream;
 
 use crate::acme::Challenges;
 use crate::ratelimit::RateLimiter;

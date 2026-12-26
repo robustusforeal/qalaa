@@ -14,10 +14,10 @@ use qalaa_core::i18n::{Locale, t};
 use qalaa_core::store::{self, SessionInfo};
 use tracing::Instrument;
 
-use super::actions;
-use super::common::{REFERENCE, audit, new_reference, parent_page, who};
-use super::html::{BACK, esc, page, redirect};
-use super::state::AppState;
+use crate::web::actions;
+use crate::web::common::{REFERENCE, audit, new_reference, parent_page, who};
+use crate::web::html::{BACK, esc, page, redirect};
+use crate::web::state::AppState;
 
 // With Secure cookies the names carry `__Host-`: a browser then accepts them only from this
 // exact host, so an app on a sibling subdomain cannot plant one. Plain names on loopback HTTP.
@@ -359,7 +359,7 @@ fn safe_next(v: &str) -> bool {
 
 /// Wire bytes a pasted `.env` may take: every decoded byte can become `%XX`, plus the
 /// field names and the CSRF token. The decoded cap stays `app_env::MAX_PASTE_BYTES`.
-const PASTE_FORM_BYTES: usize = qalaa_core::app_env::MAX_PASTE_BYTES * 3 + 4096;
+const PASTE_FORM_BYTES: usize = qalaa_core::apps::env::MAX_PASTE_BYTES * 3 + 4096;
 
 /// Wire bytes a workspace file may take on its two routes: every byte can become `%XX`, plus
 /// the CSRF token and the plan fingerprint of the apply step.
@@ -500,10 +500,12 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         action: req.uri().path().to_owned(),
         setup_left: match &session {
             Some(a) if a.info.stage == store::Stage::Full => {
-                super::home::setup_left(&st.pool).await.unwrap_or_else(|e| {
-                    tracing::error!("setup steps count failed: {e}");
-                    0
-                })
+                crate::web::home::home_page::setup_left(&st.pool)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::error!("setup steps count failed: {e}");
+                        0
+                    })
             }
             _ => 0,
         },

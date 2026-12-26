@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use qalaa_core::digest::sha256_hex;
-use qalaa_core::proxy_access;
-use qalaa_core::proxy_config::{BasicAuth, Route, Upstream};
+use qalaa_core::proxy::access as proxy_access;
+use qalaa_core::proxy::config::{BasicAuth, Route, Upstream};
 use qalaa_core::ratelimit::{Acquire, FailureLimiter};
 
 use crate::acme::Challenges;
@@ -217,7 +217,7 @@ fn pick(route: &Route, ip: Option<IpAddr>) -> Upstream {
 /// Runs the access rules of a route in order: address allowlist, maintenance, then
 /// credentials. The cheap checks come first so a denied client never costs a hash.
 fn gate(route: &Route, client: &Client<'_>) -> Decision {
-    let in_list = |list: &[qalaa_core::proxy_config::Cidr]| {
+    let in_list = |list: &[qalaa_core::proxy::config::Cidr]| {
         client
             .ip
             .is_some_and(|ip| list.iter().any(|c| c.contains(ip)))
@@ -496,7 +496,7 @@ mod tests {
     // ---- access rules --------------------------------------------------------
 
     use qalaa_core::passhash;
-    use qalaa_core::proxy_config::{Access, Cidr, Maintenance, RouteConfig, RouteEntry};
+    use qalaa_core::proxy::config::{Access, Cidr, Maintenance, RouteConfig, RouteEntry};
 
     fn rand_pw() -> String {
         use std::hash::{BuildHasher, Hasher};
@@ -522,7 +522,7 @@ mod tests {
     }
 
     fn cidrs(s: &str) -> Vec<Cidr> {
-        qalaa_core::proxy_config::parse_cidr_list(s).unwrap()
+        qalaa_core::proxy::config::parse_cidr_list(s).unwrap()
     }
 
     fn active_with(access: Access) -> std::sync::Arc<Active> {
@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn the_rate_limit_answers_429_per_client_and_costs_nothing_when_unset() {
-        use qalaa_core::proxy_config::RateLimit;
+        use qalaa_core::proxy::config::RateLimit;
         let a = active_with(Access {
             rate: Some(RateLimit { rps: 1, burst: 2 }),
             ..Access::default()
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn basic_auth_needs_good_credentials() {
         let (pw, wrong) = (rand_pw(), rand_pw());
-        let auth = qalaa_core::proxy_config::BasicAuth {
+        let auth = qalaa_core::proxy::config::BasicAuth {
             user: "ops".into(),
             hash: passhash::hash(&pw).unwrap(),
         };
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn the_allowlist_is_checked_before_the_password() {
         let pw = rand_pw();
-        let auth = qalaa_core::proxy_config::BasicAuth {
+        let auth = qalaa_core::proxy::config::BasicAuth {
             user: "ops".into(),
             hash: passhash::hash(&pw).unwrap(),
         };
@@ -870,7 +870,7 @@ mod tests {
     #[test]
     fn repeated_wrong_passwords_get_429_without_hashing_and_per_address() {
         let (pw, wrong) = (rand_pw(), rand_pw());
-        let auth = qalaa_core::proxy_config::BasicAuth {
+        let auth = qalaa_core::proxy::config::BasicAuth {
             user: "ops".into(),
             hash: passhash::hash(&pw).unwrap(),
         };

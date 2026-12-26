@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::proxy_tls_samples;
 use super::{Entity, Sample};
-use crate::proxy_config::ProxyStatus;
+use crate::proxy::config::ProxyStatus;
 
 /// More than this many containers or mounts in one round are ignored.
 const MAX_ITEMS: usize = 300;

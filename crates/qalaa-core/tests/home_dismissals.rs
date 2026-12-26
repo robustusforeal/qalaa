@@ -8,8 +8,8 @@ mod common;
 
 use common::{new_app, pool};
 use qalaa_core::home::Attention;
-use qalaa_core::home_cards::{Problem, problems, visible};
-use qalaa_core::home_store::{dismiss, dismissals, load_facts};
+use qalaa_core::home::cards::{Problem, problems, visible};
+use qalaa_core::home::store::{dismiss, dismissals, load_facts};
 use qalaa_core::monitor::store::{insert_samples, server_up};
 use sqlx::PgPool;
 use uuid::Uuid;

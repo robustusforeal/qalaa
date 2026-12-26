@@ -4,10 +4,10 @@ An app can mount named Docker volumes, so its data (uploads, a SQLite file, a CM
 every deploy and rollback. Without a volume the container is replaced on each deploy and its
 files are lost.
 
-The code is in [`crates/qalaa-core/src/volumes.rs`](../crates/qalaa-core/src/volumes.rs) (validation),
-[`volumes_store.rs`](../crates/qalaa-core/src/volumes_store.rs) (storage),
+The code is in [`crates/qalaa-core/src/volumes/mod.rs`](../crates/qalaa-core/src/volumes/mod.rs) (validation),
+[`volumes/store.rs`](../crates/qalaa-core/src/volumes/store.rs) (storage),
 [`crates/qalaa-ssh/src/cmd.rs`](../crates/qalaa-ssh/src/cmd.rs) (the `docker run` command) and
-[`crates/qalaa-web/src/web/volumes.rs`](../crates/qalaa-web/src/web/volumes.rs) (the app page).
+[`crates/qalaa-web/src/web/apps/volumes.rs`](../crates/qalaa-web/src/web/apps/volumes.rs) (the app page).
 
 ## How it works
 

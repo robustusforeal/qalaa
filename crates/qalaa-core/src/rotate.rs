@@ -5,11 +5,17 @@
 
 use sqlx::PgPool;
 
+use crate::apps;
 use crate::audit::{self, AuditEvent, Outcome};
 use crate::auth::AuthError;
 use crate::auth::crypto::SecretBox;
+use crate::backup::records as backups;
+use crate::build::store as builds;
 use crate::monitor::channels::{self, Kind};
-use crate::{apps, backups, builds, dns_store, oidc, outgoing, terminal};
+use crate::oidc;
+use crate::outgoing;
+use crate::proxy::dns_store;
+use crate::terminal;
 
 /// The audit action of a rotation that was written.
 pub const ACTION: &str = "key.rotate";

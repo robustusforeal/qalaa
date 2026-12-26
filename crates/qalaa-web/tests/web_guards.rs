@@ -16,6 +16,8 @@ use qalaa_web::web::{AppState, Authed, Config, Ctx, app, parent_page, routes};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+mod common_routes;
+
 fn state() -> AppState {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(300))
@@ -109,66 +111,11 @@ const CSRF_EXEMPT: &[(&str, &str)] = &[
     ),
 ];
 
-const PANEL_SRC: &str = include_str!("../src/web/mod.rs");
-const API_SRC: &str = include_str!("../src/web/api.rs");
-
-/// Every path that `fn <func>` of the source `src` registers with a POST handler. Axum cannot
-/// list its routes, so they are read from the source: a new POST route is found without
-/// anyone having to remember this test.
-fn post_paths(src: &str, func: &str) -> Vec<String> {
-    let head = format!("pub fn {func}() -> Router<AppState> {{");
-    let start = src
-        .find(&head)
-        .unwrap_or_else(|| panic!("{func} not found"));
-    let body = &src[start..];
-    let body = &body[..body.find("\n}").expect("end of the function")];
-    let mut out = Vec::new();
-    for (at, _) in body.match_indices(".route(") {
-        let open = at + ".route".len();
-        let mut depth = 0usize;
-        let end = body[open..]
-            .char_indices()
-            .find_map(|(i, c)| {
-                match c {
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(open + i);
-                        }
-                    }
-                    _ => {}
-                }
-                None
-            })
-            .expect("closing parenthesis of a route");
-        let call = &body[open..=end];
-        let (_, rest) = call.split_once('"').expect("route path");
-        let (path, handlers) = rest.split_once('"').expect("route path end");
-        let is_post = handlers
-            .match_indices("post(")
-            .any(|(i, _)| !handlers[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-        if is_post {
-            out.push(path.to_owned());
-        }
-    }
-    out
-}
-
-/// Every path `fn routes` serves with GET.
-fn get_paths(src: &str) -> Vec<String> {
-    let body = &src[src.find("pub fn routes()").expect("routes")..];
-    let body = &body[..body.find("\n}").expect("end of the function")];
-    body.split(".route(")
-        .skip(1)
-        .filter_map(|call| {
-            let (_, rest) = call.split_once('"')?;
-            let (path, handlers) = rest.split_once('"')?;
-            handlers
-                .match_indices("get(")
-                .any(|(i, _)| !handlers[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-                .then(|| path.to_owned())
-        })
+fn paths_with(src: &str, verb: &str) -> Vec<String> {
+    common_routes::calls(src)
+        .into_iter()
+        .filter(|(_, handlers)| common_routes::has(handlers, verb))
+        .map(|(path, _)| path)
         .collect()
 }
 
@@ -192,7 +139,7 @@ fn concrete(path: &str) -> String {
 
 #[tokio::test]
 async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
-    let paths = post_paths(PANEL_SRC, "routes");
+    let paths = paths_with(&common_routes::panel(), "post");
     assert!(
         paths.len() > 50 && paths.iter().any(|p| p == "/login"),
         "the route reader found {} POST routes",
@@ -236,10 +183,10 @@ async fn every_post_route_refuses_a_request_without_a_valid_csrf_token() {
 
 #[test]
 fn only_the_documented_post_routes_skip_the_csrf_middleware() {
-    let mut outside = post_paths(PANEL_SRC, "hook_routes");
+    let mut outside = paths_with(&common_routes::hooks(), "post");
     // The API router is nested under /api/v1 by `app()`.
     outside.extend(
-        post_paths(API_SRC, "routes")
+        paths_with(&common_routes::api(), "post")
             .iter()
             .map(|p| format!("/api/v1{p}")),
     );
@@ -889,8 +836,8 @@ async fn a_refused_post_is_a_translated_page_with_a_way_on() {
 
 #[test]
 fn every_post_has_a_page_to_go_back_to() {
-    let paths = post_paths(PANEL_SRC, "routes");
-    let gets = get_paths(PANEL_SRC);
+    let paths = paths_with(&common_routes::panel(), "post");
+    let gets = paths_with(&common_routes::panel(), "get");
     let fits = |pattern: &str, path: &str| {
         let (a, b): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
         a.len() == b.len()

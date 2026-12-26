@@ -12,7 +12,7 @@ use instant_acme::{
     Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
     LetsEncrypt, NewAccount, NewOrder, OrderStatus, RetryPolicy,
 };
-use qalaa_core::proxy_config::{CertState, CertStatus, ProxyStatus};
+use qalaa_core::proxy::config::{CertState, CertStatus, ProxyStatus};
 
 use crate::certs::{CertDir, Validity};
 use crate::files::write_atomic;

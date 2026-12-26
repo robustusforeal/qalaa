@@ -2,6 +2,9 @@
 //! or a store by itself: the host and the object store are traits, so the state machines
 //! are tested on fakes. Only the parts that need no database or crypto are always built.
 
+#[cfg(feature = "db")]
+pub mod records;
+
 #[cfg(feature = "runtime")]
 pub mod host;
 pub mod schedule;

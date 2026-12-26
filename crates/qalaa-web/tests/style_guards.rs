@@ -9,12 +9,26 @@ fn source(name: &str) -> String {
         .join("src")
         .join("web")
         .join(name);
-    let text = std::fs::read_to_string(&path).expect("read source");
-    // Only the code of the page, never its test module.
-    match text.find("#[cfg(test)]") {
-        Some(i) => text[..i].to_owned(),
-        None => text,
-    }
+    // A page split into a folder is read whole.
+    let files = if path.exists() {
+        vec![path]
+    } else {
+        std::fs::read_dir(path.with_extension(""))
+            .expect("the page's folder")
+            .map(|e| e.expect("entry").path())
+            .collect()
+    };
+    files
+        .iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(p).expect("read source");
+            // Only the code of the page, never its test module.
+            text.split("#[cfg(test)]")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
 }
 
 /// Every place the key is used as a button label, with the text before it on the line.
@@ -31,19 +45,19 @@ fn uses(text: &str, key: &str) -> Vec<String> {
 #[test]
 fn destructive_buttons_are_danger_buttons() {
     let destructive = [
-        ("servers.rs", "servers.remove"),
-        ("domains.rs", "domains.remove"),
-        ("registries.rs", "registries.remove"),
-        ("monitoring.rs", "monitoring.rule.delete"),
-        ("jobs.rs", "jobs.delete"),
-        ("secrets.rs", "secrets.delete"),
-        ("tokens.rs", "tokens.revoke"),
-        ("sessions.rs", "sessions.end"),
-        ("sessions.rs", "sessions.end_others"),
-        ("alerts_page.rs", "channel.delete"),
-        ("alerts_page.rs", "webhook.delete"),
-        ("databases.rs", "databases.delete.submit"),
-        ("backups.rs", "backups.remove"),
+        ("servers/server_pages.rs", "servers.remove"),
+        ("domains/domain_pages.rs", "domains.remove"),
+        ("apps/registries.rs", "registries.remove"),
+        ("monitoring/monitoring_pages.rs", "monitoring.rule.delete"),
+        ("apps/jobs.rs", "jobs.delete"),
+        ("apps/secrets.rs", "secrets.delete"),
+        ("auth/tokens.rs", "tokens.revoke"),
+        ("auth/sessions.rs", "sessions.end"),
+        ("auth/sessions.rs", "sessions.end_others"),
+        ("monitoring/alerts_page.rs", "channel.delete"),
+        ("monitoring/alerts_page.rs", "webhook.delete"),
+        ("backups/databases.rs", "databases.delete.submit"),
+        ("backups/backup_pages.rs", "backups.remove"),
     ];
     for (file, key) in destructive {
         // The label handed to the confirm step is not a button of its own: that step always
@@ -67,7 +81,7 @@ fn destructive_buttons_are_danger_buttons() {
 
 #[test]
 fn the_dismiss_button_is_quiet() {
-    let found = uses(&source("home.rs"), "home.dismiss");
+    let found = uses(&source("home/home_page.rs"), "home.dismiss");
     assert_eq!(found.len(), 1);
     assert!(found[0].contains("submit_quiet("));
 }
@@ -83,7 +97,7 @@ fn has_hex_color(text: &str) -> bool {
 
 #[test]
 fn the_public_status_page_and_the_demo_banner_have_no_color_of_their_own() {
-    for file in ["status.rs", "demo.rs"] {
+    for file in ["monitoring/status.rs", "demo.rs"] {
         assert!(
             !has_hex_color(&source(file)),
             "{file} holds a color literal"
@@ -96,17 +110,17 @@ fn the_public_status_page_and_the_demo_banner_have_no_color_of_their_own() {
 #[test]
 fn every_listed_page_renders_its_timestamps_through_the_one_helper() {
     for (file, call) in [
-        ("sessions.rs", "time(&s.created_at)"),
-        ("sessions.rs", "time(&s.last_seen_at)"),
-        ("tokens.rs", "time(&item.created_at)"),
-        ("apps.rs", "time(&d.created_at)"),
-        ("rollback.rs", "time(&d.created_at)"),
-        ("secrets.rs", "time(changed.get(n)"),
-        ("builds.rs", "time(&b.created_at)"),
-        ("previews.rs", "time(&p.updated)"),
-        ("backups.rs", "time(&when(b.created_at))"),
-        ("activity.rs", "time(&r.at)"),
-        ("monitoring.rs", "time(&utc_text(r.at))"),
+        ("auth/sessions.rs", "time(&s.created_at)"),
+        ("auth/sessions.rs", "time(&s.last_seen_at)"),
+        ("auth/tokens.rs", "time(&item.created_at)"),
+        ("apps/app_pages.rs", "time(&d.created_at)"),
+        ("deploys/rollback.rs", "time(&d.created_at)"),
+        ("apps/secrets.rs", "time(changed.get(n)"),
+        ("deploys/builds.rs", "time(&b.created_at)"),
+        ("deploys/previews.rs", "time(&p.updated)"),
+        ("backups/backup_pages.rs", "time(&when(b.created_at))"),
+        ("monitoring/activity.rs", "time(&r.at)"),
+        ("monitoring/monitoring_pages.rs", "time(&utc_text(r.at))"),
     ] {
         assert!(source(file).contains(call), "{file}: {call}");
     }

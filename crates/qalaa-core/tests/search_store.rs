@@ -6,7 +6,9 @@
 mod common;
 
 use common::{new_app, pool};
-use qalaa_core::{apps, proxy_store, search};
+use qalaa_core::apps;
+use qalaa_core::proxy::store as proxy_store;
+use qalaa_core::search;
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]

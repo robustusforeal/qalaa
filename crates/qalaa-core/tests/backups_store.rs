@@ -8,7 +8,9 @@ mod common;
 use common::{new_app, pool};
 use qalaa_core::apps;
 use qalaa_core::auth::crypto::SecretBox;
-use qalaa_core::backups::{self, BackupDone, NewExport, NewStorage, TargetInput, validate_target};
+use qalaa_core::backup::records::{
+    self as backups, BackupDone, NewExport, NewStorage, TargetInput, validate_target,
+};
 use qalaa_core::forget_store;
 use sqlx::PgPool;
 use uuid::Uuid;

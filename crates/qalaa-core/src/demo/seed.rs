@@ -26,7 +26,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 const DAY: i64 = 86_400;
 const STEP: i64 = 300;
-/// Same text as `backups.rs` uses for the storage keys (kept private there).
+/// Same text as `backup/records.rs` uses for the storage keys (kept private there).
 const STORAGE_AAD_ACCESS: &[u8] = b"backup-storage:access";
 const STORAGE_AAD_SECRET: &[u8] = b"backup-storage:secret";
 const WEBHOOK_AAD: &[u8] = b"alert-webhook";

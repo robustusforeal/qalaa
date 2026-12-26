@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use qalaa_core::proxy_config::{RouteConfig, MAX_FILE_BYTES};
+use qalaa_core::proxy::config::{RouteConfig, MAX_FILE_BYTES};
 
 // The proxy keeps its old routes when a file is bad, so a parse must answer and never panic.
 fuzz_target!(|data: &[u8]| {

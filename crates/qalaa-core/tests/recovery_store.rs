@@ -7,9 +7,9 @@ mod common;
 
 use common::{new_app, pool};
 use qalaa_core::apps;
-use qalaa_core::backups::{self, TargetInput, validate_target};
+use qalaa_core::backup::records::{self as backups, TargetInput, validate_target};
+use qalaa_core::recovery::store::{self as recovery_store, Ended, Moved, ServerRef};
 use qalaa_core::recovery::{self, Data, StepKind};
-use qalaa_core::recovery_store::{self, Ended, Moved, ServerRef};
 use qalaa_core::store::{self, ServerRecord};
 use sqlx::PgPool;
 use uuid::Uuid;

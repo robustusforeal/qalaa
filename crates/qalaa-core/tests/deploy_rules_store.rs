@@ -8,9 +8,9 @@ mod common;
 use common::{DIGEST_A, DIGEST_B, new_app, pool};
 use qalaa_core::apps;
 use qalaa_core::autorollback::Watch;
-use qalaa_core::autorollback_store as watch_store;
-use qalaa_core::deploy_gate::Policy;
-use qalaa_core::deploy_gate_store::{self as gate, Decided, Requested};
+use qalaa_core::autorollback::store as watch_store;
+use qalaa_core::deploy::gate::Policy;
+use qalaa_core::deploy::gate_store::{self as gate, Decided, Requested};
 use uuid::Uuid;
 
 #[tokio::test]

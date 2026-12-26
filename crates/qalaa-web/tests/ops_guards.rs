@@ -363,7 +363,7 @@ fn every_key_built_at_run_time_is_translated() {
     ] {
         keys.push(k.to_owned());
     }
-    for k in qalaa_core::proxy_config::ERROR_KEYS {
+    for k in qalaa_core::proxy::config::ERROR_KEYS {
         keys.push((*k).to_owned());
     }
     for e in qalaa_core::database::Engine::ALL {

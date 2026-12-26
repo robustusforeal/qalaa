@@ -7,7 +7,7 @@ mod common;
 
 use common::{new_app, pool, vault};
 use qalaa_core::apps;
-use qalaa_core::import::{self, UNPINNED_DIGEST};
+use qalaa_core::apps::import::{self as import, UNPINNED_DIGEST};
 use uuid::Uuid;
 
 #[tokio::test]

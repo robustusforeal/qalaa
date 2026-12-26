@@ -7,9 +7,9 @@
 mod common;
 
 use common::{drop_server, new_app, pool};
-use qalaa_core::app_ops_store::{self, Limits, MaintenanceRow};
+use qalaa_core::apps::ops_store::{self as app_ops_store, Limits, MaintenanceRow};
 use qalaa_core::deploy::Expect;
-use qalaa_core::health_store::{self, HealthSettings};
+use qalaa_core::status::health_store::{self as health_store, HealthSettings};
 use uuid::Uuid;
 
 #[tokio::test]

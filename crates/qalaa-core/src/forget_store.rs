@@ -63,7 +63,7 @@ pub async fn forget_server(
             .fetch_all(&mut *db)
             .await?;
         for app in apps {
-            crate::backups::keep_records(&mut *db, app).await?;
+            crate::backup::records::keep_records(&mut *db, app).await?;
         }
     }
     sqlx::query("DELETE FROM apps WHERE server_id = $1")

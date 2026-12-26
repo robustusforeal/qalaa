@@ -7,7 +7,7 @@
 mod common;
 
 use common::{new_app, pool};
-use qalaa_core::projects_store::{self as ps, Assigned, Created};
+use qalaa_core::projects::store::{self as ps, Assigned, Created};
 use uuid::Uuid;
 
 const DEFAULT_ENV: &str = "00000000-0000-4000-8000-000000000002";

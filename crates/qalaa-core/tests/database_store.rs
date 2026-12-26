@@ -9,7 +9,7 @@ mod common;
 
 use common::{drop_server, new_server, pool};
 use qalaa_core::database::Engine;
-use qalaa_core::database_store::{self, CreateOutcome, NewDatabase, Status};
+use qalaa_core::database::store::{self as database_store, CreateOutcome, NewDatabase, Status};
 use sqlx::PgPool;
 use uuid::Uuid;
 

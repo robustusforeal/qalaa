@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode, header};
 use qalaa_core::apps;
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::i18n::Locale;
-use qalaa_core::proxy_store;
+use qalaa_core::proxy::store as proxy_store;
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
 use qalaa_core::workspace;

@@ -381,7 +381,7 @@ See docs/configuration.md for everything else.";
             0
         } else {
             qalaa_core::apps::fail_interrupted(&pool).await?
-                + qalaa_core::stack_store::fail_interrupted(&pool).await?
+                + qalaa_core::stack::store::fail_interrupted(&pool).await?
         };
         if stale > 0 {
             tracing::warn!(

@@ -8,12 +8,12 @@ use serde::Deserialize;
 use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
 
-use crate::app_env::validate_name;
+use crate::apps::env::validate_name;
 use crate::build::{Branch, CommitSha};
 use crate::deploy::AppName;
 use crate::hook::GitHost;
 use crate::limits::{MAX_HOOK_BODY, within_size};
-use crate::proxy_config::Hostname;
+use crate::proxy::config::Hostname;
 
 /// Every i18n key a validator in this module can return. A test elsewhere checks each one exists.
 pub const ERROR_KEYS: &[&str] = &[
