@@ -27,7 +27,8 @@ const MAX_RESOURCE: usize = 200;
 
 /// True while this user still has audit rows left for refusals in the current window.
 pub(super) fn may_record(st: &AppState, user: Uuid) -> bool {
-    st.scope_audit_limiter
+    st.limits
+        .scope_audit
         .try_acquire(&user.to_string(), Instant::now())
         == Acquire::Allowed
 }

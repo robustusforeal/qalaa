@@ -155,6 +155,8 @@ pub fn page_html(
 tokio::task_local! {
     /// The page a post came from: every refusal page rendered for it links back there.
     pub static BACK: String;
+    /// The saved appearance, read once per request.
+    pub static LOOK: Appearance;
 }
 
 /// A full page. `nav` is pre-built HTML (already escaped) or empty.
@@ -178,7 +180,13 @@ pub fn page(
         })
         .unwrap_or_default();
     let body = format!("{body}{back}");
-    let html = page_html(&super::appearance::current(), locale, title_key, nav, &body);
+    let html = page_html(
+        &LOOK.try_with(Clone::clone).unwrap_or_default(),
+        locale,
+        title_key,
+        nav,
+        &body,
+    );
     let script = if nav.starts_with(SIDE_MARK) {
         OWN_SCRIPT
     } else {

@@ -41,7 +41,6 @@ use super::html::{
     submit_danger, textarea,
 };
 use super::proxy_mode;
-use super::servers::docker_of;
 use super::state::AppState;
 
 const APPLY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -120,7 +119,7 @@ pub(super) async fn reapply(
     let _one_at_a_time = st.proxy_locks.lock(server.id).await;
     let done = tokio::time::timeout(
         APPLY_TIMEOUT,
-        proxy_apply::apply(&st.pool, &docker_of(server), server.id, &HashMap::new()),
+        proxy_apply::apply(&st.pool, &st.docker(server), server.id, &HashMap::new()),
     )
     .await;
     let (outcome, detail) = match &done {
@@ -969,6 +968,7 @@ async fn read_both<R: Runtime>(
 /// The state of the file an external proxy reads, checked byte for byte against what the
 /// applied `routes.json` renders to. `qalaa` mode has no such file and is always in sync.
 async fn derived_state(
+    st: &AppState,
     server: &ServerRecord,
     mode: ReverseProxy,
     entrypoint: &str,
@@ -983,7 +983,7 @@ async fn derived_state(
     else {
         return ProxyState::Drifted;
     };
-    match tokio::time::timeout(READ_TIMEOUT, docker_of(server).read_file(path)).await {
+    match tokio::time::timeout(READ_TIMEOUT, st.docker(server).read_file(path)).await {
         Ok(Ok(f)) => match drift(&sha256_hex(&want), f.as_deref()) {
             Drift::InSync => ProxyState::InSync,
             Drift::Drifted => ProxyState::Drifted,
@@ -1000,7 +1000,7 @@ async fn collect(
     entrypoint: &str,
 ) -> Result<ProxyView, sqlx::Error> {
     let applied = proxy_store::latest_applied(&st.pool, server.id).await?;
-    let read = tokio::time::timeout(READ_TIMEOUT, read_both(&docker_of(server))).await;
+    let read = tokio::time::timeout(READ_TIMEOUT, read_both(&st.docker(server))).await;
     let (file, status) = match read {
         Ok((Ok(f), s)) => (Ok(f), s),
         Ok((Err(e), _)) => {
@@ -1017,7 +1017,7 @@ async fn collect(
     if state == ProxyState::InSync
         && let Some(a) = &applied
     {
-        state = derived_state(server, mode, entrypoint, &a.json).await;
+        state = derived_state(st, server, mode, entrypoint, &a.json).await;
     }
     Ok(ProxyView {
         applied,

@@ -25,7 +25,6 @@ use super::backups::{human_size, when, when_opt};
 use super::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::html::{alert, esc, field, form, page, redirect, submit, time};
-use super::servers::docker_of;
 use super::state::AppState;
 
 /// The typed name must be the app's name, exactly (surrounding spaces aside).
@@ -368,7 +367,7 @@ async fn restore_once(
     };
     let ctx = backup_context(src.id);
     job::restore_with_safety(
-        &docker_of(&server),
+        &st.docker(&server),
         &store,
         &st.vault,
         safety,

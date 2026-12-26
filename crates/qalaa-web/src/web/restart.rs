@@ -25,7 +25,6 @@ use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::deploy::refused;
 use super::html::{alert, esc, form, page, submit};
-use super::servers::docker_of;
 use super::state::AppState;
 
 #[derive(Deserialize)]
@@ -157,7 +156,7 @@ async fn restart_admitted(
         path: health.path,
         expect: health.expect,
     };
-    let docker = docker_of(&server);
+    let docker = st.docker(&server);
     let outcome = deploy_flow::restart(&docker, &container, &target, checked, &timing).await;
     let (status, outcome_kind, code) = match &outcome {
         Ok(()) => (StatusCode::OK, Outcome::Success, None),

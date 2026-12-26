@@ -260,7 +260,7 @@ pub async fn move_post(
     if let Err(k) = recovery::check_servers(app.server_id, to.id) {
         return again(k);
     }
-    if !reachable(to).await {
+    if !reachable(&st, to).await {
         return again("recover.invalid.unreachable");
     }
     let from = ServerRef {

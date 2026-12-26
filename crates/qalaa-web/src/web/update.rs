@@ -7,7 +7,7 @@
 //! and time caps). The check runs in the background, so no page waits for the network.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Form;
@@ -39,6 +39,7 @@ const MAX_LIST: usize = 2 << 20;
 const DEFAULT_DIR: &str = "/var/lib/qalaa/update";
 const DEFAULT_RESULT_DIR: &str = "/var/lib/qalaa-update";
 
+#[derive(Default)]
 struct Cache {
     /// The last good release list, as the server sent it.
     body: Option<Vec<u8>>,
@@ -48,15 +49,18 @@ struct Cache {
     in_flight: bool,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache {
-    body: None,
-    tried: None,
-    failed: false,
-    in_flight: false,
-});
+/// What the update page keeps between requests.
+#[derive(Default)]
+pub struct Releases {
+    cache: Mutex<Cache>,
+    /// One publication at a time, so two submissions cannot both pass the pending check.
+    publish: Mutex<()>,
+}
 
-fn lock() -> std::sync::MutexGuard<'static, Cache> {
-    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+impl Releases {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn dir() -> PathBuf {
@@ -80,9 +84,9 @@ fn source() -> Result<Source, &'static str> {
 }
 
 /// Starts a background fetch when the list is old and none is running.
-fn refresh_if_stale(url: String) {
+fn refresh_if_stale(releases: &Arc<Releases>, url: String) {
     {
-        let mut c = lock();
+        let mut c = releases.lock();
         let wait = if c.failed { RETRY } else { FRESH };
         let stale = c.tried.is_none_or(|t| t.elapsed() >= wait);
         if c.in_flight || !stale {
@@ -90,9 +94,10 @@ fn refresh_if_stale(url: String) {
         }
         c.in_flight = true;
     }
+    let releases = releases.clone();
     tokio::spawn(async move {
         let got = oidc_http::get(&url, MAX_LIST).await;
-        let mut c = lock();
+        let mut c = releases.lock();
         c.in_flight = false;
         c.tried = Some(Instant::now());
         match got {
@@ -117,14 +122,14 @@ enum Check {
 }
 
 /// What the page knows now, and a refresh for the next visit when it is stale.
-fn check_now(prereleases: bool) -> Check {
+fn check_now(releases: &Arc<Releases>, prereleases: bool) -> Check {
     let url = match source() {
         Ok(Source::Url(u)) => u,
         Ok(Source::Off) => return Check::Off,
         Err(_) => return Check::BadUrl,
     };
-    refresh_if_stale(url);
-    let c = lock();
+    refresh_if_stale(releases, url);
+    let c = releases.lock();
     match &c.body {
         Some(body) => match update::pick_release(body, prereleases, std::env::consts::ARCH) {
             Ok(r) => Check::Done(r),
@@ -178,15 +183,15 @@ async fn pending() -> bool {
         .unwrap_or(false)
 }
 
-/// One publication at a time, so two submissions cannot both pass the pending check.
-static PUBLISH: Mutex<()> = Mutex::new(());
-
 /// Publishes the request if nothing is pending: `Ok(false)` when something is. The file is
 /// written under a name of its own, then renamed, so the script never sees a partial one.
-async fn publish_request(id: Uuid, text: String) -> std::io::Result<bool> {
+async fn publish_request(releases: Arc<Releases>, id: Uuid, text: String) -> std::io::Result<bool> {
     let d = dir();
     tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
-        let _one = PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = releases
+            .publish
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if is_pending() {
             return Ok(false);
         }
@@ -258,7 +263,7 @@ async fn render(st: &AppState, cx: &Ctx, status: StatusCode, error_key: Option<&
         row(l, "update.current", &esc(update::CURRENT))
     ));
     let mut apply = String::new();
-    let state = match check_now(prereleases) {
+    let state = match check_now(&st.releases, prereleases) {
         Check::Off => t(l, "update.state.off"),
         Check::BadUrl => t(l, "update.state.bad_url"),
         Check::Unchecked => t(l, "update.state.unchecked"),
@@ -384,7 +389,7 @@ pub async fn apply_post(
     };
     // The release comes from the saved list and the request is built from it. The posted
     // tag only has to agree, so a page that is out of date cannot start another version.
-    let Check::Done(Some(release)) = check_now(prereleases) else {
+    let Check::Done(Some(release)) = check_now(&st.releases, prereleases) else {
         return refused(&cx, StatusCode::CONFLICT, "update.changed");
     };
     if release.tag != f.tag || !update::is_newer(update::CURRENT, &release.version) {
@@ -396,7 +401,7 @@ pub async fn apply_post(
     if !updater_installed() {
         return refused(&cx, StatusCode::CONFLICT, "update.no_updater");
     }
-    match publish_request(req.id, req.render()).await {
+    match publish_request(st.releases.clone(), req.id, req.render()).await {
         Ok(true) => {}
         Ok(false) => return refused(&cx, StatusCode::CONFLICT, "update.pending"),
         Err(e) => {

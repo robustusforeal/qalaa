@@ -44,7 +44,6 @@ use super::html::{
     alert, empty_state, esc, field, form, form_l, page, redirect, submit, submit_danger,
     submit_quiet, textarea,
 };
-use super::servers::docker_of;
 use super::state::AppState;
 
 const LOG_TAIL: u32 = 200;
@@ -519,7 +518,7 @@ pub async fn detail_get(
     } else {
         match tokio::time::timeout(
             PS_TIMEOUT,
-            docker_of(&server).stack_ps(&stack::project_name(&row.name)),
+            st.docker(&server).stack_ps(&stack::project_name(&row.name)),
         )
         .await
         {
@@ -762,7 +761,7 @@ async fn apply_proxy(
     let _one_at_a_time = st.proxy_locks.lock(server.id).await;
     let done = tokio::time::timeout(
         APPLY_TIMEOUT,
-        proxy_apply::apply(&st.pool, &docker_of(server), server.id, &HashMap::new()),
+        proxy_apply::apply(&st.pool, &st.docker(server), server.id, &HashMap::new()),
     )
     .await;
     let (outcome, detail) = match &done {
@@ -791,7 +790,7 @@ async fn service_failure(docker: &SshDocker, job: &Job, service: &str) -> String
 }
 
 async fn run_deploy(st: AppState, job: Job) {
-    let docker = docker_of(&job.server);
+    let docker = st.docker(&job.server);
     let project = stack::project_name(&job.name);
     let res = docker
         .stack_up(&StackUp {
@@ -1000,7 +999,8 @@ async fn stop_or_restart(
             return r;
         }
     }
-    let done = docker_of(&server)
+    let done = st
+        .docker(&server)
         .stack_action(&stack::project_name(&row.name), verb)
         .await;
     audit(
@@ -1082,7 +1082,7 @@ pub async fn logs_get(
     };
     let container = stack::container_name(&row.name, &service);
     let got =
-        tokio::time::timeout(LOGS_TIMEOUT, docker_of(&server).logs(&container, LOG_TAIL)).await;
+        tokio::time::timeout(LOGS_TIMEOUT, st.docker(&server).logs(&container, LOG_TAIL)).await;
     audit(
         &st,
         who(a),
@@ -1246,7 +1246,8 @@ pub async fn delete_post(
             );
         }
     };
-    let gone = docker_of(&server)
+    let gone = st
+        .docker(&server)
         .stack_down(
             &stack::project_name(&row.name),
             &checked.yaml,
@@ -1310,7 +1311,7 @@ pub async fn delete_post(
             let _one_at_a_time = st.proxy_locks.lock(server.id).await;
             let _ = tokio::time::timeout(
                 APPLY_TIMEOUT,
-                proxy_apply::apply(&st.pool, &docker_of(&server), server.id, &HashMap::new()),
+                proxy_apply::apply(&st.pool, &st.docker(&server), server.id, &HashMap::new()),
             )
             .await;
             let delete = f.remove_records.is_some();

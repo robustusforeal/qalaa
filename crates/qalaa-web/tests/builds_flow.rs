@@ -550,7 +550,7 @@ async fn saved_secrets_are_never_shown_and_a_viewer_cannot_change_settings() {
 async fn a_second_preview_on_a_busy_builder_is_refused() {
     let f = setup().await;
     f.configure("main").await;
-    let running = f.st.try_preview(f.server).expect("free builder");
+    let running = f.st.detecting.take(f.server).expect("free builder");
 
     let router = routes()
         .layer(Extension(ctx(Role::Admin)))
@@ -565,7 +565,7 @@ async fn a_second_preview_on_a_busy_builder_is_refused() {
     );
 
     drop(running);
-    assert!(f.st.try_preview(f.server).is_some(), "freed when done");
+    assert!(f.st.detecting.take(f.server).is_some(), "freed when done");
 }
 
 #[tokio::test]

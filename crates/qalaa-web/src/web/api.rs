@@ -36,7 +36,6 @@ use super::approvals::{self, Verdict};
 use super::common::audit as audit_system;
 use super::ctx::pick_ip;
 use super::deploy::{Job, Managed, managed_kind, run_job};
-use super::servers::docker_of;
 use super::state::AppState;
 
 const MAX_BODY: usize = 16 * 1024;
@@ -273,7 +272,7 @@ async fn authenticate(
         st.cfg.trust_proxy,
     );
     // The slot is taken first and given back after a verified token, as for the webhook.
-    if let Acquire::Blocked { first } = st.api_limiter.try_acquire(&ip, Instant::now()) {
+    if let Acquire::Blocked { first } = st.limits.api.try_acquire(&ip, Instant::now()) {
         if first {
             audit_system(
                 st,
@@ -328,7 +327,7 @@ async fn authenticate(
             return Err(ApiError::UNAUTHORIZED);
         }
     };
-    st.api_limiter.refund(&ip);
+    st.limits.api.refund(&ip);
     if let Err(e) = api_token::touch(&st.pool, t.id).await {
         tracing::error!("api token use not recorded: {e}");
     }
@@ -593,7 +592,7 @@ async fn logs_get(
         .await;
         return Err(ApiError::NO_CONTAINER);
     };
-    let read = docker_of(&server).container_logs(&container, tail).await;
+    let read = st.docker(&server).container_logs(&container, tail).await;
     let outcome = if read.is_ok() {
         Outcome::Success
     } else {

@@ -27,13 +27,13 @@ use qalaa_core::status_store;
 use qalaa_core::store::{self, ServerRecord};
 use qalaa_core::terminal;
 use qalaa_ssh::METRICS_LIMIT_MAX;
+use qalaa_ssh::SshDocker;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use super::actions;
 use super::common::audit;
 use super::monitor_notify::{Notice, announce, queue_notice};
-use super::servers::docker_of;
 use super::state::AppState;
 
 const TICK: Duration = Duration::from_secs(60);
@@ -150,8 +150,12 @@ fn probes_for(
 }
 
 /// One server, one round. A server that cannot be read is a `server_up` of 0, nothing else.
-async fn collect(server: ServerRecord, probes: Vec<HealthProbe>, now: i64) -> Vec<Sample> {
-    let docker = docker_of(&server);
+async fn collect(
+    server: ServerRecord,
+    docker: SshDocker,
+    probes: Vec<HealthProbe>,
+    now: i64,
+) -> Vec<Sample> {
     match tokio::time::timeout(SERVER_LIMIT, docker.collect_metrics(&probes)).await {
         Ok(Ok(out)) => {
             let mut v = parse_snapshot(&out, now);
@@ -339,7 +343,7 @@ async fn watch_server(
     apps: Arc<Vec<AppRecord>>,
     now: i64,
 ) {
-    let samples = tokio::spawn(collect(server.clone(), probes, now))
+    let samples = tokio::spawn(collect(server.clone(), st.docker(&server), probes, now))
         .await
         .unwrap_or_else(|_| vec![mstore::server_up(false)]);
     // A deploy may have switched containers while the server was being read.
@@ -1098,7 +1102,7 @@ mod tests {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
-        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let st = AppState::new(pool.clone(), vault, super::super::config::Config::default());
         let tag = Uuid::new_v4().simple().to_string();
         let mut rec = server();
         rec.name = format!("srv-{tag}");
@@ -1259,7 +1263,7 @@ mod tests {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
-        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let st = AppState::new(pool.clone(), vault, super::super::config::Config::default());
         let rule: Uuid = sqlx::query_scalar(
             "INSERT INTO alert_rules (metric, op, threshold, for_secs, severity, cooldown_secs)
              VALUES ('cpu_pct', 'gt', 90, 0, 'warning', 0) RETURNING id",
@@ -1344,7 +1348,7 @@ mod tests {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
-        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let st = AppState::new(pool.clone(), vault, super::super::config::Config::default());
         let mut rec = server();
         rec.name = format!("srv-{}", Uuid::new_v4().simple());
         assert!(store::add_server(&pool, &rec).await.unwrap());
@@ -1406,7 +1410,7 @@ mod tests {
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).unwrap();
         let vault = qalaa_core::auth::crypto::SecretBox::from_key_bytes(&key).unwrap();
-        let st = AppState::new(pool.clone(), vault, super::super::state::Config::default());
+        let st = AppState::new(pool.clone(), vault, super::super::config::Config::default());
         let mut rec = server();
         rec.name = format!("srv-{}", Uuid::new_v4().simple());
         assert!(store::add_server(&pool, &rec).await.unwrap());

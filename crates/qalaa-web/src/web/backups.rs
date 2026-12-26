@@ -779,7 +779,7 @@ pub async fn add_post(
                 }),
             )
             .await;
-            st.backup_wake.notify_one();
+            st.wake.backup.notify_one();
             redirect("/backups")
         }
         Ok(false) => render(&v, StatusCode::CONFLICT, Some("backups.invalid.duplicate")).await,
@@ -884,7 +884,7 @@ async fn queue(st: AppState, cx: Ctx, id: Uuid, drill: bool) -> Response {
                 serde_json::json!({}),
             )
             .await;
-            st.backup_wake.notify_one();
+            st.wake.backup.notify_one();
             redirect("/backups")
         }
         Ok(false) => super::deploy::refused(&cx, StatusCode::CONFLICT, "backups.invalid.busy"),

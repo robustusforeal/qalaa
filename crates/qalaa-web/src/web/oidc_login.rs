@@ -26,7 +26,7 @@ use super::common::{audit, internal, not_found, start_session_checked, with_cook
 use super::ctx::Ctx;
 use super::html::{esc, page, redirect};
 use super::oidc_http::{self, MAX_DOCUMENT, MAX_TOKEN_RESPONSE};
-use super::state::{AppState, OidcFake};
+use super::state::AppState;
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
 const CALLBACK: &str = "/login/oidc/callback";
@@ -81,17 +81,11 @@ async fn refuse(
     with_cookies(r, &[flow_cookie("", st.cfg.cookie_secure, 0)])
 }
 
-fn faked(fake: &OidcFake, url: &str) -> Result<Vec<u8>, &'static str> {
-    fake(url).ok_or(oidc_http::FetchError::Network.code())
-}
-
 async fn fetch(st: &AppState, url: &str) -> Result<Vec<u8>, &'static str> {
-    match &st.oidc_fake {
-        Some(f) => faked(f, url),
-        None => oidc_http::get(url, MAX_DOCUMENT)
-            .await
-            .map_err(oidc_http::FetchError::code),
-    }
+    st.provider
+        .get(url, MAX_DOCUMENT)
+        .await
+        .map_err(oidc_http::FetchError::code)
 }
 
 async fn endpoints(st: &AppState, login: &Login) -> Result<Endpoints, &'static str> {
@@ -114,7 +108,7 @@ pub async fn start_get(
     };
     // Each start costs a request to the provider, so starts are counted and never refunded.
     let key = format!("oidc-start:{}", cx.ip);
-    if let Acquire::Blocked { first } = st.ip_limiter.try_acquire(&key, Instant::now()) {
+    if let Acquire::Blocked { first } = st.limits.ip.try_acquire(&key, Instant::now()) {
         if first {
             audit(
                 &st,
@@ -203,12 +197,11 @@ async fn identity_of(
             None
         }
     };
-    let answer = match &st.oidc_fake {
-        Some(f) => faked(f, &ep.token)?,
-        None => oidc_http::post_form(&ep.token, &form, basic, MAX_TOKEN_RESPONSE)
-            .await
-            .map_err(|e| e.code())?,
-    };
+    let answer = st
+        .provider
+        .post_form(&ep.token, &form, basic, MAX_TOKEN_RESPONSE)
+        .await
+        .map_err(oidc_http::FetchError::code)?;
     let token = id_token_of(&answer).ok_or("token_response_invalid")?;
     let keys = fetch(st, &ep.jwks).await?;
     let jwks = parse_jwks(&keys).map_err(|_| "jwks_invalid")?;

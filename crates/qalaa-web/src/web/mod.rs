@@ -18,7 +18,9 @@ mod build_worker;
 mod builds;
 mod cleanup;
 mod common;
+mod config;
 mod confirm;
+mod connect;
 mod containers;
 mod ctx;
 mod databases;
@@ -94,14 +96,15 @@ use axum::middleware;
 use axum::routing::{get, post};
 
 pub use alerts::Alerts;
-pub use appearance::load as load_appearance;
 pub use auth::reset_second_factor;
 pub use common::parent_page;
+pub use config::Config;
 pub use ctx::{Authed, Ctx, Side, cookie, origin_ok, pick_ip};
 pub use deploy::reconcile_interrupted;
 pub use healthz::probe as healthcheck;
+pub use oidc_http::{Answer, FetchError, ProviderHttp};
 pub use password_change::issue_reset_token;
-pub use state::{AppState, Config};
+pub use state::{AppState, Claim, Claims, Limiters, SavedLook, ScanOverrides, Wakes};
 
 const FAVICON: &str = include_str!("../../../../docs/assets/logo.svg");
 
@@ -512,11 +515,15 @@ pub fn app(state: AppState) -> Router {
         .merge(hook_routes())
         .merge(api::routes())
         .with_state(state.clone());
+    let look = middleware::from_fn_with_state(state.clone(), appearance::look_mw);
     if demo {
-        // Outermost, so it also covers the webhook and API routes that skip the panel layer.
-        return router.layer(middleware::from_fn_with_state(state, demo::gate_mw));
+        // Outside the routes, so it also covers the webhook and API ones that skip the panel
+        // layer.
+        return router
+            .layer(middleware::from_fn_with_state(state, demo::gate_mw))
+            .layer(look);
     }
-    router
+    router.layer(look)
 }
 
 pub use domain_recheck::Recheck as DomainRecheck;

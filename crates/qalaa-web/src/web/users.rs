@@ -578,7 +578,7 @@ pub async fn invite_post(
             return invite_error(&cx, StatusCode::UNPROCESSABLE_ENTITY, "invite.mail_bad");
         };
         let key = a.info.user_id.to_string();
-        if st.invite_mail_limiter.try_acquire(&key, Instant::now()) != Acquire::Allowed {
+        if st.limits.invite_mail.try_acquire(&key, Instant::now()) != Acquire::Allowed {
             return invite_error(&cx, StatusCode::TOO_MANY_REQUESTS, "invite.mail_limited");
         }
         recipient = Some(to);
@@ -969,7 +969,7 @@ pub async fn accept_post(
     Form(f): Form<AcceptForm>,
 ) -> Response {
     let key = format!("invite-ip:{}", cx.ip);
-    if st.ip_limiter.is_blocked(&key, Instant::now()) {
+    if st.limits.ip.is_blocked(&key, Instant::now()) {
         return accept_page(
             &cx,
             &token,
@@ -1002,7 +1002,7 @@ pub async fn accept_post(
         );
     };
     // Reserve before the token is checked; only a bad token keeps its slot.
-    if st.ip_limiter.try_acquire(&key, Instant::now()) != Acquire::Allowed {
+    if st.limits.ip.try_acquire(&key, Instant::now()) != Acquire::Allowed {
         return accept_page(
             &cx,
             &token,
@@ -1012,7 +1012,7 @@ pub async fn accept_post(
     }
     match store::accept_invite(&st.pool, &hash_token(&token), &username, &phc).await {
         Ok(InviteOutcome::Created(id, role)) => {
-            st.ip_limiter.refund(&key);
+            st.limits.ip.refund(&key);
             audit(
                 &st,
                 Some((id, role)),
@@ -1040,11 +1040,11 @@ pub async fn accept_post(
             invalid_invite(cx.locale)
         }
         Ok(InviteOutcome::UsernameTaken) => {
-            st.ip_limiter.refund(&key);
+            st.limits.ip.refund(&key);
             accept_page(&cx, &token, StatusCode::CONFLICT, Some("username.taken"))
         }
         Err(e) => {
-            st.ip_limiter.refund(&key);
+            st.limits.ip.refund(&key);
             internal(cx.locale, format_args!("accept invite failed: {e}"))
         }
     }

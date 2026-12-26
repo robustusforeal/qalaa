@@ -13,7 +13,6 @@ use uuid::Uuid;
 use super::actions;
 use super::common::audit;
 use super::domains::dns_points_to;
-use super::servers::docker_of;
 use super::state::AppState;
 
 const TICK: Duration = Duration::from_secs(60);
@@ -105,7 +104,7 @@ async fn apply(st: &AppState, id: Uuid, first: bool) -> bool {
         let _one_at_a_time = st.proxy_locks.lock(server.id).await;
         tokio::time::timeout(
             APPLY_TIMEOUT,
-            proxy_apply::apply(&st.pool, &docker_of(&server), server.id, &HashMap::new()),
+            proxy_apply::apply(&st.pool, &st.docker(&server), server.id, &HashMap::new()),
         )
         .await
     };

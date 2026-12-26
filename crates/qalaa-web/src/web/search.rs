@@ -114,7 +114,7 @@ enum Fail {
 async fn run(st: &AppState, cx: &Ctx, raw: Option<&str>) -> Result<(String, Vec<Item>), Fail> {
     let a = need_full(cx).map_err(|_| Fail::Anon)?;
     let key = a.info.user_id.to_string();
-    if let Acquire::Blocked { .. } = st.search_limiter.try_acquire(&key, Instant::now()) {
+    if let Acquire::Blocked { .. } = st.limits.search.try_acquire(&key, Instant::now()) {
         return Err(Fail::Limited);
     }
     let Some(q) = raw.and_then(search::normalize) else {
