@@ -6,12 +6,15 @@
 mod common;
 
 use common::{pool, vault};
+use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::oidc::store::{
     create_user, find_user_by_email, link_subject, load, load_login, save, set_user_email,
+    sync_role,
 };
 use qalaa_core::oidc::{SettingsInput, rules::Existing};
 use qalaa_core::role::Role;
 use qalaa_core::store::{InviteOutcome, accept_invite};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 fn input(secret: &str) -> SettingsInput {
@@ -64,6 +67,7 @@ async fn settings_round_trip_and_the_secret_is_sealed_and_kept() {
         .await
         .unwrap();
     assert!(load_login(&pool, &vault).await.unwrap().is_none());
+    turning_role_sync_off_and_a_role_write_do_not_overlap(&pool, &vault).await;
 }
 
 #[tokio::test]
@@ -219,4 +223,48 @@ async fn an_address_that_changed_hands_does_not_open_the_old_account() {
         "another issuer links afresh"
     );
     assert!(!link("https://b.example", "alice").await);
+}
+
+/// Called by the settings test: the settings row is shared, so two tests must not save it.
+async fn turning_role_sync_off_and_a_role_write_do_not_overlap(pool: &PgPool, vault: &SecretBox) {
+    let pool = pool.clone();
+    let settings = |sync_roles| SettingsInput {
+        sync_roles,
+        ..input("secret")
+    };
+    let on = settings(true).validate(false).unwrap();
+    let off = settings(false).validate(false).unwrap();
+    save(&pool, vault, &on).await.unwrap();
+    let id = create_user(&pool, "ann@corp.example", Role::Viewer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(link_subject(&pool, id, "iss", "sub").await.unwrap());
+    let sync = |role| sync_role(&pool, id, "ann@corp.example", ("iss", "sub"), role, "x");
+
+    // Hold the user row, so the sync stops after it has locked the settings row.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(300));
+    let turn_off = async {
+        pause().await;
+        let saving = save(&pool, vault, &off);
+        tokio::pin!(saving);
+        let waited = tokio::select! {
+            r = &mut saving => panic!("save did not wait: {}", r.is_ok()),
+            () = pause() => true,
+        };
+        held.commit().await.unwrap();
+        saving.await.unwrap();
+        waited
+    };
+    let (synced, waited) = tokio::join!(sync(Role::Admin), turn_off);
+    assert!(waited, "the save must wait for the role write");
+    assert_eq!(synced.unwrap(), Some((Role::Admin, Some(Role::Viewer))));
+    // Off first: nothing is written.
+    assert_eq!(sync(Role::Viewer).await.unwrap(), None);
 }
