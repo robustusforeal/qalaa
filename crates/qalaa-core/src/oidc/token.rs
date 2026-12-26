@@ -14,7 +14,7 @@ use crate::auth::token::ct_eq;
 /// How far a clock may be off, in seconds, before `exp` or `nbf` count against the token.
 pub const CLOCK_SKEW_SECS: i64 = 60;
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
-const MAX_GROUPS: usize = 200;
+pub const MAX_GROUPS: usize = 200;
 const MAX_GROUP_CHARS: usize = 200;
 
 /// Why a token was refused. Never shown to the visitor; only the short code is audited.

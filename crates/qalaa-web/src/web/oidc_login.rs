@@ -13,9 +13,9 @@ use qalaa_core::audit::Outcome;
 use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::i18n::t;
 use qalaa_core::oidc::flow::{FLOW_TTL_SECS, Flow};
-use qalaa_core::oidc::rules::{Decision, Existing, decide};
-use qalaa_core::oidc::store::{self, Login};
-use qalaa_core::oidc::token::{Expect, Identity, parse_jwks, verify_id_token};
+use qalaa_core::oidc::rules::{Decision, Existing, decide, resolve_role};
+use qalaa_core::oidc::store::{self, Login, sync_role};
+use qalaa_core::oidc::token::{Expect, Identity, MAX_GROUPS, parse_jwks, verify_id_token};
 use qalaa_core::oidc::{Endpoints, TokenAuth, discovery_url, parse_discovery};
 use qalaa_core::role::Role;
 use qalaa_core::store::Stage;
@@ -26,6 +26,7 @@ use super::common::{audit, internal, not_found, start_session_checked, with_cook
 use super::ctx::Ctx;
 use super::html::{esc, page, redirect};
 use super::oidc_http::{self, MAX_DOCUMENT, MAX_TOKEN_RESPONSE};
+use super::outgoing;
 use super::state::{AppState, OidcFake};
 
 const FLOW_COOKIE: &str = "qalaa_oidc";
@@ -273,7 +274,52 @@ async fn resolve_user(
     if !linked {
         return Err("subject_mismatch");
     }
-    Ok(user)
+    // Only after the subject is known to be this account's, so a refused sign-in changes no role.
+    Ok((user.0, synced_role(st, login, id, user).await?))
+}
+
+/// The user's role after keeping it in step with the provider's groups, when that is on.
+async fn synced_role(
+    st: &AppState,
+    login: &Login,
+    id: &Identity,
+    (uid, old): (uuid::Uuid, Role),
+) -> Result<Role, &'static str> {
+    let rules = login.stored.rules();
+    // With no group rules there is nothing to stay in step with, and a group list cut at the
+    // limit may be missing the group that decides.
+    if !login.stored.sync_roles || rules.groups.is_empty() || id.groups.len() >= MAX_GROUPS {
+        return Ok(old);
+    }
+    let want = resolve_role(&rules, &id.groups);
+    // API tokens follow their owner's role.
+    let linked_to = (login.stored.issuer.as_str(), id.subject.as_str());
+    let synced = sync_role(
+        &st.pool,
+        uid,
+        &id.email,
+        linked_to,
+        want,
+        actions::ROLE_CHANGE,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("oidc role update failed: {e}");
+        "database_error"
+    })?;
+    let Some((role, previous)) = synced else {
+        return Ok(old);
+    };
+    if let Some(previous) = previous {
+        outgoing::emit_for_audit(
+            st,
+            actions::ROLE_CHANGE,
+            &format!("user:{uid}"),
+            Outcome::Success,
+            serde_json::json!({ "from": previous.as_str(), "role": role.as_str(), "source": "oidc" }),
+        );
+    }
+    Ok(role)
 }
 
 /// GET /login/oidc/callback: checks everything, then starts the session.
