@@ -7,7 +7,7 @@ mod common;
 
 use common::{drop_server, new_app, pool};
 use qalaa_core::autorollback::Watch;
-use qalaa_core::autorollback_store::{self as store, Watched};
+use qalaa_core::autorollback::store::{self as store, Watched};
 use uuid::Uuid;
 
 async fn deployment(pool: &sqlx::PgPool, app: Uuid) -> Uuid {

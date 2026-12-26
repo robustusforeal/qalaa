@@ -9,7 +9,7 @@ mod common;
 use common::{new_app, pool};
 use qalaa_core::apps;
 use qalaa_core::status::State;
-use qalaa_core::status_store::{self, Config};
+use qalaa_core::status::store::{self as status_store, Config};
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]

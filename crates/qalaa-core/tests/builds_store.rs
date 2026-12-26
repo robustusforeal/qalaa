@@ -6,9 +6,9 @@
 mod common;
 
 use common::{new_app, pool, vault};
-use qalaa_core::builds::{
-    self, BuildConfig, BuildFinish, ConfigInput, Enqueued, KeyChange, NewRegistry, PlanLook,
-    PlanSource, Saved,
+use qalaa_core::build::store::{
+    self as builds, BuildConfig, BuildFinish, ConfigInput, Enqueued, KeyChange, NewRegistry,
+    PlanLook, PlanSource, Saved,
 };
 use uuid::Uuid;
 

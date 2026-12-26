@@ -139,6 +139,10 @@ async fn exec(st: &AppState, sql: String) {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_destructive_post_changes_nothing_until_it_is_confirmed() {
     let (st, app) = setup().await;
     let tag = Uuid::new_v4().simple().to_string();

@@ -4,12 +4,12 @@
 //! argv nor the process list. Temporary files live on the server's tmpfs, are created
 //! with mode 600 and are removed by a trap even when the script fails.
 
+use qalaa_core::build::flow::{BuildPlan, RegistryLogin};
+use qalaa_core::build::source::{MARK_DOCKERFILE, PROBE_FILES, READ_FILES};
 use qalaa_core::build::{
     fetch_refspec, parse_db_image, parse_registry_host, parse_repo_path,
     validate_registry_password, validate_registry_user,
 };
-use qalaa_core::build_flow::{BuildPlan, RegistryLogin};
-use qalaa_core::build_source::{MARK_DOCKERFILE, PROBE_FILES, READ_FILES};
 use qalaa_core::deploy::Digest;
 
 use crate::cmd::{Start, quote};
@@ -451,8 +451,8 @@ pub fn cleanup(plan: &BuildPlan) -> String {
 mod tests {
     use std::time::Duration;
 
+    use qalaa_core::build::flow::MigrationPlan;
     use qalaa_core::build::{Branch, CommitSha, RepoUrl};
-    use qalaa_core::build_flow::MigrationPlan;
     use qalaa_core::deploy::{AppName, ImageRepo};
     use qalaa_core::secret::Secret;
     use uuid::Uuid;
@@ -562,7 +562,7 @@ mod tests {
         ));
         assert!(s.contains("find . -maxdepth 2 -type f"));
         assert!(s.contains("[ ! -L \"$f\" ]") && s.contains("head -c 65536"));
-        for f in qalaa_core::build_source::READ_FILES {
+        for f in qalaa_core::build::source::READ_FILES {
             assert!(s.contains(f), "{f}");
         }
         let mut p = plan();
@@ -589,7 +589,7 @@ mod tests {
         let s = inspect(&plan()).unwrap().script;
         let probe = s.find("if [ -f \"$f\" ]; then echo \"P $f\"; fi").unwrap();
         assert!(s.find("head -n 500").unwrap() < probe);
-        for f in qalaa_core::build_source::PROBE_FILES {
+        for f in qalaa_core::build::source::PROBE_FILES {
             assert!(s[..s.find("head -c 65536").unwrap()].contains(f), "{f}");
         }
         assert!(s.contains("public/index.php") && s.contains("yarn.lock"));

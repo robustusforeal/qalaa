@@ -2,7 +2,7 @@
 
 A stack runs several services from one compose file on one of your servers: for example a web app, a worker and a cache. The panel checks the file, keeps its own copy, and runs it with `docker compose` on the server. This page says what a stack can hold, what is refused, how secrets and domains work, and what a deploy does.
 
-The code is in [`crates/qalaa-core/src/stack.rs`](../crates/qalaa-core/src/stack.rs) (the checks), [`crates/qalaa-core/src/stack_store.rs`](../crates/qalaa-core/src/stack_store.rs), [`crates/qalaa-web/src/web/stacks.rs`](../crates/qalaa-web/src/web/stacks.rs) and [`crates/qalaa-ssh/src/stackcmd.rs`](../crates/qalaa-ssh/src/stackcmd.rs).
+The code is in [`crates/qalaa-core/src/stack/mod.rs`](../crates/qalaa-core/src/stack/mod.rs) (the checks), [`crates/qalaa-core/src/stack/store.rs`](../crates/qalaa-core/src/stack/store.rs), [`crates/qalaa-web/src/web/apps/stacks.rs`](../crates/qalaa-web/src/web/apps/stacks.rs) and [`crates/qalaa-ssh/src/stackcmd.rs`](../crates/qalaa-ssh/src/stackcmd.rs).
 
 ## Requirements
 

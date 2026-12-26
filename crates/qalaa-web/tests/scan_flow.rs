@@ -10,8 +10,8 @@ use qalaa_core::apps::{self, CreateOutcome, NewApp};
 use qalaa_core::auth::crypto::SecretBox;
 use qalaa_core::i18n::Locale;
 use qalaa_core::role::Role;
+use qalaa_core::scan::store as scan_store;
 use qalaa_core::scan::{Mode, Policy, Severity};
-use qalaa_core::scan_store;
 use qalaa_core::store::{self, ServerRecord, SessionInfo, Stage};
 
 use qalaa_web::web::{AppState, Authed, Config, Ctx, routes};

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use common::{DIGEST_A, DIGEST_B, new_app, pool};
 use qalaa_core::apps::{self, Begin, DeployStatus};
-use qalaa_core::proxy_store;
-use qalaa_core::rollout_store::{self, Rollout};
+use qalaa_core::deploy::rollout_store::{self as rollout_store, Rollout};
+use qalaa_core::proxy::store as proxy_store;
 use uuid::Uuid;
 
 async fn open_rollout(pool: &sqlx::PgPool) -> (Uuid, Uuid, Rollout) {

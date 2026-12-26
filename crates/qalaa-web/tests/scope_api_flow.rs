@@ -62,6 +62,10 @@ async fn call(st: &AppState, token: &str, req: Request<Body>) -> (StatusCode, Va
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_limited_token_sees_and_acts_on_its_app_only() {
     let pool = qalaa_core::db::test_pool().await;
     let key: Vec<u8> = [Uuid::new_v4(), Uuid::new_v4()]

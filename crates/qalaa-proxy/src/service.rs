@@ -8,7 +8,7 @@ use bytes::Bytes;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::prelude::*;
 use pingora::server::configuration::ServerConf;
-use qalaa_core::proxy_config::Upstream;
+use qalaa_core::proxy::config::Upstream;
 
 use crate::acme::Challenges;
 use crate::ratelimit::RateLimiter;
@@ -55,7 +55,6 @@ fn target_authority(raw: &[u8]) -> Option<String> {
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     (!host.is_empty()).then(|| host.to_owned())
 }
-
 async fn respond(
     session: &mut Session,
     hsts: Option<&str>,
@@ -80,6 +79,10 @@ async fn respond(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the request's checks and answers, in order; async_trait moves the lint to the impl"
+)]
 #[async_trait]
 impl ProxyHttp for QalaaProxy {
     /// The upstream chosen for this request, and whether the request was checked with

@@ -7,7 +7,7 @@
 mod common;
 
 use common::{drop_server, new_app, pool};
-use qalaa_core::volumes_store::{self, AddOutcome};
+use qalaa_core::volumes::store::{self as volumes_store, AddOutcome};
 use sqlx::PgPool;
 use uuid::Uuid;
 

@@ -6,7 +6,7 @@
 mod common;
 
 use common::{DIGEST_A, new_app, pool, vault};
-use qalaa_core::adopt::{AdoptOutcome, adopt_app};
+use qalaa_core::apps::adopt::{AdoptOutcome, adopt_app};
 use qalaa_core::apps::{self, NewApp};
 use uuid::Uuid;
 

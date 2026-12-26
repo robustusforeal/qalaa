@@ -6,7 +6,7 @@
 mod common;
 
 use common::{DIGEST_A, DIGEST_B, new_app, pool, vault};
-use qalaa_core::app_env::{self, Change, Edited};
+use qalaa_core::apps::env::{self as app_env, Change, Edited};
 use qalaa_core::apps::{self, Begin, Finish};
 use uuid::Uuid;
 

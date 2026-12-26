@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use qalaa_core::proxy_config::{MAX_RATE_BURST, RateLimit};
+use qalaa_core::proxy::config::{MAX_RATE_BURST, RateLimit};
 
 /// Most buckets kept at once.
 pub const MAX_TRACKED: usize = 100_000;

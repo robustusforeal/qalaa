@@ -10,10 +10,10 @@ use qalaa_core::role::Role;
 use qalaa_core::store::{self, Stage};
 use uuid::Uuid;
 
-use super::actions;
-use super::ctx::{Authed, Ctx, cookie, expired_cookie, session_cookie_name};
-use super::html::{esc, page, redirect};
-use super::state::AppState;
+use crate::web::actions;
+use crate::web::ctx::{Authed, Ctx, cookie, expired_cookie, session_cookie_name};
+use crate::web::html::{esc, page, redirect};
+use crate::web::state::AppState;
 
 /// Writes one audit row. A failure to write is logged loudly but does not turn a
 /// completed action into an error page. `detail` must never hold secrets.
@@ -38,7 +38,7 @@ pub async fn audit(
         tracing::error!("audit write failed for {action}: {e}");
     }
     // Outgoing webhooks listen to a few of these rows. Queued, never awaited.
-    super::outgoing::emit_for_audit(st, action, resource, outcome, detail);
+    crate::web::monitoring::outgoing::emit_for_audit(st, action, resource, outcome, detail);
 }
 
 pub fn who(a: &Authed) -> Option<(Uuid, Role)> {
@@ -331,10 +331,10 @@ pub fn nav(cx: &Ctx) -> String {
     let Some(a) = cx.session.as_ref().filter(|a| a.info.stage == Stage::Full) else {
         return format!(
             "<nav>{}</nav>",
-            super::lang_switch::switcher(l, &cx.side.path, &cx.side.query)
+            crate::web::lang_switch::switcher(l, &cx.side.path, &cx.side.query)
         );
     };
-    super::sidebar::render_with(
+    crate::web::sidebar::render_with(
         l,
         a.info.role,
         &cx.side.path,
@@ -355,7 +355,7 @@ mod nav_tests {
                 locale: here,
                 csrf: String::new(),
                 ip: String::new(),
-                side: super::super::ctx::Side {
+                side: crate::web::ctx::Side {
                     confirmed: false,
                     action: String::new(),
                     agent: String::new(),

@@ -7,9 +7,9 @@
 mod common;
 
 use common::{new_app, pool};
-use qalaa_core::backups::{self, TargetInput, validate_target};
-use qalaa_core::home_servers::ServerRow;
-use qalaa_core::home_store::load_server_rows;
+use qalaa_core::backup::records::{self as backups, TargetInput, validate_target};
+use qalaa_core::home::servers::ServerRow;
+use qalaa_core::home::store::load_server_rows;
 use qalaa_core::monitor::store::{insert_samples, server_up};
 use qalaa_core::monitor::{Entity, Sample};
 use sqlx::PgPool;

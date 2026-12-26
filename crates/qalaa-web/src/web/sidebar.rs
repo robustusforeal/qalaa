@@ -9,7 +9,7 @@ use qalaa_core::auth::policy::{self, Action};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
 
-use super::html::esc;
+use crate::web::html::esc;
 
 const SIDEBAR_JS: &str = include_str!("../../assets/sidebar.js");
 
@@ -358,7 +358,7 @@ pub fn render_with(
     };
     let setup = esc(&t(locale, "home.setup"));
     let help = esc(&t(locale, "side.help"));
-    let lang = super::lang_switch::switcher(locale, path, query);
+    let lang = crate::web::lang_switch::switcher(locale, path, query);
     format!(
         "{SIDE_MARK} aria-label=\"{label}\">\
          <button type=\"button\" id=\"side-toggle\" class=\"fold\" hidden aria-expanded=\"true\" aria-controls=\"side-body\">\
@@ -474,7 +474,18 @@ mod tests {
 
     #[test]
     fn every_link_points_at_a_registered_route() {
-        let routes = include_str!(concat!("mod", ".rs"));
+        let routes = concat!(
+            include_str!(concat!("mod", ".rs")),
+            include_str!(concat!("apps/mod", ".rs")),
+            include_str!(concat!("deploys/mod", ".rs")),
+            include_str!(concat!("domains/mod", ".rs")),
+            include_str!(concat!("servers/mod", ".rs")),
+            include_str!(concat!("backups/mod", ".rs")),
+            include_str!(concat!("monitoring/mod", ".rs")),
+            include_str!(concat!("auth/mod", ".rs")),
+            include_str!(concat!("settings/mod", ".rs")),
+            include_str!(concat!("home/mod", ".rs")),
+        );
         for h in hrefs() {
             assert!(routes.contains(&format!("\"{h}\"")), "{h} has no route");
         }

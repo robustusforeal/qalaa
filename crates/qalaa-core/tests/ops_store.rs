@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use common::{new_app, pool};
 use qalaa_core::cleanup::Every;
-use qalaa_core::cleanup_store;
+use qalaa_core::cleanup::store as cleanup_store;
+use qalaa_core::jobs::store::{self as jobs_store, AddOutcome};
 use qalaa_core::jobs::{JobInput, validate};
-use qalaa_core::jobs_store::{self, AddOutcome};
+use qalaa_core::secchecks::store as security_store;
 use qalaa_core::secchecks::{Check, Status};
-use qalaa_core::security_store;
 use uuid::Uuid;
 
 /// The tests share one job queue, so they run one at a time.

@@ -1,10 +1,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 //! Demo mode refuses every write route. The list of write routes is read from the router
-//! source (`web/mod.rs`, `web/api.rs`), so a new POST route is covered the moment it is
-//! added, and a route registered anywhere else fails the guard test below. No database:
-//! the demo gate answers before anything reads the pool.
+//! source (every `.route(` under `src/web`), so a new POST route is covered the moment it
+//! is added. No database: the demo gate answers before anything reads the pool.
 
-use std::path::Path;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -14,7 +12,7 @@ use qalaa_core::auth::crypto::SecretBox;
 use qalaa_web::web::{AppState, Config, app};
 use tower::ServiceExt;
 
-const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/web");
+mod common_routes;
 
 /// Paths a demo visitor may POST to.
 const ALLOWED: [&str; 3] = ["/login", "/logout", "/demo/enter"];
@@ -24,57 +22,22 @@ struct Route {
     writes: bool,
 }
 
-/// Text of the call that starts at `open` (the index of its `(`), parentheses balanced.
-fn call_at(src: &str, open: usize) -> &str {
-    let mut depth = 0usize;
-    let mut in_str = false;
-    for (i, c) in src[open..].char_indices() {
-        match c {
-            '"' => in_str = !in_str,
-            '(' if !in_str => depth += 1,
-            ')' if !in_str => {
-                depth -= 1;
-                if depth == 0 {
-                    return &src[open..open + i + 1];
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("unbalanced route call");
-}
-
-fn has_verb(expr: &str) -> bool {
-    ["post(", "put(", "delete(", "patch("].iter().any(|v| {
-        expr.match_indices(v).any(|(i, _)| {
-            !expr[..i]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-        })
-    })
-}
-
-fn routes_in(file: &str, prefix: &str) -> Vec<Route> {
-    let src = std::fs::read_to_string(Path::new(WEB).join(file)).unwrap();
-    // Only the part before the tests: a test may mention `.route(` in a string.
-    let src = src.split("#[cfg(test)]").next().unwrap();
-    src.match_indices(".route(")
-        .map(|(i, m)| {
-            let call = call_at(src, i + m.len() - 1);
-            let start = call.find('"').unwrap() + 1;
-            let end = start + call[start..].find('"').unwrap();
-            Route {
-                path: format!("{prefix}{}", &call[start..end]),
-                writes: has_verb(&call[end..]),
-            }
+fn routes_in(src: &str, prefix: &str) -> Vec<Route> {
+    common_routes::calls(src)
+        .into_iter()
+        .map(|(path, handlers)| Route {
+            path: format!("{prefix}{path}"),
+            writes: ["post", "put", "delete", "patch"]
+                .iter()
+                .any(|v| common_routes::has(&handlers, v)),
         })
         .collect()
 }
 
 fn all_routes() -> Vec<Route> {
-    let mut v = routes_in("mod.rs", "");
-    v.extend(routes_in("api.rs", "/api/v1"));
+    let mut v = routes_in(&common_routes::panel(), "");
+    v.extend(routes_in(&common_routes::hooks(), ""));
+    v.extend(routes_in(&common_routes::api(), "/api/v1"));
     v
 }
 
@@ -120,23 +83,7 @@ async fn send(method: Method, path: &str) -> (StatusCode, String) {
 }
 
 #[test]
-fn every_route_is_registered_in_the_two_files_this_test_reads() {
-    let mut registered = 0;
-    for e in std::fs::read_dir(WEB).unwrap() {
-        let p = e.unwrap().path();
-        let src = std::fs::read_to_string(&p).unwrap();
-        let src = src.split("#[cfg(test)]").next().unwrap();
-        let n = src.matches(".route(").count();
-        let name = p.file_name().unwrap().to_str().unwrap();
-        if name != "mod.rs" && name != "api.rs" {
-            assert_eq!(
-                n, 0,
-                "{name} registers routes: teach demo_routes.rs about it"
-            );
-        }
-        registered += n;
-    }
-    assert_eq!(registered, all_routes().len());
+fn the_route_reader_finds_the_routes() {
     let writes = all_routes().iter().filter(|r| r.writes).count();
     assert!(
         writes >= 60,
