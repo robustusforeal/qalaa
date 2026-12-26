@@ -11,6 +11,7 @@ This list was built by reading every `std::env::var` in `crates/`. If you add a 
 | `QALAA_DATABASE_URL` | yes | none | Postgres connection URL, for example `postgres://qalaa:PASSWORD@127.0.0.1:5432/qalaa`. It holds a password: prefer `QALAA_DATABASE_URL_FILE`. Postgres 14 or newer. Migrations run at start. |
 | `QALAA_MIGRATE_DATABASE_URL` | no | unset | A second Postgres URL used only to run migrations at start (also by `reset-2fa` and `rotate-key`), so `QALAA_DATABASE_URL` can be a restricted role. `QALAA_MIGRATE_DATABASE_URL_FILE` works the same way. See [hardening.md](hardening.md#a-restricted-database-role). |
 | `QALAA_DATABASE_URL_FILE` | no | none | Path of a file that holds the URL. Used only when `QALAA_DATABASE_URL` is not set. One trailing newline is trimmed. |
+| `QALAA_DB_POOL_SIZE` | no | `5` | Database connections shared by the pages and the background workers, from 2 to 50. Raise it when the log says that all of them are in use, and keep it below the `max_connections` of Postgres. The panel holds one more for its instance lock. A request waits at most 10 seconds for a free one, and one statement may run at most 60 seconds (migrations have no limit). Anything else stops the start. |
 | `QALAA_SECRET_KEY` | yes | none | The sealing key: base64 of exactly 32 random bytes. Every stored secret (SSH keys, registry and S3 credentials, webhook secrets) is encrypted with it. Prefer `QALAA_SECRET_KEY_FILE`. **Losing it makes those secrets and the backups unreadable. It cannot be recovered. Keep a copy apart from the panel.** |
 | `QALAA_SECRET_KEY_FILE` | no | none | Path of a file that holds the key. Used only when `QALAA_SECRET_KEY` is not set. |
 | `QALAA_SECRET_KEY_OLD` | no | none | Retired sealing keys, base64, separated by commas or spaces. They are only tried to open data after the current key fails; nothing is ever sealed with them. Keep a key here until the last backup made under it has expired. Prefer `QALAA_SECRET_KEY_OLD_FILE`. |
@@ -56,7 +57,7 @@ and the proxy, which logs only errors unless `RUST_LOG` is set:
 
 ## Rotating the sealing key
 
-Rotate when the key may have been seen by someone it should not. The panel must be stopped while you do it. A rotation is refused while a panel is connected to the database, and so is a second panel on the same database. Put the new key (base64 of 32 random bytes) in a file, and the current key in another file.
+Rotate when the key may have been seen by someone it should not. The panel must be stopped while you do it. A rotation is refused while a panel is connected to the database, and so is a second panel on the same database. A running panel takes its lock again after a Postgres restart, and stops if another process got it first. Put the new key (base64 of 32 random bytes) in a file, and the current key in another file.
 
 1. Stop the panel.
 2. Check: `qalaa-web rotate-key --old-file /root/old.key --new-file /root/new.key --check`. It opens every sealed row, prints the count per table and column, and writes nothing. If any row does not open, it stops and names the table and column, never a value.

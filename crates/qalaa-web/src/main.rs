@@ -338,7 +338,7 @@ See docs/configuration.md for everything else.";
         // Before any write. demo-seed is meant to run beside the demo panel. The connection
         // holds the lock for as long as this function runs.
         let seeding = std::env::args().nth(1).as_deref() == Some("demo-seed");
-        let _lock = if seeding {
+        let lock = if seeding {
             None
         } else {
             Some(only_instance(&url).await?)
@@ -422,8 +422,23 @@ See docs/configuration.md for everything else.";
             // The receiver is gone only when serving has already ended.
             let _ = stopping.send(());
         });
+        // Resolves only when another process took the database while this one was cut off.
+        // Leaving this function ends the workers with the runtime.
+        let lock_lost = async {
+            match lock {
+                Some(conn) => {
+                    qalaa_core::db::hold_instance_lock(&url, conn, qalaa_core::db::LOCK_CHECK).await
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             served = serve => served?,
+            () = lock_lost => return Err(
+                "stopping: another Qalaa panel (or rotate-key) took this database while the \
+                 connection to it was lost"
+                    .into(),
+            ),
             () = async {
                 if stopped.await.is_err() {
                     std::future::pending::<()>().await;

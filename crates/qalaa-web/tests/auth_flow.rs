@@ -1786,6 +1786,40 @@ async fn a_forgotten_password_is_reset_once_by_the_host_or_the_owner() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn a_permanent_token_and_a_backup_download_need_a_recent_confirmation() {
+    let e = env().await;
+    let (_, secret) = make_user(&e, "boss", Role::Owner).await;
+    let mut owner = full_login(&e, "boss", &secret).await;
+    owner.get("/settings/tokens").await;
+    let never = [("name", "ci"), ("role", "viewer"), ("expires", "never")];
+    let download = format!("/backups/files/{}/download", Uuid::new_v4());
+
+    let r = owner.post("/settings/tokens", &never).await;
+    assert!(r.body.contains("/terminal/reauth"));
+    assert!(r.body.contains("value=\"/settings/tokens\""));
+    let r = owner.get(&download).await;
+    assert!(r.body.contains("/terminal/reauth"));
+    assert!(r.body.contains(&download));
+    // A token with an expiry needs no confirmation.
+    let month = [("name", "month"), ("role", "viewer"), ("expires", "30")];
+    let r = owner.post("/settings/tokens", &month).await;
+    assert!(!r.body.contains("/terminal/reauth"));
+    let count = "SELECT count(*) FROM api_tokens WHERE expires_at IS NULL";
+    let n: i64 = sqlx::query_scalar(count).fetch_one(&e.pool).await.unwrap();
+    assert_eq!(n, 0);
+
+    reauth(&e, &owner).await;
+    assert_eq!(
+        owner.post("/settings/tokens", &never).await.status,
+        StatusCode::OK
+    );
+    let n: i64 = sqlx::query_scalar(count).fetch_one(&e.pool).await.unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(owner.get(&download).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
 async fn signing_in_returns_to_the_page_that_was_asked_for() {
     let e = env().await;
     let (_, secret) = make_user(&e, "alice", Role::Admin).await;
