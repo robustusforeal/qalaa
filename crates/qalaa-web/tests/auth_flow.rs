@@ -1838,6 +1838,7 @@ const ISSUER: &str = "https://login.example.com";
 struct Provider {
     key: EcdsaKeyPair,
     claims: std::sync::Mutex<(String, String)>,
+    groups: std::sync::Mutex<Vec<String>>,
 }
 
 impl qalaa_web::web::ProviderHttp for Provider {
@@ -1864,6 +1865,7 @@ impl Provider {
         Self {
             key: EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap(),
             claims: Default::default(),
+            groups: Default::default(),
         }
     }
 
@@ -1884,7 +1886,8 @@ impl Provider {
             let (email, nonce) = self.claims.lock().unwrap().clone();
             let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
             let claims = json!({"iss": ISSUER, "aud": "client-1", "sub": "u1", "exp": now + 600,
-                                "nonce": nonce, "email": email, "email_verified": true});
+                                "nonce": nonce, "email": email, "email_verified": true,
+                                "groups": *self.groups.lock().unwrap()});
             let signed = format!(
                 "{}.{}",
                 b64(json!({"alg": "ES256", "kid": "e1"}).to_string().as_bytes()),
@@ -1922,6 +1925,7 @@ async fn a_company_sign_in_runs_from_callback_to_session() {
         default_role: "viewer".to_owned(),
         domains: "corp.example:off".to_owned(),
         group_roles: String::new(),
+        sync_roles: false,
     };
     oidc_store::save(&e.pool, &e.state.vault, &settings.validate(false).unwrap())
         .await
@@ -2001,4 +2005,109 @@ async fn a_company_sign_in_runs_from_callback_to_session() {
         .await
         .unwrap();
     assert_eq!(users, 3, "nobody was created with auto-join off");
+}
+
+#[tokio::test]
+#[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+async fn company_sign_in_keeps_the_role_in_step_only_when_asked() {
+    let mut e = env().await;
+    let provider = std::sync::Arc::new(Provider::new());
+    e.state.provider = provider.clone();
+    let mut settings = SettingsInput {
+        enabled: true,
+        issuer: ISSUER.to_owned(),
+        client_id: "client-1".to_owned(),
+        client_secret: "s3cret".to_owned(),
+        scopes: "openid email".to_owned(),
+        groups_claim: "groups".to_owned(),
+        default_role: "viewer".to_owned(),
+        domains: "corp.example:off".to_owned(),
+        group_roles: "ops=admin".to_owned(),
+        sync_roles: false,
+    };
+    let (ann, _) = make_user(&e, "ann", Role::Viewer).await;
+    sqlx::query("UPDATE users SET email = 'ann@corp.example' WHERE id = $1")
+        .bind(ann)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    // (setting on, groups at the provider, role afterwards)
+    let cases = [
+        (false, vec!["ops"], Role::Viewer),
+        (true, vec!["ops"], Role::Admin),
+        (true, vec!["ops"], Role::Admin),
+        (true, vec![], Role::Viewer),
+    ];
+    let mut earlier: Vec<Client> = Vec::new();
+    let mut held = Role::Viewer;
+    for (on, groups, want) in cases {
+        settings.sync_roles = on;
+        oidc_store::save(&e.pool, &e.state.vault, &settings.validate(false).unwrap())
+            .await
+            .unwrap();
+        *provider.groups.lock().unwrap() = groups.iter().map(|g| (*g).to_owned()).collect();
+        let mut c = Client::new(&e.state);
+        let url = c.get("/login/oidc").await.location().to_owned();
+        *provider.claims.lock().unwrap() =
+            ("ann@corp.example".to_owned(), query_value(&url, "nonce"));
+        let state = query_value(&url, "state");
+        c.get(&format!("/login/oidc/callback?code=abc&state={state}"))
+            .await;
+        assert_eq!(c.get("/").await.status, StatusCode::OK);
+        let user = store::find_user(&e.pool, ann).await.unwrap().unwrap();
+        assert_eq!(user.role, want);
+        // A changed role ends the sessions of the old one; an unchanged one keeps them.
+        for old in &mut earlier {
+            let r = old.get("/").await;
+            if want == held {
+                assert_eq!(r.status, StatusCode::OK);
+            } else {
+                assert_eq!(r.location(), "/login");
+            }
+        }
+        if want != held {
+            earlier.clear();
+        }
+        held = want;
+        earlier.push(c);
+    }
+    let changes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'user.role_change' AND detail->>'source' = 'oidc'
+           AND resource = $1",
+    )
+    .bind(format!("user:{ann}"))
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    assert_eq!(changes, 2);
+    // A sign-in whose account was since linked to another subject decides no role.
+    let stale = oidc_store::sync_role(
+        &e.pool,
+        ann,
+        "ann@corp.example",
+        (ISSUER, "an-earlier-subject"),
+        Role::Admin,
+        "user.role_change",
+    )
+    .await
+    .unwrap();
+    assert!(stale.is_none());
+
+    // Another person at the provider with the same address is refused and changes no role.
+    sqlx::query("UPDATE users SET oidc_subject = 'someone-else' WHERE id = $1")
+        .bind(ann)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    *provider.groups.lock().unwrap() = vec!["ops".to_owned()];
+    let mut c = Client::new(&e.state);
+    let url = c.get("/login/oidc").await.location().to_owned();
+    *provider.claims.lock().unwrap() = ("ann@corp.example".to_owned(), query_value(&url, "nonce"));
+    let state = query_value(&url, "state");
+    c.get(&format!("/login/oidc/callback?code=abc&state={state}"))
+        .await;
+    assert_eq!(c.get("/").await.location(), "/login");
+    let user = store::find_user(&e.pool, ann).await.unwrap().unwrap();
+    assert_eq!(user.role, Role::Viewer);
 }
