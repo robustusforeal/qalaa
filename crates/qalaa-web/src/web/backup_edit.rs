@@ -14,12 +14,12 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::backups::{drill_fields, schedule_fields};
 use super::common::{audit, authorize, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::html::{alert, esc, fieldset, form_l, page, redirect, submit};
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 #[derive(Deserialize)]
 pub struct EditForm {

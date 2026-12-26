@@ -22,7 +22,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::actions;
-use super::backup_worker::now_secs;
 use super::common::{audit, internal, nav, not_found, who};
 use super::ctx::Ctx;
 use super::deploy::refused;
@@ -30,6 +29,7 @@ use super::html::{alert, esc, field, form, page, redirect, submit};
 use super::recovery::{ack_box, reachable};
 use super::restore::{name_matches, owner_gate};
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 fn path_of(app: Uuid) -> String {
     format!("/apps/{app}/move")

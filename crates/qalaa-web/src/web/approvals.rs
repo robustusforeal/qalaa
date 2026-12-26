@@ -23,13 +23,13 @@ use uuid::Uuid;
 
 use super::actions;
 use super::apps::short;
-use super::backup_worker::now_secs;
 use super::common::{audit, authorize, internal, not_found, who};
 use super::ctx::{Authed, Ctx};
 use super::deploy::{Job, refused, run_job};
 use super::html::{alert, app_done, esc, field, form, submit, time};
 use super::monitoring::utc_text;
 use super::state::AppState;
+use qalaa_core::clock::now_secs;
 
 /// What a deploy request may do now.
 #[derive(Debug, PartialEq, Eq)]

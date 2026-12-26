@@ -14,13 +14,14 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
+use qalaa_core::digest::sha256_hex;
 use qalaa_core::dns_store;
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::proxy_apply::{self, Applied, ApplyError};
 use qalaa_core::proxy_config::{
     CONFIG_PATH, CertState, Drift, HSTS_CHOICES, Hostname, MAX_USER_CHARS, ProxyStatus, RateLimit,
     RouteConfig, STATUS_PATH, cidr_list_text, drift, parse_cidr_list, parse_hsts, parse_rate_limit,
-    sha256_hex, valid_auth_user,
+    valid_auth_user,
 };
 use qalaa_core::proxy_external::{DEFAULT_ENTRYPOINT, ReverseProxy, valid_entrypoint};
 use qalaa_core::proxy_store::{self, AddDomain, AuthChange, ConfigRow, DomainRow, SetEdge};
@@ -1434,7 +1435,7 @@ mod tests {
         assert_eq!(proxy_state(Some("x"), Ok(None)), Missing);
         assert_eq!(proxy_state(Some("x"), Ok(Some("changed"))), Drifted);
         let text = "{}";
-        let sha = qalaa_core::proxy_config::sha256_hex(text);
+        let sha = qalaa_core::digest::sha256_hex(text);
         assert_eq!(proxy_state(Some(&sha), Ok(Some(text))), InSync);
     }
 

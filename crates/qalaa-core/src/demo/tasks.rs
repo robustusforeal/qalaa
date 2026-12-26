@@ -3,7 +3,7 @@
 //! no connection other than the panel's own database.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -11,17 +11,12 @@ use uuid::Uuid;
 use super::fleet::Fleet;
 use super::seed;
 use crate::auth::crypto::SecretBox;
+use crate::clock::now_secs;
 use crate::monitor::store::insert_samples;
 
 /// Which 03:00-to-03:00 period `now` falls in. A new number means a reseed is due.
 pub fn reseed_slot(now: i64) -> i64 {
     (now - 3 * 3600).div_euclid(86_400)
-}
-
-pub fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
 }
 
 async fn load_fleet(pool: &PgPool) -> Result<Fleet, sqlx::Error> {
@@ -44,12 +39,12 @@ pub async fn tick(pool: &PgPool, now: i64) -> Result<(), sqlx::Error> {
 
 /// Runs until the process stops. Errors are logged and the loop goes on.
 pub async fn run(pool: PgPool, vault: Arc<SecretBox>) {
-    let mut slot = reseed_slot(unix_now());
+    let mut slot = reseed_slot(now_secs());
     let mut every = tokio::time::interval(Duration::from_secs(60));
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         every.tick().await;
-        let now = unix_now();
+        let now = now_secs();
         if reseed_slot(now) != slot {
             slot = reseed_slot(now);
             match seed::seed(&pool, &vault, now).await {

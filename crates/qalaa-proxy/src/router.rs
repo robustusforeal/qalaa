@@ -9,8 +9,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use qalaa_core::digest::sha256_hex;
 use qalaa_core::proxy_access;
-use qalaa_core::proxy_config::{BasicAuth, Route, Upstream, sha256_hex};
+use qalaa_core::proxy_config::{BasicAuth, Route, Upstream};
 use qalaa_core::ratelimit::{Acquire, FailureLimiter};
 
 use crate::acme::Challenges;
@@ -80,7 +81,7 @@ impl AuthCache {
         let Some(h) = header else {
             return AuthResult::Bad;
         };
-        let key = sha256_hex(&format!("{}\0{h}", auth.hash));
+        let key = sha256_hex(format!("{}\0{h}", auth.hash));
         let now = Instant::now();
         {
             let map = self

@@ -91,4 +91,11 @@ async fn a_recovery_deploy_ends_the_rollout_instead_of_waiting_for_it() {
     let old = history.iter().find(|d| d.id == r.deployment).unwrap();
     assert_eq!(old.status, DeployStatus::Failed);
     assert_eq!(old.error_code.as_deref(), Some("rollout_aborted"));
+
+    let found = apps::get_deployment(&pool, app, r.deployment)
+        .await
+        .unwrap();
+    assert_eq!(found.map(|d| d.id), Some(r.deployment));
+    let other = apps::get_deployment(&pool, Uuid::new_v4(), r.deployment).await;
+    assert!(other.unwrap().is_none());
 }

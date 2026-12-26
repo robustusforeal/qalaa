@@ -153,7 +153,7 @@ curl -sS -X POST $QALAA/api/v1/apps/$APP_ID/rollback \
 
 ### Deployment status
 
-`GET /api/v1/apps/{id}/deployments/{deployment}` (the app's latest 100 deployments).
+`GET /api/v1/apps/{id}/deployments/{deployment}` (any deployment of that app).
 
 ```sh
 curl -sS -H "Authorization: Bearer $QALAA_TOKEN" $QALAA/api/v1/apps/$APP_ID/deployments/$DEP_ID

@@ -97,7 +97,7 @@ fn bar(l: Locale, label_key: &str, v: Option<f64>) -> String {
     };
     format!(
         "<span class=\"ld\"><span class=\"ld-l\">{label}</span>\
-         <span class=\"bar\" aria-hidden=\"true\"><i class=\"{}\" style=\"inline-size:{}%\"></i></span>\
+         <span class=\"bar\" aria-hidden=\"true\"><i class=\"{} w{}\"></i></span>\
          <span class=\"ld-n{class}\">{p:.0}%{mark}</span></span>",
         class.trim(),
         bar_width(p)
@@ -273,7 +273,10 @@ mod tests {
         assert!(html.contains("5 hours ago"));
         assert_eq!(html.matches(">Unknown<").count(), 2, "where and updates");
         assert!(html.contains("href=\"/servers/00000000-0000-0000-0000-000000000007/containers\""));
-        assert!(html.contains("inline-size:95%"));
+        assert!(
+            html.contains("class=\" w95\"") || html.contains("lv-crit w95"),
+            "{html}"
+        );
     }
 
     #[test]

@@ -39,7 +39,7 @@ mod server {
         if !demo::seed::is_demo_database(pool).await? {
             return Err("this database has real users: demo-seed refuses to wipe it".into());
         }
-        let r = demo::seed::seed(pool, vault, demo::tasks::unix_now())
+        let r = demo::seed::seed(pool, vault, qalaa_core::clock::now_secs())
             .await
             .map_err(|e| e.to_string())?;
         println!("demo seeded: {r:?}");
@@ -366,7 +366,7 @@ See docs/configuration.md for everything else.";
             tracing::warn!("DEMO MODE: read only, outgoing connections and workers are off");
             // A first start of an empty demo fills itself; a panel that has real users never does.
             if demo::seed::is_empty(&pool).await? && demo::seed::is_demo_database(&pool).await? {
-                let r = demo::seed::seed(&pool, &vault, demo::tasks::unix_now())
+                let r = demo::seed::seed(&pool, &vault, qalaa_core::clock::now_secs())
                     .await
                     .map_err(|e| e.to_string())?;
                 tracing::info!("demo seeded: {} servers, {} apps", r.servers, r.apps);

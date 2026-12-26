@@ -1,5 +1,6 @@
 //! User management (Owner only) and invite acceptance (public, single use).
 
+use qalaa_core::clock::now_secs;
 use std::time::Instant;
 
 use axum::Form;
@@ -503,10 +504,8 @@ fn invite_error(cx: &Ctx, status: StatusCode, key: &str) -> Response {
 
 /// UTC text of the moment an invite made now stops working.
 fn expiry_text(ttl: std::time::Duration) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    super::monitoring::utc_text(i64::try_from(now + ttl.as_secs()).unwrap_or(0))
+    let ttl = i64::try_from(ttl.as_secs()).unwrap_or(0);
+    super::monitoring::utc_text(now_secs().saturating_add(ttl))
 }
 
 /// Mails the link to the invited address only, audits the result and returns the line to

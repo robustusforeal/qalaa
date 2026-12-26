@@ -707,7 +707,7 @@ pub(super) fn enrol_page(
 ) -> Response {
     let l = cx.locale;
     let inner = format!(
-        "{hidden}<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><div dir=\"ltr\" style=\"max-width:14rem;background:#fff;padding:.5rem\">{qr}</div><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
+        "{hidden}<p>{intro}</p><p>{sl}: <code dir=\"ltr\">{secret}</code></p><div dir=\"ltr\" class=\"qr\">{qr}</div><p>{ul}: <code dir=\"ltr\">{url}</code></p>{err}{code}{btn}",
         intro = esc(&t(l, "enrol.intro")),
         sl = esc(&t(l, "enrol.secret")),
         secret = esc(secret_b32),
