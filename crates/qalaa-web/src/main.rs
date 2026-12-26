@@ -428,11 +428,7 @@ See docs/configuration.md for everything else.";
 
         tracing::info!("listening on {addr}");
         let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
-        let serve = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
+        let serve = web::serve(listener, app, web::ServeLimits::default(), async move {
             stop_signal().await;
             stopper.stop();
             tracing::info!("stopping: no new requests or jobs are accepted");

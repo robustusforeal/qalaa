@@ -3831,6 +3831,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "leptos",
  "leptos_axum",
  "leptos_meta",

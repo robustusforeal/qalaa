@@ -16,11 +16,11 @@ use axum::response::Response;
 use lettre::message::Mailbox;
 use qalaa_core::apps;
 use qalaa_core::audit::Outcome;
+use qalaa_core::auth::normalize_username;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::auth::ratelimit::Acquire;
 use qalaa_core::auth::scope::AppScope;
 use qalaa_core::auth::token::{hash_token, new_token};
-use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::{Locale, t};
 use qalaa_core::role::Role;
 use qalaa_core::store::{self, InviteOutcome, Stage};
@@ -33,6 +33,7 @@ use crate::web::common::{
 };
 use crate::web::confirm;
 use crate::web::ctx::{Authed, Ctx};
+use crate::web::hashing;
 use crate::web::html::{
     alert, err_if, esc, field_err, form, named, page, redirect, required_note, submit,
 };
@@ -833,7 +834,7 @@ pub async fn accept_post(
             Some("password.mismatch"),
         );
     }
-    let Ok(phc) = password::hash(&f.password) else {
+    let Ok(phc) = hashing::hash(&f.password).await else {
         return accept_page(
             &cx,
             &token,

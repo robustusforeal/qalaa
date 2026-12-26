@@ -11,7 +11,7 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
-use qalaa_core::auth::{password, totp};
+use qalaa_core::auth::totp;
 use qalaa_core::digest::hex;
 use qalaa_core::i18n::t;
 use qalaa_core::store::{self, NewFactor};
@@ -23,6 +23,7 @@ use crate::web::auth::login::{
 };
 use crate::web::common::{audit, internal, nav, need_full, not_found, who};
 use crate::web::ctx::{Authed, Ctx};
+use crate::web::hashing;
 use crate::web::html::{alert, esc, field, form, page};
 use crate::web::state::AppState;
 
@@ -160,7 +161,7 @@ pub async fn post(
         }
     };
     // The code is only spent once the password is right.
-    let verified = if password::verify(&f.current, &user.password_hash) {
+    let verified = if hashing::verify(&f.current, &user.password_hash).await {
         check_second_factor(&st, user.id, &f.code).await
     } else {
         Ok(false)

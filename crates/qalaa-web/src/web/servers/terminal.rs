@@ -17,7 +17,6 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use qalaa_core::audit::Outcome;
-use qalaa_core::auth::password;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::i18n::Locale;
 use qalaa_core::i18n::t;
@@ -32,6 +31,7 @@ use crate::web::actions;
 use crate::web::auth::login::{check_second_factor, ip_key, refund, reserve};
 use crate::web::common::{audit, authorize, forbidden, internal, nav, not_found, who};
 use crate::web::ctx::{Authed, Ctx, origin_ok};
+use crate::web::hashing;
 use crate::web::html::{alert, esc, field, form, hidden, page, redirect, submit, time};
 use crate::web::monitoring::monitoring_pages::utc_text;
 use crate::web::state::AppState;
@@ -165,7 +165,7 @@ async fn password_ok(st: &AppState, user: Uuid, given: &str) -> Result<bool, ()>
         .await
         .map_err(|e| tracing::error!("re-authentication lookup failed: {e}"))?
         .ok_or(())?;
-    Ok(password::verify(given, &u.password_hash))
+    Ok(hashing::verify(given, &u.password_hash).await)
 }
 
 pub async fn reauth_post(

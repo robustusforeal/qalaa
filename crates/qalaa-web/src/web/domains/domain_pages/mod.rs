@@ -19,7 +19,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
-use qalaa_core::auth::password;
+use qalaa_core::auth::AuthError;
 use qalaa_core::auth::policy::Action;
 use qalaa_core::digest::sha256_hex;
 use qalaa_core::i18n::{Locale, t};
@@ -46,6 +46,7 @@ use crate::web::confirm;
 use crate::web::ctx::Ctx;
 use crate::web::domains::dns;
 use crate::web::domains::proxy_mode;
+use crate::web::hashing;
 use crate::web::html::{
     alert, anchored, app_done, empty_section, esc, field, field_err, form, form_l, page, submit,
     submit_danger, textarea,
@@ -674,23 +675,19 @@ pub async fn access_post(
     let change = match auth {
         AccessAuth::Keep => AuthChange::Keep,
         AccessAuth::Remove => AuthChange::Remove,
-        AccessAuth::Set(user) => {
-            let pw = f.password.clone();
-            // Argon2 is slow on purpose: keep it off the async workers.
-            match tokio::task::spawn_blocking(move || password::hash(&pw)).await {
-                Ok(Ok(hash)) => AuthChange::Set { user, hash },
-                Ok(Err(_)) => {
-                    return refused(
-                        &cx,
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "access.invalid.password",
-                    );
-                }
-                Err(e) => {
-                    return internal(cx.locale, format_args!("password hashing task failed: {e}"));
-                }
+        AccessAuth::Set(user) => match hashing::hash(&f.password).await {
+            Ok(hash) => AuthChange::Set { user, hash },
+            Err(AuthError::Hash) => {
+                return internal(cx.locale, format_args!("password hashing failed"));
             }
-        }
+            Err(_) => {
+                return refused(
+                    &cx,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "access.invalid.password",
+                );
+            }
+        },
     };
     let server = match target(&st, &cx, id).await {
         Ok(t) => t,

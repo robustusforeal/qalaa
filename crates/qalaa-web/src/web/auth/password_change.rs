@@ -8,8 +8,8 @@ use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
+use qalaa_core::auth::normalize_username;
 use qalaa_core::auth::token::{hash_token, new_token};
-use qalaa_core::auth::{normalize_username, password};
 use qalaa_core::i18n::t;
 use qalaa_core::store;
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use crate::web::actions;
 use crate::web::auth::login::{check_second_factor, ip_key, refund, reserve, user_key};
 use crate::web::common::{audit, internal, nav, need_full, not_found, who};
 use crate::web::ctx::Ctx;
+use crate::web::hashing;
 use crate::web::html::{alert, err_if, esc, field, field_err, form, page, redirect, submit};
 use crate::web::state::AppState;
 use qalaa_core::auth::ratelimit::Acquire;
@@ -126,7 +127,7 @@ pub async fn post(
             false,
         );
     }
-    let Ok(phc) = password::hash(&f.password) else {
+    let Ok(phc) = hashing::hash(&f.password).await else {
         refund(&st, &ik, &uk); // a weak new password is not a guess at the current one
         return password_page(
             &cx,
@@ -147,7 +148,7 @@ pub async fn post(
         }
     };
     // The code is only spent once the password is right.
-    let verified = if password::verify(&f.current, &user.password_hash) {
+    let verified = if hashing::verify(&f.current, &user.password_hash).await {
         check_second_factor(&st, user.id, &f.code).await
     } else {
         Ok(false)
@@ -302,7 +303,7 @@ pub async fn reset_post(
     if st.limits.ip.try_acquire(&ik, Instant::now()) != Acquire::Allowed {
         return reset_page(&cx, StatusCode::TOO_MANY_REQUESTS, Some("login.too_many"));
     }
-    let Ok(phc) = password::hash(&f.password) else {
+    let Ok(phc) = hashing::hash(&f.password).await else {
         st.limits.ip.refund(&ik);
         return reset_page(
             &cx,
