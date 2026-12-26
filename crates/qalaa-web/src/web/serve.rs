@@ -214,11 +214,11 @@ mod tests {
         // More silent clients than slots: each is closed, so the last one still gets in.
         let half = "GET / HTTP/1.1\r\nhost:";
         let (a, b) = tokio::join!(exchange(addr, half), exchange(addr, ""));
-        assert!(!a.contains("200"), "{a}");
-        assert!(!b.contains("200"), "{b}");
+        assert!(!a.contains("200"));
+        assert!(!b.contains("200"));
         let short = "POST / HTTP/1.1\r\nhost: x\r\ncontent-type: text/plain\r\n\
                      content-length: 50\r\nconnection: close\r\n\r\nhello";
         let answer = exchange(addr, short).await;
-        assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(!answer.starts_with("HTTP/1.1 200"));
     }
 }

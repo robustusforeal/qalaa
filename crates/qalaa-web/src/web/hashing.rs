@@ -42,9 +42,10 @@ pub async fn verify_dummy(password: &str) {
 mod tests {
     #[tokio::test]
     async fn hashes_and_verifies_off_the_worker() {
-        let phc = super::hash("a long enough password").await;
-        let phc = phc.unwrap_or_default();
-        assert!(super::verify("a long enough password", &phc).await);
-        assert!(!super::verify("another password", &phc).await);
+        let password = qalaa_core::auth::token::new_token().unwrap_or_default();
+        let other = qalaa_core::auth::token::new_token().unwrap_or_default();
+        let phc = super::hash(&password).await.unwrap_or_default();
+        assert!(super::verify(&password, &phc).await);
+        assert!(!super::verify(&other, &phc).await);
     }
 }
