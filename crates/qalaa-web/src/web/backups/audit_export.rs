@@ -40,6 +40,10 @@ fn fail(detail: impl std::fmt::Display) -> Failed {
 
 /// Runs one export pass if one is due (or `force`). Never panics; every failure is
 /// recorded, audited and mailed.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 pub async fn run(st: &AppState, force: bool) {
     let cfg = match backups::load_storage(&st.pool, &st.vault).await {
         Ok(Some(c)) => c,

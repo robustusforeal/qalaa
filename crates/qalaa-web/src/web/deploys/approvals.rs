@@ -368,6 +368,10 @@ pub async fn policy_post(
 
 // ---- approving and refusing -------------------------------------------------------
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn approve_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

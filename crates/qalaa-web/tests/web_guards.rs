@@ -215,6 +215,10 @@ async fn anonymous_visitor_is_sent_to_login() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn viewer_gets_403_on_every_write() {
     let id = Uuid::new_v4();
     let writes = [

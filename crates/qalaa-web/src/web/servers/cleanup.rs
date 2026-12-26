@@ -243,6 +243,10 @@ async fn disk_line(st: &AppState, l: Locale, server: Uuid, inv: &Inventory) -> S
     )
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 pub async fn get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

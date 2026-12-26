@@ -198,6 +198,10 @@ async fn close(st: &AppState, rec: &Recovery) {
     .await;
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
     let Some(app) = steps.first().map(|s| s.app_id) else {
         return;

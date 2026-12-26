@@ -396,6 +396,11 @@ async fn blocked(st: &AppState, app: &AppRecord) -> Result<Option<&'static str>,
     Ok(None)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn delete_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

@@ -61,6 +61,7 @@ async fn check_status(rec: ServerRecord, docker: SshDocker) -> Status {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 pub async fn list_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
     let a = match authorize(&st, &cx, Action::ViewServers, "servers").await {
         Ok(a) => a,

@@ -238,6 +238,11 @@ fn confirm_form(
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn adopt_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

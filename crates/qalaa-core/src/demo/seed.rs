@@ -99,14 +99,7 @@ struct AppRow {
     server: Uuid,
 }
 
-/// Wipes and fills the demo. `now` is unix seconds.
-pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, SeedError> {
-    store::ensure_demo_user(pool).await?;
-    let mut tx = pool.begin().await?;
-    wipe(&mut tx).await?;
-    let mut rep = Report::default();
-
-    // ---- servers
+async fn seed_servers(tx: &mut Tx<'_>, now: i64) -> Result<Vec<(Uuid, String)>, SeedError> {
     let mut servers: Vec<(Uuid, String)> = Vec::new();
     for s in &content::SERVERS {
         let id = Uuid::new_v4();
@@ -119,13 +112,25 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
         .bind(format!("{}.{}", s.name, content::DOMAIN))
         .bind(format!("SHA256:{}", STANDARD_NO_PAD.encode(random_bytes::<32>()?)))
         .bind((now - 40 * DAY) as f64)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         servers.push((id, s.name.to_owned()));
     }
-    rep.servers = servers.len();
+    Ok(servers)
+}
 
-    // ---- apps, deployments, domains, databases
+/// Apps with their deployments, domains and databases.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
+async fn seed_apps(
+    tx: &mut Tx<'_>,
+    vault: &SecretBox,
+    now: i64,
+    servers: &[(Uuid, String)],
+    rep: &mut Report,
+) -> Result<Vec<AppRow>, SeedError> {
     let mut app_rows: Vec<AppRow> = Vec::new();
     for a in &content::APPS {
         let id = Uuid::new_v4();
@@ -167,7 +172,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
         .bind(env_enc)
         .bind(&container)
         .bind((now - 35 * DAY) as f64)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         for (name, _) in &env {
             sqlx::query(
@@ -176,7 +181,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(id)
             .bind(name)
             .bind((now - 20 * DAY) as f64)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         for (i, digest) in digests.iter().enumerate() {
@@ -210,7 +215,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(done.then(|| canned::deploy_log(a.name, digest, ok)))
             .bind(at as f64)
             .bind(done)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             rep.deployments += 1;
         }
@@ -223,7 +228,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(id)
             .bind(format!("{}.{}", a.name, content::DOMAIN))
             .bind((now - 30 * DAY) as f64)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             rep.domains += 1;
         }
@@ -234,7 +239,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(id)
             .bind(engine.as_str())
             .bind(format!("{}-db", a.name))
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
         app_rows.push(AppRow {
@@ -243,10 +248,20 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             server,
         });
     }
-    rep.apps = app_rows.len();
-    let app_of = |name: &str| app_rows.iter().find(|a| a.name == name);
+    Ok(app_rows)
+}
 
-    // ---- backups
+fn app_of<'a>(rows: &'a [AppRow], name: &str) -> Option<&'a AppRow> {
+    rows.iter().find(|a| a.name == name)
+}
+
+async fn seed_backups(
+    tx: &mut Tx<'_>,
+    vault: &SecretBox,
+    now: i64,
+    app_rows: &[AppRow],
+    rep: &mut Report,
+) -> Result<(), SeedError> {
     sqlx::query(
         "INSERT INTO backup_storage (endpoint, region, bucket, path_style, access_key_enc, secret_key_enc, object_lock_days)
          VALUES ($1, 'demo-1', 'demo-backups', true, $2, $3, 30)",
@@ -254,10 +269,12 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
     .bind(format!("https://s3.{}", content::DOMAIN))
     .bind(vault.seal(random_text()?.as_bytes(), STORAGE_AAD_ACCESS)?)
     .bind(vault.seal(random_text()?.as_bytes(), STORAGE_AAD_SECRET)?)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     for t in &content::TARGETS {
-        let Some(app) = app_of(t.app) else { continue };
+        let Some(app) = app_of(app_rows, t.app) else {
+            continue;
+        };
         let target = Uuid::new_v4();
         let is_volume = t.kind == "volume";
         sqlx::query(
@@ -282,7 +299,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
         .bind(!is_volume)
         .bind((now + 3 * DAY) as f64)
         .bind((now - 30 * DAY) as f64)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         rep.targets += 1;
         let (count, every) = if t.hourly { (48, 3600) } else { (30, DAY) };
@@ -313,7 +330,7 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(failed.then_some("dump_failed"))
             .bind(failed.then_some("the dump command exited with status 1"))
             .bind(at as f64)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             rep.backups += 1;
         }
@@ -330,15 +347,24 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
                 .bind(target)
                 .bind(12_000 + w * 340)
                 .bind(at as f64)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
         }
     }
+    Ok(())
+}
 
-    // ---- monitors, channels, webhook
-    let rule_id = health_rule(&mut tx).await?;
-    let failing = app_of(content::failing_app()).map(|a| (a.id, a.name));
+/// The alert rule, its history, the channels and the webhook.
+async fn seed_alerts(
+    tx: &mut Tx<'_>,
+    vault: &SecretBox,
+    now: i64,
+    servers: &[(Uuid, String)],
+    app_rows: &[AppRow],
+) -> Result<(), SeedError> {
+    let rule_id = health_rule(tx).await?;
+    let failing = app_of(app_rows, content::failing_app()).map(|a| (a.id, a.name));
     if let Some((id, name)) = failing {
         let since = now - 3 * DAY;
         sqlx::query(
@@ -348,10 +374,10 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
         .bind(rule_id)
         .bind(format!("app:{id}"))
         .bind(since)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         history(
-            &mut tx,
+            tx,
             rule_id,
             "firing",
             "app_health_ok",
@@ -371,11 +397,11 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
         let value = 91.0 + unit(3, at) * 6.0;
         let target = format!("server:{}", s.0);
         history(
-            &mut tx, rule_id, "firing", metric, "warning", &target, &s.1, value, 90.0, at,
+            tx, rule_id, "firing", metric, "warning", &target, &s.1, value, 90.0, at,
         )
         .await?;
         history(
-            &mut tx,
+            tx,
             rule_id,
             "resolved",
             metric,
@@ -416,28 +442,32 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(vault.seal(secret.as_bytes(), format!("alert-channel:{kind}").as_bytes())?)
             .bind(chat)
             .bind(on)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
     sqlx::query("INSERT INTO alert_webhook (url, secret_enc, enabled) VALUES ($1, $2, true)")
         .bind(format!("https://alerts.{}/hook", content::DOMAIN))
         .bind(vault.seal(&random_bytes::<32>()?, WEBHOOK_AAD)?)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
+    Ok(())
+}
 
-    // ---- status page
+async fn seed_status_page(tx: &mut Tx<'_>, now: i64, app_rows: &[AppRow]) -> Result<(), SeedError> {
     sqlx::query("INSERT INTO status_page (enabled, slug, title) VALUES (true, $1, $2)")
         .bind(content::STATUS_SLUG)
         .bind(content::STATUS_TITLE)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     for (pos, name) in content::STATUS_APPS.iter().enumerate() {
-        let Some(app) = app_of(name) else { continue };
+        let Some(app) = app_of(app_rows, name) else {
+            continue;
+        };
         sqlx::query("INSERT INTO status_monitors (app_id, name, position) VALUES ($1, $2, $3)")
             .bind(app.id)
             .bind(*name)
             .bind(pos as i32)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         for d in 0..90i64 {
             let ok = 288 - i32::from(unit(11 + pos as u64, d) < 0.04) * (2 + (d % 5) as i32);
@@ -448,10 +478,29 @@ pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, 
             .bind(app.id)
             .bind((now - d * DAY) as f64)
             .bind(ok)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
     }
+    Ok(())
+}
+
+/// Wipes and fills the demo. `now` is unix seconds.
+pub async fn seed(pool: &PgPool, vault: &SecretBox, now: i64) -> Result<Report, SeedError> {
+    store::ensure_demo_user(pool).await?;
+    let mut tx = pool.begin().await?;
+    wipe(&mut tx).await?;
+    let mut rep = Report::default();
+
+    // ---- servers
+    let servers = seed_servers(&mut tx, now).await?;
+    rep.servers = servers.len();
+
+    let app_rows = seed_apps(&mut tx, vault, now, &servers, &mut rep).await?;
+    rep.apps = app_rows.len();
+    seed_backups(&mut tx, vault, now, &app_rows, &mut rep).await?;
+    seed_alerts(&mut tx, vault, now, &servers, &app_rows).await?;
+    seed_status_page(&mut tx, now, &app_rows).await?;
 
     // ---- activity
     rep.activity = activity(&mut tx, &content_resources(&servers, &app_rows), now).await?;

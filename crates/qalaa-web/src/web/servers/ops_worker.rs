@@ -83,6 +83,10 @@ async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     }
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>, tried: &mut HashMap<Uuid, i64>) {
     if st.tasks.stopping() {
         return;
@@ -202,6 +206,10 @@ where
     Err(last.unwrap_or(sqlx::Error::PoolClosed))
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn run_job(st: &AppState, run: Claimed) {
     let resource = format!("app:{}", run.app_id);
     let (exit, output, error) = execute(st, &run).await;
@@ -327,6 +335,11 @@ async fn fresh_image_plan(
 /// Runs the cleanup steps. Returns what was done and the error code of the first kind of
 /// failure, if any: the numbers are recorded either way. A cache prune that Docker refuses
 /// because another one is running is skipped, not a failure.
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 async fn cleanup_steps(
     st: &AppState,
     server: &ServerRecord,

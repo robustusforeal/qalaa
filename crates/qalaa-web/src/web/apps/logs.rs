@@ -82,6 +82,7 @@ fn controls(l: Locale, app_id: Uuid, tail: &str) -> String {
     )
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 pub async fn logs_get(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -416,6 +417,10 @@ pub(in crate::web) fn first_message_ok(msg: Option<&Message>, csrf: &str) -> boo
     matches!(msg, Some(Message::Text(t)) if !csrf.is_empty() && ct_eq(t.as_str(), csrf))
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn run_follow(st: AppState, mut socket: WebSocket, f: Follow) {
     let _slot = f.permit;
     let first = match tokio::time::timeout(FIRST_MESSAGE_WAIT, socket.recv()).await {

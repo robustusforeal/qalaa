@@ -243,6 +243,10 @@ pub async fn confirm_post(
 
 // ---- the job ---------------------------------------------------------------
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn run(st: AppState, restore: Uuid, safety: Uuid, backup: BackupRow, target: Target) {
     let outcome = restore_once(&st, safety, &backup, &target).await;
     let recorded = match &outcome {

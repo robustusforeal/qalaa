@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use qalaa_core::audit::Outcome;
@@ -381,6 +381,129 @@ fn form_limit(path: &str) -> usize {
     }
 }
 
+/// The signed-in session named by the request's cookie, if it is still good.
+async fn session_of(
+    st: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Result<Option<Authed>, Response> {
+    Ok(
+        match read_cookie(headers, session_cookie_name(st.cfg.cookie_secure)) {
+            Some(raw) => {
+                let id_hash = hash_token(raw);
+                match store::touch_session(
+                    &st.pool,
+                    &id_hash,
+                    st.cfg.idle_timeout.as_secs_f64(),
+                    st.cfg.absolute_timeout.as_secs_f64(),
+                )
+                .await
+                {
+                    Ok(info) => info.map(|info| Authed { info, id_hash }),
+                    Err(e) => {
+                        tracing::error!("session lookup failed: {e}");
+                        let locale = locale_of(headers, uri.query(), None).0;
+                        let status = StatusCode::INTERNAL_SERVER_ERROR;
+                        return Err(refusal(locale, status, "error.internal", "/", "error.back"));
+                    }
+                }
+            }
+            None => None,
+        },
+    )
+}
+
+/// The request's CSRF token, and whether it is new and has to be sent as a cookie.
+fn csrf_of(
+    st: &AppState,
+    headers: &HeaderMap,
+    session: Option<&Authed>,
+) -> Result<(String, bool), ()> {
+    let sent = read_cookie(headers, csrf_cookie_name(st.cfg.cookie_secure));
+    match (session, sent) {
+        (Some(s), _) => Ok((s.info.csrf_token.clone(), false)),
+        (None, Some(c)) => Ok((c.to_owned(), false)),
+        (None, None) => new_token().map(|t| (t, true)).map_err(|_| ()),
+    }
+}
+
+/// Refuses a form from another origin, over the size limit or without the CSRF token.
+/// Gives back the request with its body, and whether the form was confirmed.
+async fn check_post(
+    req: Request,
+    locale: Locale,
+    (csrf, new_csrf_cookie): (&str, bool),
+    signed_in: bool,
+) -> Result<(Request, bool), Response> {
+    if !origin_ok(req.headers()) {
+        let path = req.uri().path();
+        return Err(refused_post(locale, req.headers(), path, signed_in));
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, form_limit(parts.uri.path())).await else {
+        let back = came_from(&parts.headers);
+        let status = StatusCode::PAYLOAD_TOO_LARGE;
+        return Err(refusal(
+            locale,
+            status,
+            "error.too_large",
+            back,
+            "error.back",
+        ));
+    };
+    let ok = submitted_token(&parts.headers, &bytes).is_some_and(|s| ct_eq(&s, csrf));
+    if !ok || new_csrf_cookie {
+        return Err(refused_post(
+            locale,
+            &parts.headers,
+            parts.uri.path(),
+            signed_in,
+        ));
+    }
+    let confirmed = is_confirmed(&bytes);
+    Ok((Request::from_parts(parts, Body::from(bytes)), confirmed))
+}
+
+/// What a page needs to know about the request besides who sent it.
+async fn side_of(
+    st: &AppState,
+    (headers, uri): (&HeaderMap, &Uri),
+    session: Option<&Authed>,
+    posted: bool,
+    confirmed: bool,
+) -> Side {
+    Side {
+        confirmed,
+        agent: headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.chars().take(200).collect())
+            .unwrap_or_default(),
+        path: if posted {
+            parent_page(uri.path())
+        } else {
+            uri.path().to_owned()
+        },
+        query: if posted {
+            Vec::new()
+        } else {
+            query_without_lang(uri.query())
+        },
+        action: uri.path().to_owned(),
+        setup_left: match session {
+            Some(a) if a.info.stage == store::Stage::Full => {
+                crate::web::home::home_page::setup_left(&st.pool)
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::error!("setup steps count failed: {e}");
+                        0
+                    })
+            }
+            _ => 0,
+        },
+    }
+}
+
 pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
     let peer = req
         .extensions()
@@ -388,27 +511,9 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         .map(|c| c.0.ip());
     let ip = pick_ip(req.headers(), peer, st.cfg.trust_proxy);
 
-    let session = match read_cookie(req.headers(), session_cookie_name(st.cfg.cookie_secure)) {
-        Some(raw) => {
-            let id_hash = hash_token(raw);
-            match store::touch_session(
-                &st.pool,
-                &id_hash,
-                st.cfg.idle_timeout.as_secs_f64(),
-                st.cfg.absolute_timeout.as_secs_f64(),
-            )
-            .await
-            {
-                Ok(info) => info.map(|info| Authed { info, id_hash }),
-                Err(e) => {
-                    tracing::error!("session lookup failed: {e}");
-                    let locale = locale_of(req.headers(), req.uri().query(), None).0;
-                    let status = StatusCode::INTERNAL_SERVER_ERROR;
-                    return refusal(locale, status, "error.internal", "/", "error.back");
-                }
-            }
-        }
-        None => None,
+    let session = match session_of(&st, req.headers(), req.uri()).await {
+        Ok(session) => session,
+        Err(refused) => return refused,
     };
 
     let full = session
@@ -443,73 +548,29 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
     let (locale, lang_from_query) = locale_of(req.headers(), req.uri().query(), saved);
     keep_language(&st, session.as_ref(), saved, locale, lang_from_query).await;
 
-    let (csrf, new_csrf_cookie) = match (
-        &session,
-        read_cookie(req.headers(), csrf_cookie_name(st.cfg.cookie_secure)),
-    ) {
-        (Some(s), _) => (s.info.csrf_token.clone(), false),
-        (None, Some(c)) => (c.to_owned(), false),
-        (None, None) => match new_token() {
-            Ok(t) => (t, true),
-            Err(_) => {
-                let status = StatusCode::INTERNAL_SERVER_ERROR;
-                return refusal(locale, status, "error.internal", "/", "error.back");
-            }
-        },
+    let Ok((csrf, new_csrf_cookie)) = csrf_of(&st, req.headers(), session.as_ref()) else {
+        let status = StatusCode::INTERNAL_SERVER_ERROR;
+        return refusal(locale, status, "error.internal", "/", "error.back");
     };
 
-    let mut confirmed = false;
     let posted = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    let mut confirmed = false;
     if posted {
-        if !origin_ok(req.headers()) {
-            let path = req.uri().path();
-            return refused_post(locale, req.headers(), path, session.is_some());
-        }
-        let (parts, body) = req.into_parts();
-        let Ok(bytes) = axum::body::to_bytes(body, form_limit(parts.uri.path())).await else {
-            let back = came_from(&parts.headers);
-            let status = StatusCode::PAYLOAD_TOO_LARGE;
-            return refusal(locale, status, "error.too_large", back, "error.back");
+        let token = (csrf.as_str(), new_csrf_cookie);
+        (req, confirmed) = match check_post(req, locale, token, session.is_some()).await {
+            Ok(checked) => checked,
+            Err(refused) => return refused,
         };
-        let ok = submitted_token(&parts.headers, &bytes).is_some_and(|s| ct_eq(&s, &csrf));
-        if !ok || new_csrf_cookie {
-            return refused_post(locale, &parts.headers, parts.uri.path(), session.is_some());
-        }
-        confirmed = is_confirmed(&bytes);
-        req = Request::from_parts(parts, Body::from(bytes));
     }
 
-    let side = Side {
+    let side = side_of(
+        &st,
+        (req.headers(), req.uri()),
+        session.as_ref(),
+        posted,
         confirmed,
-        agent: req
-            .headers()
-            .get(axum::http::header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.chars().take(200).collect())
-            .unwrap_or_default(),
-        path: if posted {
-            parent_page(req.uri().path())
-        } else {
-            req.uri().path().to_owned()
-        },
-        query: if posted {
-            Vec::new()
-        } else {
-            query_without_lang(req.uri().query())
-        },
-        action: req.uri().path().to_owned(),
-        setup_left: match &session {
-            Some(a) if a.info.stage == store::Stage::Full => {
-                crate::web::home::home_page::setup_left(&st.pool)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!("setup steps count failed: {e}");
-                        0
-                    })
-            }
-            _ => 0,
-        },
-    };
+    )
+    .await;
     // For layers inside the router that have no state of their own (the per-app gate).
     req.extensions_mut().insert(st.clone());
     req.extensions_mut().insert(Ctx {
@@ -538,26 +599,14 @@ pub async fn ctx_mw(State(st): State<AppState>, mut req: Request, next: Next) ->
         add_cookie(&mut resp, &next);
     }
     if new_csrf_cookie {
-        add_cookie(
-            &mut resp,
-            &cookie(
-                csrf_cookie_name(st.cfg.cookie_secure),
-                &csrf,
-                st.cfg.cookie_secure,
-                24 * 3600,
-            ),
-        );
+        let secure = st.cfg.cookie_secure;
+        let token = cookie(csrf_cookie_name(secure), &csrf, secure, 24 * 3600);
+        add_cookie(&mut resp, &token);
     }
     if lang_from_query {
-        add_cookie(
-            &mut resp,
-            &cookie(
-                LANG_COOKIE,
-                locale.code(),
-                st.cfg.cookie_secure,
-                365 * 24 * 3600,
-            ),
-        );
+        let secure = st.cfg.cookie_secure;
+        let lang = cookie(LANG_COOKIE, locale.code(), secure, 365 * 24 * 3600);
+        add_cookie(&mut resp, &lang);
     }
     harden(&mut resp);
     resp

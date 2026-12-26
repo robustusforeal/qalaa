@@ -113,6 +113,11 @@ fn container_name_ok(n: &str) -> bool {
 }
 
 /// Reads one round. `now` (unix seconds) turns a certificate's issue time into days left.
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 pub fn parse_snapshot(out: &str, now: i64) -> Vec<Sample> {
     let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in out.lines() {

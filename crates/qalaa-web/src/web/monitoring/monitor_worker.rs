@@ -53,6 +53,10 @@ pub fn start(st: AppState) {
         .worker("monitoring", move || worker(st.clone()));
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn worker(st: AppState) {
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -361,6 +365,10 @@ async fn round(st: &AppState, busy: &InFlight) {
 }
 
 /// One server's round: read it, store what it said and check the rules on that.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn watch_server(
     st: AppState,
     server: ServerRecord,

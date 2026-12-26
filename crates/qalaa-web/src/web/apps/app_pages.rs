@@ -462,6 +462,11 @@ pub async fn new_get(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn new_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -658,56 +663,14 @@ pub fn deploy_form(cx: &Ctx, app: &AppRecord, offer_override: bool, offer_scan: 
     form(&format!("/apps/{}/deploy", app.id), &cx.csrf, &inner)
 }
 
-pub async fn detail_get(
-    State(st): State<AppState>,
-    Extension(cx): Extension<Ctx>,
-    Path(id): Path<Uuid>,
-) -> Response {
-    let resource = format!("app:{id}");
-    let a = match authorize(&st, &cx, Action::ViewApps, &resource).await {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
-    let l = cx.locale;
-    match qalaa_core::database::store::is_database(&st.pool, id).await {
-        Ok(false) => {}
-        Ok(true) => return redirect("/databases"),
-        Err(e) => {
-            return internal(l, format_args!("database check failed: {e}"));
-        }
-    }
-    if let Some(r) = crate::web::apps::stacks::redirect_stack(&st, l, id).await {
-        return r;
-    }
-    let app = match apps::get_app(&st.pool, id).await {
-        Ok(Some(app)) => app,
-        Ok(None) => return not_found(l),
-        Err(e) => {
-            return internal(l, format_args!("get app failed: {e}"));
-        }
-    };
-    let history = match apps::list_deployments(&st.pool, id, HISTORY).await {
-        Ok(h) => h,
-        Err(e) => {
-            return internal(l, format_args!("list deployments failed: {e}"));
-        }
-    };
-    let can_manage = policy::allowed(a.info.role, Action::ManageApps);
-    let view_logs = policy::allowed(a.info.role, Action::ViewLogs);
-    let scans = match scan_store::list_for_app(&st.pool, id, HISTORY).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::error!("scans of app {id} unavailable: {e}");
-            Vec::new()
-        }
-    };
+fn info_table(l: Locale, app: &AppRecord) -> String {
     let row = |k: &str, v: String| {
         format!(
             "<tr><th scope=\"row\">{}</th><td>{v}</td></tr>",
             esc(&t(l, k))
         )
     };
-    let info = format!(
+    format!(
         "<table>{}{}{}{}{}</table>",
         row("apps.col.server", esc(&app.server_name)),
         row(
@@ -723,25 +686,20 @@ pub async fn detail_get(
             "apps.field.health",
             format!("<span class=\"mono\">{}</span>", esc(&app.health_path))
         ),
-    );
-    let deploy = if can_manage {
-        let is_owner = a.info.role == Role::Owner;
-        let offer = is_owner
-            && crate::web::deploys::approvals::frozen_now(&st, id)
-                .await
-                .unwrap_or(false);
-        let offer_scan = is_owner
-            && scan_store::get_policy(&st.pool, id)
-                .await
-                .is_ok_and(|p| p.mode == scan::Mode::Block);
-        format!(
-            "<h2>{}</h2>{}",
-            esc(&t(l, "deploy.title")),
-            deploy_form(&cx, &app, offer, offer_scan)
-        )
-    } else {
-        String::new()
-    };
+    )
+}
+
+/// The last deployments, each with why it failed for those who may see that.
+fn history_table(
+    st: &AppState,
+    l: Locale,
+    role: Role,
+    id: Uuid,
+    history: &[apps::DeploymentRow],
+    scans: &[scan_store::StoredScan],
+) -> String {
+    let can_manage = policy::allowed(role, Action::ManageApps);
+    let view_logs = policy::allowed(role, Action::ViewLogs);
     let rows: String = history
         .iter()
         .map(|d| {
@@ -788,13 +746,79 @@ pub async fn detail_get(
             esc(&t(l, "apps.col.result")),
         )
     };
-    let mut hist = hist + &latest_note(l, history.len(), HISTORY);
+    let hist = hist + &latest_note(l, history.len(), HISTORY);
     if history
         .first()
         .is_some_and(|d| crate::web::deploys::progress::deploying(d.status))
     {
-        hist = crate::web::deploys::progress::follow_link(l, app.id) + &hist;
+        return crate::web::deploys::progress::follow_link(l, id) + &hist;
     }
+    hist
+}
+
+#[expect(clippy::cognitive_complexity, reason = "one page, built top to bottom")]
+pub async fn detail_get(
+    State(st): State<AppState>,
+    Extension(cx): Extension<Ctx>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let resource = format!("app:{id}");
+    let a = match authorize(&st, &cx, Action::ViewApps, &resource).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let l = cx.locale;
+    match qalaa_core::database::store::is_database(&st.pool, id).await {
+        Ok(false) => {}
+        Ok(true) => return redirect("/databases"),
+        Err(e) => {
+            return internal(l, format_args!("database check failed: {e}"));
+        }
+    }
+    if let Some(r) = crate::web::apps::stacks::redirect_stack(&st, l, id).await {
+        return r;
+    }
+    let app = match apps::get_app(&st.pool, id).await {
+        Ok(Some(app)) => app,
+        Ok(None) => return not_found(l),
+        Err(e) => {
+            return internal(l, format_args!("get app failed: {e}"));
+        }
+    };
+    let history = match apps::list_deployments(&st.pool, id, HISTORY).await {
+        Ok(h) => h,
+        Err(e) => {
+            return internal(l, format_args!("list deployments failed: {e}"));
+        }
+    };
+    let can_manage = policy::allowed(a.info.role, Action::ManageApps);
+    let scans = match scan_store::list_for_app(&st.pool, id, HISTORY).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("scans of app {id} unavailable: {e}");
+            Vec::new()
+        }
+    };
+    let info = info_table(l, &app);
+    let deploy = if can_manage {
+        let is_owner = a.info.role == Role::Owner;
+        let offer = is_owner
+            && crate::web::deploys::approvals::frozen_now(&st, id)
+                .await
+                .unwrap_or(false);
+        let offer_scan = is_owner
+            && scan_store::get_policy(&st.pool, id)
+                .await
+                .is_ok_and(|p| p.mode == scan::Mode::Block);
+        format!(
+            "<h2>{}</h2>{}",
+            esc(&t(l, "deploy.title")),
+            deploy_form(&cx, &app, offer, offer_scan)
+        )
+    } else {
+        String::new()
+    };
+    let hist = history_table(&st, l, a.info.role, app.id, &history, &scans);
     let domains = crate::web::domains::domain_pages::section(&st, &cx, &app, can_manage).await;
     let secrets = crate::web::apps::secrets::section(&st, &cx, &app, can_manage).await;
     let restart = crate::web::deploys::restart::section(&cx, &app, can_manage);

@@ -49,6 +49,7 @@ pub(super) fn server_status(l: Locale, m: &LatestMap, target: &str) -> String {
     esc(&t(l, key))
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 pub(super) fn server_section(
     l: Locale,
     s: &ServerRecord,

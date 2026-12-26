@@ -524,6 +524,11 @@ async fn still_owner(st: &AppState, id_hash: &[u8; 32]) -> bool {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 async fn run_session(st: AppState, mut socket: WebSocket, p: Params) {
     let _slot = p.permit;
     let first =

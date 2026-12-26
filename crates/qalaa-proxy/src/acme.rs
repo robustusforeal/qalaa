@@ -251,6 +251,10 @@ pub fn write_status(dir: &CertDir, status: &ProxyStatus) {
 
 /// Runs for ever. `on_issued` is called with the host after a certificate was stored, so
 /// the TLS layer can load it.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 pub async fn run(
     store: Arc<RouteStore>,
     challenges: Arc<Challenges>,

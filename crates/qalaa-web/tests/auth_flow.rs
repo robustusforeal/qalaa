@@ -1259,6 +1259,10 @@ async fn recovery_code_of(e: &Env, id: Uuid) -> String {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
     let e = env().await;
     let (boss, bsecret) = make_user(&e, "boss", Role::Owner).await;
@@ -1406,6 +1410,10 @@ async fn a_disabled_user_is_refused_on_every_path_and_the_owner_never_is() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_user_changes_their_own_password_and_other_sessions_end() {
     let e = env().await;
     let (id, secret) = make_user(&e, "ada", Role::Admin).await;
@@ -1622,6 +1630,10 @@ async fn only_a_freshly_confirmed_owner_resets_another_users_second_factor() {
 
 #[tokio::test]
 #[ignore = "needs Postgres: QALAA_TEST_DATABASE_URL"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario, read in order"
+)]
 async fn a_forgotten_password_is_reset_once_by_the_host_or_the_owner() {
     let e = env().await;
     let (boss, bsecret) = make_user(&e, "boss", Role::Owner).await;

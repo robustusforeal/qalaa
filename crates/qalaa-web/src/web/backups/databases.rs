@@ -661,6 +661,11 @@ pub async fn delete_get(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn delete_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

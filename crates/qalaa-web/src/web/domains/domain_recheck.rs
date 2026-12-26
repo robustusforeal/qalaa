@@ -43,6 +43,10 @@ impl Recheck {
     }
 
     /// One pass over the unverified domains.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "a linear flow; the logging macros make up much of the score"
+    )]
     pub async fn pass(&mut self, st: &AppState) {
         let rows = match proxy_store::list_unverified(&st.pool, GIVE_UP_AFTER_SECS).await {
             Ok(r) => r,

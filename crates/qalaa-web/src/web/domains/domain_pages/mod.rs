@@ -339,6 +339,10 @@ async fn refused_add(
     page(l, status, "error.title", &nav(cx), &body)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn add_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

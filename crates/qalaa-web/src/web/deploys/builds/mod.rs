@@ -294,6 +294,10 @@ pub async fn get(
     render(&st, &cx, &app, can_manage, StatusCode::OK, None, None).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn settings_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -406,6 +410,10 @@ pub async fn settings_post(
 
 /// Looks at the branch on the builder now (a shallow clone, no build), saves what was
 /// detected, and shows it on the page. Nothing is built or pushed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn detect_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,

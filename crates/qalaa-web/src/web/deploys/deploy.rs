@@ -253,6 +253,10 @@ pub(in crate::web) async fn run_job_held(st: AppState, job: Job) {
     run_job_with(st, job, true, None).await;
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn run_job_with(st: AppState, job: Job, hold: bool, share: Option<Share>) -> bool {
     let resource = format!("app:{}", job.app.id);
     match apps::mark_running(&st.pool, job.dep).await {
@@ -525,6 +529,10 @@ pub async fn reconcile_interrupted(st: AppState) {
     }
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn settle_one(st: &AppState, row: &Interrupted) {
     let server = match store::get_server(&st.pool, row.server).await {
         Ok(Some(s)) => s,
@@ -661,6 +669,11 @@ impl<R: Runtime> ProxySwitch<'_, R> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 async fn execute(
     st: &AppState,
     job: &Job,

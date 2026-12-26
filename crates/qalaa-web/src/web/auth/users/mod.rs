@@ -39,6 +39,7 @@ use crate::web::html::{
 use crate::web::monitoring::alerts::{compose_invite, one_line, parse_recipient};
 use crate::web::state::AppState;
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 pub async fn users_get(State(st): State<AppState>, Extension(cx): Extension<Ctx>) -> Response {
     if let Err(r) = authorize(&st, &cx, Action::ManageUsers, "users").await {
         return r;

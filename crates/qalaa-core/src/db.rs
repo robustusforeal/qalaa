@@ -92,6 +92,10 @@ pub async fn lock_instance(url: &Secret) -> Result<Option<PgConnection>, sqlx::E
 /// Watches the connection that holds the instance lock and takes the lock again when the
 /// connection is lost (a Postgres restart, a cut network). Waits as long as Postgres is
 /// away. Returns only when another process holds the lock: the caller must then stop.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 pub async fn hold_instance_lock(url: &Secret, mut conn: PgConnection, every: Duration) {
     let mut session = session_of(&mut conn).await;
     loop {

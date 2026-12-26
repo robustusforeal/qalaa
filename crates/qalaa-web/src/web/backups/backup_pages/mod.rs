@@ -68,6 +68,7 @@ struct View<'a> {
     before: Option<Uuid>,
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 async fn render(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
     let (st, cx, l) = (v.st, v.cx, v.cx.locale);
     let loaded = tokio::try_join!(
@@ -511,6 +512,7 @@ pub async fn storage_get(State(st): State<AppState>, Extension(cx): Extension<Ct
     storage_page(&v, StatusCode::OK, None).await
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 async fn storage_page(v: &View<'_>, status: StatusCode, error_key: Option<&str>) -> Response {
     let (st, cx, l) = (v.st, v.cx, v.cx.locale);
     let s = match backups::get_storage(&st.pool).await {

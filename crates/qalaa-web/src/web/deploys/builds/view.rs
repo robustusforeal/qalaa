@@ -90,6 +90,71 @@ pub(super) fn builds_table(
     )
 }
 
+/// The fields that say what to build inside the repository.
+fn source_fields(l: qalaa_core::i18n::Locale, cfg: Option<&BuildConfig>, v: &Shown) -> String {
+    // The detected command is shown as the hint of its field, so an empty field reads as
+    // "this one".
+    let detected = cfg.and_then(source_plan_of);
+    let hint = |pick: fn(&SourcePlan) -> String| {
+        detected
+            .as_ref()
+            .map(|p| format!(" placeholder=\"{}\"", esc(&pick(p))))
+            .unwrap_or_default()
+    };
+    let plan_fields = format!(
+        "{}{}{}",
+        field(
+            l,
+            "builds.field.plan_install",
+            "plan_install",
+            "text",
+            &v.plan_install,
+            &format!(
+                "maxlength=\"500\" dir=\"ltr\"{}",
+                hint(|p| p.install.clone())
+            )
+        ),
+        field(
+            l,
+            "builds.field.plan_build",
+            "plan_build",
+            "text",
+            &v.plan_build,
+            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.build.clone()))
+        ),
+        field(
+            l,
+            "builds.field.plan_start",
+            "plan_start",
+            "text",
+            &v.plan_start,
+            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.start.clone()))
+        ),
+    );
+    format!(
+        "{}{}<p><label><input type=\"checkbox\" name=\"submodules\" value=\"1\"{}> {}</label></p>{plan_fields}",
+        field(
+            l,
+            "builds.field.context_dir",
+            "context_dir",
+            "text",
+            &v.context_dir,
+            "maxlength=\"200\" dir=\"ltr\""
+        ),
+        field(
+            l,
+            "builds.field.dockerfile",
+            "dockerfile",
+            "text",
+            &v.dockerfile,
+            "maxlength=\"200\" dir=\"ltr\""
+        ),
+        if v.submodules { " checked" } else { "" },
+        esc(&t(l, "builds.field.submodules")),
+    )
+}
+
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 pub(super) fn settings_form(
     cx: &Ctx,
     app: &AppRecord,
@@ -133,66 +198,7 @@ pub(super) fn settings_form(
         esc(&t(l, "builds.field.deploy_key")),
         set(cfg.is_some_and(|c| c.deploy_key_enc.is_some()))
     );
-    // The detected command is shown as the hint of its field, so an empty field reads as
-    // "this one".
-    let detected = cfg.and_then(source_plan_of);
-    let hint = |pick: fn(&SourcePlan) -> String| {
-        detected
-            .as_ref()
-            .map(|p| format!(" placeholder=\"{}\"", esc(&pick(p))))
-            .unwrap_or_default()
-    };
-    let plan_fields = format!(
-        "{}{}{}",
-        field(
-            l,
-            "builds.field.plan_install",
-            "plan_install",
-            "text",
-            &v.plan_install,
-            &format!(
-                "maxlength=\"500\" dir=\"ltr\"{}",
-                hint(|p| p.install.clone())
-            )
-        ),
-        field(
-            l,
-            "builds.field.plan_build",
-            "plan_build",
-            "text",
-            &v.plan_build,
-            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.build.clone()))
-        ),
-        field(
-            l,
-            "builds.field.plan_start",
-            "plan_start",
-            "text",
-            &v.plan_start,
-            &format!("maxlength=\"500\" dir=\"ltr\"{}", hint(|p| p.start.clone()))
-        ),
-    );
-    let extra = format!(
-        "{}{}<p><label><input type=\"checkbox\" name=\"submodules\" value=\"1\"{}> {}</label></p>{plan_fields}",
-        field(
-            l,
-            "builds.field.context_dir",
-            "context_dir",
-            "text",
-            &v.context_dir,
-            "maxlength=\"200\" dir=\"ltr\""
-        ),
-        field(
-            l,
-            "builds.field.dockerfile",
-            "dockerfile",
-            "text",
-            &v.dockerfile,
-            "maxlength=\"200\" dir=\"ltr\""
-        ),
-        if v.submodules { " checked" } else { "" },
-        esc(&t(l, "builds.field.submodules")),
-    );
+    let extra = source_fields(l, cfg, v);
     let inner = format!(
         "{}{}{}{hint_secret}{}{hint_key}{}<p><label><input type=\"checkbox\" name=\"clear_key\" value=\"1\"> {}</label></p>{}{}{}{}<p><label><input type=\"checkbox\" name=\"auto_deploy\" value=\"1\"{}> {}</label></p>{extra}{}",
         field(

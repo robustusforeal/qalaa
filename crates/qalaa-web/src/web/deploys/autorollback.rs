@@ -230,6 +230,10 @@ async fn watch_to_the_end(st: AppState, w: Watched) {
     }
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn watch(st: &AppState, watched: Watched) {
     let Watched {
         app: app_id,
@@ -323,6 +327,11 @@ async fn last_lines<E: std::fmt::Display>(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 async fn roll_back(
     st: &AppState,
     app: AppRecord,

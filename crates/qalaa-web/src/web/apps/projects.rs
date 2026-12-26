@@ -454,6 +454,103 @@ pub async fn assign_post(
 /// Deploys the digest running in app `id` to its twin in the target environment. The twin
 /// must already exist: nothing is created here. The digest comes from the saved row of the
 /// source app, never from the request.
+/// `origin` with `more`'s fields added.
+fn with(origin: &serde_json::Value, more: serde_json::Value) -> serde_json::Value {
+    let mut all = origin.clone();
+    if let (Some(all), serde_json::Value::Object(more)) = (all.as_object_mut(), more) {
+        all.extend(more);
+    }
+    all
+}
+
+/// Deploys the source's image to the twin, once the target environment's rules allow it.
+async fn promote(
+    st: &AppState,
+    cx: &Ctx,
+    a: &crate::web::ctx::Authed,
+    (twin, server): (apps::AppRecord, store::ServerRecord),
+    digest: Digest,
+    key: &str,
+    origin: serde_json::Value,
+) -> Response {
+    let twin_id = twin.id;
+    let resource = format!("app:{twin_id}");
+    // The target environment's own approval and freeze rules apply to a promotion.
+    match approvals::check(st, twin_id, &digest, a.info.user_id, who(a), false, key).await {
+        Ok(Verdict::Go) => {}
+        Ok(Verdict::OtherPending) => {
+            return refused(cx, StatusCode::CONFLICT, "gate.other_pending");
+        }
+        Ok(Verdict::Frozen) => return refused(cx, StatusCode::CONFLICT, "gate.frozen"),
+        Ok(Verdict::Pending(approval)) => {
+            // The approval decides later, and its own events do not know where the image
+            // came from, so the origin is recorded now.
+            audit(
+                st,
+                who(a),
+                actions::APP_PROMOTE,
+                &resource,
+                Outcome::Success,
+                with(
+                    &origin,
+                    serde_json::json!({
+                        "approval": approval, "digest": digest.as_str(), "awaiting_approval": true,
+                    }),
+                ),
+            )
+            .await;
+            return redirect(&format!("/apps/{twin_id}"));
+        }
+        Err(e) => {
+            return internal(cx.locale, format_args!("deploy rules check failed: {e}"));
+        }
+    }
+    match apps::begin_deployment(&st.pool, twin_id, digest.as_str(), key, a.info.user_id).await {
+        Ok(Begin::Started(dep)) => {
+            audit(
+                st,
+                who(a),
+                actions::APP_PROMOTE,
+                &resource,
+                Outcome::Success,
+                with(
+                    &origin,
+                    serde_json::json!({ "deployment": dep, "digest": digest.as_str() }),
+                ),
+            )
+            .await;
+            // The usual start event too, so subscribers see a promotion like any deploy.
+            audit(
+                st,
+                who(a),
+                actions::DEPLOY_START,
+                &resource,
+                Outcome::Success,
+                serde_json::json!({ "deployment": dep, "digest": digest.as_str() }),
+            )
+            .await;
+            let job = Job {
+                app: twin,
+                server,
+                dep,
+                digest,
+                actor: who(a),
+                rollback_of: None,
+            };
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
+            redirect(&format!("/apps/{twin_id}"))
+        }
+        Ok(Begin::Replay(_)) => redirect(&format!("/apps/{twin_id}")),
+        Ok(Begin::KeyReuse) => refused(cx, StatusCode::CONFLICT, "deploy.key_reuse"),
+        Ok(Begin::Busy) => refused(cx, StatusCode::CONFLICT, "deploy.busy"),
+        Err(e) => internal(cx.locale, format_args!("begin promotion failed: {e}")),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks and refusals of one request, in order"
+)]
 pub async fn promote_post(
     State(st): State<AppState>,
     Extension(cx): Extension<Ctx>,
@@ -543,7 +640,6 @@ pub async fn promote_post(
         );
     };
     let twin_id = twin_row.app_id;
-    let resource = format!("app:{twin_id}");
     let (twin, server) = match apps::get_app(&st.pool, twin_id).await {
         Ok(Some(app)) => match store::get_server(&st.pool, app.server_id).await {
             Ok(Some(s)) => (app, s),
@@ -557,74 +653,9 @@ pub async fn promote_post(
             return internal(cx.locale, format_args!("get app failed: {e}"));
         }
     };
-    // The target environment's own approval and freeze rules apply to a promotion.
-    match approvals::check(&st, twin_id, &digest, a.info.user_id, who(a), false, key).await {
-        Ok(Verdict::Go) => {}
-        Ok(Verdict::OtherPending) => {
-            return refused(&cx, StatusCode::CONFLICT, "gate.other_pending");
-        }
-        Ok(Verdict::Frozen) => return refused(&cx, StatusCode::CONFLICT, "gate.frozen"),
-        Ok(Verdict::Pending(approval)) => {
-            // The approval decides later, and its own events do not know where the image
-            // came from, so the origin is recorded now.
-            audit(
-                &st,
-                who(a),
-                actions::APP_PROMOTE,
-                &resource,
-                Outcome::Success,
-                serde_json::json!({
-                    "from_app": id, "from_environment": place.environment_name,
-                    "to_environment": target.name, "approval": approval,
-                    "digest": digest.as_str(), "awaiting_approval": true,
-                }),
-            )
-            .await;
-            return redirect(&format!("/apps/{twin_id}"));
-        }
-        Err(e) => {
-            return internal(cx.locale, format_args!("deploy rules check failed: {e}"));
-        }
-    }
-    match apps::begin_deployment(&st.pool, twin_id, digest.as_str(), key, a.info.user_id).await {
-        Ok(Begin::Started(dep)) => {
-            audit(
-                &st,
-                who(a),
-                actions::APP_PROMOTE,
-                &resource,
-                Outcome::Success,
-                serde_json::json!({
-                    "from_app": id, "from_environment": place.environment_name,
-                    "to_environment": target.name, "deployment": dep,
-                    "digest": digest.as_str(),
-                }),
-            )
-            .await;
-            // The usual start event too, so subscribers see a promotion like any deploy.
-            audit(
-                &st,
-                who(a),
-                actions::DEPLOY_START,
-                &resource,
-                Outcome::Success,
-                serde_json::json!({ "deployment": dep, "digest": digest.as_str() }),
-            )
-            .await;
-            let job = Job {
-                app: twin,
-                server,
-                dep,
-                digest,
-                actor: who(a),
-                rollback_of: None,
-            };
-            st.tasks.clone().job("deploy", run_job(st.clone(), job));
-            redirect(&format!("/apps/{twin_id}"))
-        }
-        Ok(Begin::Replay(_)) => redirect(&format!("/apps/{twin_id}")),
-        Ok(Begin::KeyReuse) => refused(&cx, StatusCode::CONFLICT, "deploy.key_reuse"),
-        Ok(Begin::Busy) => refused(&cx, StatusCode::CONFLICT, "deploy.busy"),
-        Err(e) => internal(cx.locale, format_args!("begin promotion failed: {e}")),
-    }
+    let origin = serde_json::json!({
+        "from_app": id, "from_environment": place.environment_name,
+        "to_environment": target.name,
+    });
+    promote(&st, &cx, a, (twin, server), digest, key, origin).await
 }

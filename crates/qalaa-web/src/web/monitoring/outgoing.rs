@@ -157,6 +157,10 @@ fn next_status(ok: bool, done: u32, code: Option<u16>) -> &'static str {
 }
 
 /// Runs one delivery to its end: tries, waits, records each try.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn run(st: AppState, mut hook: HookConfig, job: Job, tried: u32) {
     // A stop between a last try and its result leaves one more try, not none.
     let mut done = tried.min(MAX_ATTEMPTS - 1);

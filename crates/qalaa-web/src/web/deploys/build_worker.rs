@@ -88,6 +88,11 @@ fn refuse(code: &'static str, why: impl Into<String>) -> Refused {
     Refused(code, why.into())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 pub(in crate::web) async fn run_build(st: &AppState, row: BuildRow, slot: OwnedSemaphorePermit) {
     let resource = format!("app:{}", row.app_id);
     // Taken before the settings are read, so a preview started later counts as newer.

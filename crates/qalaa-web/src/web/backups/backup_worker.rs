@@ -63,6 +63,10 @@ async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     }
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>) {
     if st.tasks.stopping() {
         return;
@@ -276,6 +280,10 @@ pub(in crate::web) async fn backup_once(
 }
 
 /// Runs only after a new backup succeeded, so a failing run never shrinks the history.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "a linear flow; the logging macros make up much of the score"
+)]
 async fn enforce_retention(st: &AppState, row: &BackupRow) {
     let Ok(Some(target)) = backups::get_target(&st.pool, row.target_id)
         .await

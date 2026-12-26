@@ -289,6 +289,11 @@ so the panel itself can run as a restricted role. See docs/hardening.md.
 
 See docs/configuration.md for everything else.";
 
+    #[expect(
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "the steps of one operation, each failure handled where it happens"
+    )]
     pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut reset_user = None;

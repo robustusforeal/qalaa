@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 
 /// Runs one command and returns what goes to stdout. `poll` is the pause between status
 /// checks of `--wait`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 pub async fn run(cmd: Command, env: &Env, poll: Duration) -> Result<String, CliError> {
     if cmd == Command::Help {
         return Ok(USAGE.to_string());

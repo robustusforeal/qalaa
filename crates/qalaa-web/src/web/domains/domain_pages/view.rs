@@ -68,6 +68,7 @@ pub(super) fn edge_form(
     )
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 pub(super) fn access_cell(
     l: Locale,
     cx: &Ctx,
@@ -267,6 +268,7 @@ pub(super) fn checkbox(l: Locale, name: &str, key: &str) -> String {
 
 /// The Domains and Proxy blocks of the app detail page. A failure to load either is
 /// shown as a message, so the rest of the page still works.
+#[expect(clippy::cognitive_complexity, reason = "one page, built top to bottom")]
 pub async fn section(st: &AppState, cx: &Ctx, app: &AppRecord, can_manage: bool) -> String {
     let l = cx.locale;
     let domains = match proxy_store::list_domains(&st.pool, app.id).await {

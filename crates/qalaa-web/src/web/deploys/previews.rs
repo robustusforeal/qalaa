@@ -115,6 +115,11 @@ async fn refuse(st: &AppState, parent: Uuid, ev: &PrEvent, r: Refusal) -> Reply 
     refused_reply(r)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 async fn publish(
     st: &AppState,
     cfg: &BuildConfig,
@@ -349,6 +354,11 @@ async fn verify_domains(st: &AppState, preview_app: Uuid, server_host: &str) {
 /// Stops and removes the preview's container and route and deletes its app (its domain,
 /// builds and row here go with it). The preview is marked first, so a removal that cannot
 /// finish is retried. `report` audits a failure; the retries do not, to keep the log small.
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "the steps of one operation, each failure handled where it happens"
+)]
 async fn remove(
     st: &AppState,
     parent: Uuid,
@@ -563,6 +573,7 @@ fn checkbox(name: &str, on: bool, label: &str) -> String {
     )
 }
 
+#[expect(clippy::too_many_lines, reason = "one page, built top to bottom")]
 async fn render(
     st: &AppState,
     cx: &Ctx,
