@@ -71,6 +71,10 @@ Rotation does not cover the SSH keys of the managed servers: the private keys st
 
 The panel keeps at most 1024 HTTP connections open; more wait in the listen queue. A client has 30 seconds to send the request headers (also the longest an idle connection is kept) and 5 minutes to send the body. These limits are fixed.
 
+## Old history
+
+The Owner chooses on Settings, Panel update, how many days deploy, build and server cleanup history is kept: 30 to 3650, or `0` to keep everything, which is the default. An hourly job deletes older rows and clears older logs, for good. It never removes what a rollback, the running version, an open approval or a job in progress needs, and it keeps the newest entry of each app and server.
+
 ## Health check
 
 `GET /healthz` needs no cookie and sets none. It answers `200` with `{"status":"ok"}` when a trivial database query works, and `503` with `{"status":"unavailable"}` otherwise. It shows no version and no host name.

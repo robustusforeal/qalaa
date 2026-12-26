@@ -229,6 +229,7 @@ async fn every_page_that_is_not_named_safe_is_closed_to_a_limited_user() {
         "/projects",
         "/settings/update",
         "/settings/update/apply",
+        "/settings/update/history",
     ] {
         let s = status(Role::Admin, AppScope::Only(vec![id]), post(p)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{p}");

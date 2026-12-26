@@ -15,6 +15,7 @@ use qalaa_core::apps::{self, AppRecord};
 use qalaa_core::audit::Outcome;
 use qalaa_core::deploy::{Expect, HealthTarget};
 use qalaa_core::health_store;
+use qalaa_core::history;
 use qalaa_core::monitor::mutes;
 use qalaa_core::monitor::outbox;
 use qalaa_core::monitor::rules::{Decision, Obs, Rule, State, step};
@@ -89,7 +90,31 @@ async fn worker(st: AppState) {
                 tracing::error!("alert queue retention failed: {e}");
             }
             expire_recordings(&st).await;
+            prune_history(&st).await;
         }
+    }
+}
+
+/// Removes the deploy, build and cleanup history past the retention the Owner chose, if any.
+async fn prune_history(st: &AppState) {
+    let days = match history::retention_days(&st.pool).await {
+        Ok(Some(days)) => days,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::error!("history retention not read: {e}");
+            return;
+        }
+    };
+    match history::prune(&st.pool, days).await {
+        Ok(p) if p == history::Pruned::default() => {}
+        Ok(p) => tracing::info!(
+            "history retention ({days} days): {} deployments, {} builds and {} cleanup runs removed, {} logs cleared",
+            p.deployments,
+            p.builds,
+            p.cleanup_runs,
+            p.logs
+        ),
+        Err(e) => tracing::error!("history retention failed: {e}"),
     }
 }
 
