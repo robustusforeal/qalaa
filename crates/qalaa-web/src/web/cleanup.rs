@@ -376,7 +376,9 @@ pub async fn run_post(
     )
     .await;
     let by = who(a);
-    tokio::spawn(async move { run_cleanup(&st, &server, run, by).await });
+    st.tasks.clone().job("cleanup", async move {
+        run_cleanup(&st, &server, run, by).await
+    });
     redirect(&format!("/servers/{id}/cleanup"))
 }
 

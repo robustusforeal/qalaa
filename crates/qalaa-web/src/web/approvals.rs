@@ -475,7 +475,7 @@ pub async fn approve_post(
                 actor: who(a),
                 rollback_of: None,
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
             app_done(id, "deploy_queued")
         }
         Ok(Begin::Replay(_)) => app_done(id, "deploy_queued"),

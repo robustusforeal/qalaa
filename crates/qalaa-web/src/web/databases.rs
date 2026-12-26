@@ -355,7 +355,7 @@ pub async fn new_post(
         actor: who(a),
     };
     let st = st.clone();
-    tokio::spawn(async move {
+    st.tasks.clone().job("database create", async move {
         // Logged and audited inside; nobody waits for the result here.
         let _ = run_create(st, job).await;
     });

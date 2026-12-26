@@ -227,7 +227,9 @@ pub async fn confirm_post(
                 }),
             )
             .await;
-            tokio::spawn(run(st.clone(), restore, safety, row, target));
+            st.tasks
+                .clone()
+                .job("restore", run(st.clone(), restore, safety, row, target));
             redirect(&format!("/backups/restores/{restore}"))
         }
         Ok(None) => super::deploy::refused(&cx, StatusCode::CONFLICT, "restore.invalid.busy"),

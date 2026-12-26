@@ -55,7 +55,7 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
     // Retried in the background so a short database outage neither drops these alerts nor
     // holds up the panel's start. The worker starts only after, so a newer run of the same
     // job is never judged before the interrupted one.
-    tokio::spawn(async move {
+    st.tasks.clone().job("interrupted job alerts", async move {
         if !obs.is_empty() {
             let checked = retry_write("interrupted job alerts", || {
                 check_rules(&st, &obs, now_secs())
@@ -65,13 +65,15 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
                 tracing::error!("interrupted job runs not checked against the alert rules: {e}");
             }
         }
-        worker(st).await;
+        let slots = Arc::new(tokio::sync::Semaphore::new(JOB_SLOTS));
+        st.tasks
+            .clone()
+            .worker("jobs", move || worker(st.clone(), slots.clone()));
     });
     Ok(())
 }
 
-async fn worker(st: AppState) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(JOB_SLOTS));
+async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     let mut tried: HashMap<Uuid, i64> = HashMap::new();
     loop {
         tick(&st, &slots, &mut tried).await;
@@ -83,6 +85,9 @@ async fn worker(st: AppState) {
 }
 
 async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>, tried: &mut HashMap<Uuid, i64>) {
+    if st.tasks.stopping() {
+        return;
+    }
     let now = now_secs();
     match jobs_store::enqueue_due(&st.pool, now).await {
         Ok(n) if n > 0 => tracing::info!("{n} job run(s) queued"),
@@ -96,7 +101,7 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>, tried: &mut Ha
         match jobs_store::claim_next(&st.pool).await {
             Ok(Some(run)) => {
                 let st = st.clone();
-                tokio::spawn(async move {
+                st.tasks.clone().job("app job", async move {
                     run_job(&st, run).await;
                     drop(permit);
                     st.ops_wake.notify_one();
@@ -113,7 +118,9 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>, tried: &mut Ha
         Ok(servers) => {
             for id in servers {
                 let st = st.clone();
-                tokio::spawn(async move { scheduled_cleanup(&st, id).await });
+                st.tasks.clone().job("scheduled cleanup", async move {
+                    scheduled_cleanup(&st, id).await
+                });
             }
         }
         Err(e) => tracing::error!("queueing due cleanups failed: {e}"),
@@ -126,7 +133,9 @@ async fn tick(st: &AppState, slots: &Arc<tokio::sync::Semaphore>, tried: &mut Ha
                 }
                 tried.insert(id, now);
                 let st = st.clone();
-                tokio::spawn(async move { scheduled_security(&st, id).await });
+                st.tasks.clone().job("security check", async move {
+                    scheduled_security(&st, id).await
+                });
             }
         }
         Err(e) => tracing::error!("queueing due security checks failed: {e}"),

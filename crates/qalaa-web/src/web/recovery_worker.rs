@@ -74,7 +74,7 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
 }
 
 pub fn spawn(st: AppState, id: Uuid) {
-    tokio::spawn(run(st, id));
+    st.tasks.clone().job("recovery", run(st, id));
 }
 
 /// Runs a database call again after a short wait when it fails: a blip must not leave a
@@ -213,6 +213,10 @@ async fn run_app(st: &AppState, rec: &Recovery, steps: &[Step]) {
     let mut old = noted(StepKind::Domains);
     let mut broken = steps.iter().any(|s| s.status == "failed");
     for s in steps.iter().filter(|s| s.status == "pending") {
+        // Left running: the next start takes it up again.
+        if st.tasks.stopping() {
+            return;
+        }
         if broken {
             break;
         }

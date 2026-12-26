@@ -42,20 +42,25 @@ pub async fn start(st: AppState) -> Result<(), sqlx::Error> {
     if stale > 0 {
         tracing::warn!("{stale} build(s) were interrupted by the last stop and are marked failed");
     }
-    tokio::spawn(worker(st));
+    let slots = Arc::new(tokio::sync::Semaphore::new(st.cfg.build_concurrency));
+    st.tasks
+        .clone()
+        .worker("builds", move || worker(st.clone(), slots.clone()));
     Ok(())
 }
 
-async fn worker(st: AppState) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(st.cfg.build_concurrency));
+async fn worker(st: AppState, slots: Arc<tokio::sync::Semaphore>) {
     loop {
         let Ok(permit) = slots.clone().acquire_owned().await else {
             return;
         };
+        if st.tasks.stopping() {
+            return;
+        }
         match builds::claim_next(&st.pool).await {
             Ok(Some(row)) => {
                 let st = st.clone();
-                tokio::spawn(async move {
+                st.tasks.clone().job("build", async move {
                     run_build(&st, row, permit).await;
                 });
             }
@@ -432,7 +437,7 @@ impl AutoDeploy<'_> {
                     actor: None,
                     rollback_of: None,
                 };
-                tokio::spawn(run_job(st.clone(), job));
+                st.tasks.clone().job("deploy", run_job(st.clone(), job));
                 Ok(Attempt::Done(Launch::Started))
             }
             Ok(Begin::Replay(_)) => Ok(Attempt::Done(Launch::Started)),

@@ -156,6 +156,10 @@ mod server {
     /// end by themselves; Docker kills after 10 seconds.
     const DRAIN: Duration = Duration::from_secs(5);
 
+    /// How long running jobs may finish after the requests did. With `DRAIN` and the pool
+    /// close this stays under the 10 seconds Docker allows.
+    const JOB_DRAIN: Duration = Duration::from_secs(2);
+
     /// Resolves on SIGTERM (systemd, Docker) or Ctrl-C.
     async fn stop_signal() {
         let interrupt = async {
@@ -397,7 +401,9 @@ See docs/configuration.md for everything else.";
         let state = AppState::new(pool.clone(), vault, cfg).with_alerts(alerts);
         // The workers reach servers, S3 and webhooks: none of them starts in the demo.
         if !demo {
-            tokio::spawn(web::reconcile_interrupted(state.clone()));
+            state
+                .tasks
+                .job("reconcile", web::reconcile_interrupted(state.clone()));
             web::resume_deliveries(state.clone()).await?;
             web::start_build_worker(state.clone()).await?;
             web::start_backup_worker(state.clone()).await?;
@@ -406,8 +412,13 @@ See docs/configuration.md for everything else.";
             web::start_recovery_worker(state.clone()).await?;
         }
         if demo {
-            tokio::spawn(demo::tasks::run(state.pool.clone(), state.vault.clone()));
+            let st = state.clone();
+            state.tasks.worker("demo refresh", move || {
+                demo::tasks::run(st.pool.clone(), st.vault.clone())
+            });
         }
+        let tasks = state.tasks.clone();
+        let stopper = tasks.clone();
         let app = web::app(state);
 
         tracing::info!("listening on {addr}");
@@ -418,7 +429,8 @@ See docs/configuration.md for everything else.";
         )
         .with_graceful_shutdown(async move {
             stop_signal().await;
-            tracing::info!("stopping: no new requests are accepted");
+            stopper.stop();
+            tracing::info!("stopping: no new requests or jobs are accepted");
             // The receiver is gone only when serving has already ended.
             let _ = stopping.send(());
         });
@@ -446,8 +458,10 @@ See docs/configuration.md for everything else.";
                 tokio::time::sleep(DRAIN).await;
             } => tracing::warn!("requests were still open after {DRAIN:?}: closing them"),
         }
-        // A worker may hold a connection for a long job; that job is marked interrupted at
-        // the next start, so do not wait for it.
+        // A job that outlasts this is marked interrupted at the next start.
+        if !tasks.drain(JOB_DRAIN).await {
+            tracing::warn!("jobs were still running after {JOB_DRAIN:?}: stopping anyway");
+        }
         if tokio::time::timeout(Duration::from_secs(2), pool.close())
             .await
             .is_err()

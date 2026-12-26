@@ -160,7 +160,7 @@ pub async fn rollback_post(
                 actor: who(a),
                 rollback_of: Some(target),
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("rollback", run_job(st.clone(), job));
             app_done(id, "rollback_queued")
         }
         Ok(Begin::Replay(_)) => app_done(id, "rollback_queued"),

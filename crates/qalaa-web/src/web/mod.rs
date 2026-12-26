@@ -78,6 +78,7 @@ mod sparkline;
 mod stacks;
 mod state;
 mod status;
+mod tasks;
 mod templates;
 mod terminal;
 mod tokens;
@@ -533,7 +534,10 @@ async fn unknown_path(
 
 /// Starts the build worker. Call once, after migrations.
 pub async fn start_build_worker(state: AppState) -> Result<(), sqlx::Error> {
-    tokio::spawn(previews::retry_removals(state.clone()));
+    let st = state.clone();
+    state.tasks.worker("preview removals", move || {
+        previews::retry_removals(st.clone())
+    });
     build_worker::start(state).await
 }
 
@@ -571,7 +575,10 @@ pub async fn start_monitor_worker(state: AppState) -> Result<(), sqlx::Error> {
     }
     monitor_notify::start_sender(state.clone());
     autorollback::resume(&state).await?;
-    tokio::spawn(domain_recheck::run(state.clone()));
+    let st = state.clone();
+    state
+        .tasks
+        .worker("domain checks", move || domain_recheck::run(st.clone()));
     monitor_worker::start(state);
     Ok(())
 }

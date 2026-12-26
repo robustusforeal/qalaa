@@ -755,7 +755,7 @@ async fn deploy_post(
                 actor: Some((p.user, p.role)),
                 rollback_of: None,
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
             Ok(accepted(dep, false))
         }
         Ok(Begin::Replay(dep)) => Ok(accepted(dep, true)),
@@ -820,7 +820,7 @@ async fn rollback_post(
                 actor: Some((p.user, p.role)),
                 rollback_of: Some(target),
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
             Ok(accepted(dep, false))
         }
         Ok(Begin::Replay(dep)) => Ok(accepted(dep, true)),

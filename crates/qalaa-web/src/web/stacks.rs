@@ -962,7 +962,9 @@ pub async fn deploy_post(
         actor: who(a),
     };
     let st2 = st.clone();
-    tokio::spawn(async move { run_deploy(st2, job).await });
+    st.tasks
+        .clone()
+        .job("stack deploy", async move { run_deploy(st2, job).await });
     redirect(&format!("/stacks/{id}"))
 }
 

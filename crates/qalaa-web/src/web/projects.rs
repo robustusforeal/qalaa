@@ -619,7 +619,7 @@ pub async fn promote_post(
                 actor: who(a),
                 rollback_of: None,
             };
-            tokio::spawn(run_job(st.clone(), job));
+            st.tasks.clone().job("deploy", run_job(st.clone(), job));
             redirect(&format!("/apps/{twin_id}"))
         }
         Ok(Begin::Replay(_)) => redirect(&format!("/apps/{twin_id}")),

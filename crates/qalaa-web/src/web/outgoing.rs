@@ -89,7 +89,7 @@ pub fn emit(
     data: Value,
 ) {
     let st = st.clone();
-    tokio::spawn(async move {
+    st.tasks.clone().job("webhook delivery", async move {
         let hooks = match outgoing::subscribers(&st.pool, &st.vault, event).await {
             Ok(h) => h,
             Err(e) => return tracing::error!("outgoing webhooks not read: {e}"),
@@ -107,7 +107,9 @@ pub fn emit(
                 event: event.to_owned(),
                 body,
             };
-            tokio::spawn(run(st.clone(), hook, job, 0));
+            st.tasks
+                .clone()
+                .job("webhook delivery", run(st.clone(), hook, job, 0));
         }
     });
 }
@@ -118,7 +120,9 @@ pub(super) async fn resume(st: &AppState) -> Result<(), sqlx::Error> {
     for (job, tried) in outgoing::claim_pending(&st.pool).await? {
         match outgoing::config(&st.pool, &st.vault, job.webhook).await {
             Ok(Some(hook)) => {
-                tokio::spawn(run(st.clone(), hook, job, tried));
+                st.tasks
+                    .clone()
+                    .job("webhook delivery", run(st.clone(), hook, job, tried));
             }
             // The webhook was removed, and its deliveries with it.
             Ok(None) => {}
@@ -592,7 +596,9 @@ pub async fn test_post(
         event: TEST_EVENT.to_owned(),
         body,
     };
-    tokio::spawn(run(st.clone(), hook, job, 0));
+    st.tasks
+        .clone()
+        .job("webhook delivery", run(st.clone(), hook, job, 0));
     redirect("/integrations/webhooks")
 }
 
@@ -664,7 +670,9 @@ pub async fn resend_post(
         json!({ "delivery": job.id, "event": job.event }),
     )
     .await;
-    tokio::spawn(run(st.clone(), hook, job, 0));
+    st.tasks
+        .clone()
+        .job("webhook delivery", run(st.clone(), hook, job, 0));
     redirect("/integrations/webhooks")
 }
 

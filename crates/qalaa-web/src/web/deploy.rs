@@ -187,7 +187,9 @@ pub async fn deploy_post(
                 rollback_of: None,
             };
             let task = st.clone();
-            tokio::spawn(async move { run_job_with(task, job, false, share).await });
+            st.tasks.clone().job("deploy", async move {
+                run_job_with(task, job, false, share).await
+            });
             app_done(id, "deploy_queued")
         }
         // A repeated submit: show the deployment that already exists.

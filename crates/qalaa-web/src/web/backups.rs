@@ -1378,7 +1378,9 @@ pub async fn audit_run_post(State(st): State<AppState>, Extension(cx): Extension
     )
     .await;
     let st2 = st.clone();
-    tokio::spawn(async move { super::audit_export::run(&st2, true).await });
+    st.tasks.clone().job("audit export", async move {
+        super::audit_export::run(&st2, true).await
+    });
     redirect("/backups/audit")
 }
 

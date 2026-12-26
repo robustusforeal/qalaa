@@ -47,7 +47,9 @@ const RESTART_WINDOW_SECS: i64 = 600;
 pub fn start(st: AppState) {
     // Counted from the start, so a monitor that never finishes a reading shows too.
     st.monitor_seen.store(now_secs(), Ordering::Relaxed);
-    tokio::spawn(worker(st));
+    st.tasks
+        .clone()
+        .worker("monitoring", move || worker(st.clone()));
 }
 
 async fn worker(st: AppState) {
@@ -57,6 +59,9 @@ async fn worker(st: AppState) {
     let busy = InFlight::default();
     loop {
         tick.tick().await;
+        if st.tasks.stopping() {
+            return;
+        }
         let (state, held) = (st.clone(), busy.clone());
         // In its own task, so a panic ends this round and not the loop.
         if let Err(e) = tokio::spawn(async move { round(&state, &held).await }).await {
